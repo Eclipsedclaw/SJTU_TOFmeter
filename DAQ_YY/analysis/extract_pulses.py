@@ -550,8 +550,9 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
                 for t in trees.values())
     bar = mc.Progress("Measuring pulses" + (" and fitting edges" if fit else ""), total * (2 if fit else 1))
     columns, shapes, per_channel, templates = [], {}, {}, {}
-    for chid in sorted(trees):
-        tree = trees[chid]
+    chids = sorted(trees)
+    for chid in chids:
+        tree = trees.pop(chid)          # released after its channel: a read tree keeps ~100 MB of buffers
         if polarity is not None:
             positive = polarity == "positive"
         elif ps["polarity"] in ("positive", "negative"):
@@ -570,6 +571,8 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             templates[chid] = tmpl
         per_channel[chid] = {"positive": positive, "threshold": conf.threshold(chid) if conf else None,
                              "records_in_file": int(tree.GetEntries()), "timing": fit_stats}
+        tree.Reset()                    # (36 channels kept 3.6 GB for run 75, 2026-11-26)
+        del tree
     bar.close()
 
     data = {k: np.concatenate([c[k] for c in columns]) for k in columns[0]}
@@ -631,7 +634,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
     report(head)
     report("-" * len(head))
     summary = {}
-    for chid in sorted(trees):
+    for chid in chids:
         sel = data["channel"] == chid
         fl = data["flags"][sel]
         used = (fl & mc.REJECT_MASK) == 0
@@ -670,7 +673,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
                 f"{'fit-cross':>11}{'spread':>8}{'fit rms':>9}{'noise':>7}")
         report(head)
         report("-" * len(head))
-        for chid in sorted(trees):
+        for chid in chids:
             st = per_channel[chid]["timing"] or {}
             label = setup.channel_label(chid)
             if st.get("status") != "fitted":
@@ -688,7 +691,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         report("fit-cross = median of (fit time - crossing), spread = its robust rms (ns); fit rms = median rms")
         report("residual of the fits, noise = median baseline noise of the waveform the fit uses (ADC): a fit rms")
         report("well above the noise means that the edges differ from pulse to pulse more than the noise does.")
-        for chid in sorted(trees):
+        for chid in chids:
             st = per_channel[chid]["timing"] or {}
             if st.get("status") != "fitted":
                 continue

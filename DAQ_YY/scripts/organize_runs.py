@@ -147,6 +147,11 @@ def plan(folder, target):
                     dst = os.path.join(dest, own + (".log" if kind == "log" else ""))
                 if os.path.lexists(dst):
                     why.append(f"{dst} exists already")
+                if os.path.isdir(src) and not os.path.islink(src) and not os.access(src, os.W_OK):
+                    why.append(f"{n} is a folder this account may not move (its owner can, or: chmod g+w)")
+                for d in (dest, os.path.dirname(dst)):          # run folders made earlier, maybe by another account
+                    if os.path.isdir(d) and not os.access(d, os.W_OK):
+                        why.append(f"{d} is not writable for this account (its owner: chmod g+w)")
                 moves.append((src, dst))
         out.append({"name": name, "dest": dest, "moves": moves, "why_not": why})
     return out, unknown
@@ -208,17 +213,28 @@ def main():
     with open(listing, "w", encoding="utf-8") as log:
         log.write(f"# organize_runs.py {time.strftime('%Y-%m-%d %H:%M:%S')}: from {folder} to {target}; "
                   "every line: old<TAB>new (--undo moves them back)\n")
+        failed = []
         for r in ready:
             for src, dst in r["moves"]:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                if os.path.lexists(dst):            # appeared since the plan: never written over
-                    print(f"  not moved, {dst} exists: {src}")
+                try:
+                    for d in (r["dest"], os.path.dirname(dst)):
+                        if not os.path.isdir(d):
+                            os.makedirs(d)
+                            os.chmod(d, 0o2775)     # the group (and its other account) may go on with the run
+                    if os.path.lexists(dst):        # appeared since the plan: never written over
+                        print(f"  not moved, {dst} exists: {src}")
+                        continue
+                    os.rename(src, dst)
+                except OSError as err:              # one entry fails: said, the others go on
+                    failed.append(f"{src}: {err.strerror}")
                     continue
-                os.rename(src, dst)
                 log.write(f"{src}\t{dst}\n")
                 log.flush()
                 moved += 1
-    print(f"Moved {moved} entries of {len(ready)} runs; the list (for --undo): {listing}")
+    for f in failed:
+        print(f"  NOT MOVED {f}")
+    print(f"Moved {moved} entries of {len(ready)} runs{f', {len(failed)} failed' if failed else ''}; "
+          f"the list (for --undo): {listing}")
 
 
 if __name__ == "__main__":

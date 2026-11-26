@@ -809,15 +809,15 @@ def plot_resolutions(c):
     sc, sce = get("tdiff_sigma_cfd_ns"), get("tdiff_sigma_cfd_err_ns")
     if np.isfinite(sc).any():
         at.errorbar(X + 0.12, sc, yerr=sce, fmt="o", ms=4.5, mfc="none", mec=MUTED, color=MUTED, elinewidth=0.8,
-                    capsize=0, label="20 % crossing between two samples, the same hits", zorder=3)
+                    capsize=0, label="20 % crossing between two samples,\nthe same hits", zorder=3)
     at.errorbar(X, s, yerr=se, fmt="o", ms=5, color=DATA_COLOR, mec=SURFACE, mew=0.8, elinewidth=0.9, capsize=0,
-                label="rising-edge fit (the pulse times the analysis uses)", zorder=4)
+                label="rising-edge fit\n(the pulse times the analysis uses)", zorder=4)
     pos = get("position_sigma_cm")
-    note(at, f"median σ {np.nanmedian(s):.3f} ns (range {np.nanmin(s):.2f}–{np.nanmax(s):.2f})\nmean time: σ / 2; "
+    note(at, f"median σ {np.nanmedian(s):.3f} ns (range {np.nanmin(s):.2f}–{np.nanmax(s):.2f})\nmean time: σ / 2\n"
              f"position: (v / 2) σ = {np.nanmin(pos):.1f}–{np.nanmax(pos):.1f} cm", loc="upper left")
     at.set_ylabel("σ(tA − tB) (ns)")
     at.set_ylim(0, None)
-    mc.headroom(at, 1.5)
+    mc.headroom(at, 1.7)
     at.legend(loc="upper right", fontsize=7)
     w, we, m, me = get("mip_width_adc"), get("mip_width_err_adc"), get("mip_adc"), get("mip_err_adc")
     ok = np.array([cal[p.name].get("mip_status") == "fitted" for p in pads]) & np.isfinite(w) & np.isfinite(m)
@@ -829,13 +829,13 @@ def plot_resolutions(c):
     thick = float(np.median([p.thickness for p in pads]))
     landau = 4.018 * mc.landau_xi_mev(thick) / mc.landau_mpv_mev(thick)
     ae.axhline(landau, color=mc.EXPECTED_COLOR, lw=1.3, ls="--",
-               label=f"simulation: energy-loss fluctuations alone in {thick:g} cm of plastic (Landau, PDG): {landau:.2f}")
+               label=f"simulation: energy-loss fluctuations alone\n({thick:g} cm of plastic, Landau, PDG): {landau:.2f}")
     if ok.any():
-        note(ae, f"median FWHM / MPV {np.median(r[ok]):.2f}; MPV {np.min(m[ok]):.0f}–{np.max(m[ok]):.0f} ADC",
+        note(ae, f"median FWHM / MPV {np.median(r[ok]):.2f}\nMPV {np.min(m[ok]):.0f}–{np.max(m[ok]):.0f} ADC",
              loc="upper left")
     ae.set_ylabel("muon peak FWHM / MPV")
     ae.set_ylim(0, None)
-    mc.headroom(ae, 1.5)
+    mc.headroom(ae, 1.7)
     ae.legend(loc="upper right", fontsize=7)
     ae.set_xticks(X, [p.name for p in pads], fontsize=7.5)
     for first, last, L in groups:

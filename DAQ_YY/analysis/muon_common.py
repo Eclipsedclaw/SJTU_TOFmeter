@@ -595,6 +595,10 @@ def run_files(path, only=None):
     else:
         layout = "flat"
         key = run_key(p)
+        if key is None and os.path.isfile(p) and p.lower().endswith(".root"):     # a ROOT file of its own name
+            name = os.path.splitext(os.path.basename(p))[0]                       # (e.g. tests/make_fake_run.py)
+            return types.SimpleNamespace(files=[p], first=p, name=name, missing=[], layout="single file",
+                                         out=os.path.join(folder, f"{name}_{KIND}"), folder=folder)
         if key is None:
             sys.exit(f"ERROR: {p} is neither a run folder nor a file of a run (runNNNNN_fileNNNN_YYYYMMDD_HHMMSS...)")
         same = sorted({k for k in map(run_key, os.listdir(folder)) if k and k[0] == key[0]}, key=lambda k: k[2])
@@ -608,14 +612,19 @@ def run_files(path, only=None):
         where = {"root": folder, "dat": folder}
     stems = sorted((s for s in stems if not s.endswith(("_events", "_" + KIND))), key=lambda s: run_key(s)[1])
     if only is not None:
+        absent = sorted(set(only) - {run_key(s)[1] for s in stems})
+        if absent:
+            print(f"WARNING: the run has no file {', '.join(map(str, absent))} (it has "
+                  f"{', '.join(str(run_key(s)[1]) for s in stems) or 'none'})")
         stems = [s for s in stems if run_key(s)[1] in set(only)]
     roots = [os.path.join(where["root"], s + ".root") for s in stems]
     files = [r for r in roots if os.path.isfile(r)]
     missing = [os.path.join(where["dat"], s + ".dat") for s, r in zip(stems, roots)
                if not os.path.isfile(r) and os.path.isfile(os.path.join(where["dat"], s + ".dat"))]
     if not files:
-        sys.exit(f"ERROR: no ROOT file of this run in {where['root']}" + (" (files " + ", ".join(map(str, only)) + ")"
-                                                                       if only is not None else ""))
+        sys.exit(f"ERROR: {len(missing)} .dat file(s) of this run but no ROOT file yet (still being converted?)"
+                 if missing else f"ERROR: no data file of this run in {where['root']}"
+                 + (" (files " + ", ".join(map(str, only)) + ")" if only is not None else ""))
     name = os.path.splitext(os.path.basename(files[0]))[0]
     out = os.path.join(folder, KIND) if layout == "run folder" else os.path.join(folder, f"{name}_{KIND}")
     return types.SimpleNamespace(files=files, first=files[0], name=name, missing=missing, layout=layout, out=out,

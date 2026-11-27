@@ -19,7 +19,7 @@ Plots (plots/<name>.png):
     layer_delay_<a>_<b>    time between two-end hits of two layers, +-1000 ns and a zoom of +-10 ns
     neighbour_times        time between the hits of two paddles side by side in one event: the paddles'
                            own delays, and across a board boundary a check of the board offsets
-    resolutions            every paddle's sigma(tA - tB) and relative width of the muon peak (FWHM / MPV)
+    resolutions            every paddle's sigma(tA - tB) in ps and relative width of the muon peak (FWHM / MPV)
     event_tags             every event in one class by its layers, every track by its tags (track flags)
     event_types            events by the layers with a two-end hit
     event_quality          selection steps: all events, a paddle at both ends, a track, one
@@ -273,7 +273,8 @@ def plot_tdiff_resolution(c, p):
     v_txt = f"v = 2L/(hi - lo) = {2 * p.length / (hi - lo):.1f} cm/ns, offset = (lo + hi)/2 = {0.5 * (lo + hi):+.3f} ns"
     note(ax, f"unbinned likelihood fit of every hit (no bins), free: lo, hi, σ, b\n"
              f"lo = {lo:+.3f} ns, hi = {hi:+.3f} ns (the paddle's ends): {v_txt}\n"
-             f"σ = {fmt_err(sg, cal.get('tdiff_sigma_err_ns'), 3)} ns: the time resolution of tA - tB",
+             f"σ = {fmt_err(mc.to_ps(sg), mc.to_ps(cal.get('tdiff_sigma_err_ns')), 0)} ps: "
+             "the time resolution of tA - tB",
          loc="upper right", align="left")
     ax.set_title("1. The measured tA - tB and the model fitted to it", loc="left", fontsize=9, color=INK)
 
@@ -288,7 +289,7 @@ def plot_tdiff_resolution(c, p):
         for f_s, ls in ((0.5, ":"), (1.5, "-.")):
             axe.plot(tt, n * we * model(tt, sg * f_s), color=AXIS, lw=1.1, ls=ls,
                      label=f"the same edge with {'σ / 2: too sharp' if f_s < 1 else '1.5 σ: too soft'}")
-        axe.plot(tt, n * we * model(tt), color=FIT_COLOR, lw=1.7, label=f"fit: σ = {sg:.3f} ns")
+        axe.plot(tt, n * we * model(tt), color=FIT_COLOR, lw=1.7, label=f"fit: σ = {mc.to_ps(sg):.0f} ps")
         points(axe, td, be, label="data")
         xs = np.array([e - sg, e, e + sg])
         for x in xs:
@@ -314,16 +315,17 @@ def plot_tdiff_resolution(c, p):
                       color=INK)
 
     # 4. the likelihood against sigma
-    al.plot(grid, d2, "o-", ms=3.5, lw=1.1, color=CATEGORICAL[0], mec=SURFACE, mew=0.6)
+    al.plot(mc.PS_PER_NS * grid, d2, "o-", ms=3.5, lw=1.1, color=CATEGORICAL[0], mec=SURFACE, mew=0.6)
     al.axhline(1, color=MUTED, lw=0.8, ls="--")
-    al.axvline(sg, color=FIT_COLOR, lw=1.1)
+    al.axvline(mc.to_ps(sg), color=FIT_COLOR, lw=1.1)
     for x in (s_lo, s_hi):
         if np.isfinite(x):
-            al.axvline(x, color=FIT_COLOR, lw=0.8, ls=":")
+            al.axvline(mc.to_ps(x), color=FIT_COLOR, lw=0.8, ls=":")
     al.set_ylim(0, max(4.0, min(float(np.nanmax(d2)), 25.0)) * 1.08)
-    al.set_xlabel("σ tried (ns)")
+    al.set_xlabel("σ tried (ps)")
     al.set_ylabel("-2 Δln L (lo, hi, b refitted at each σ)")
-    note(al, f"best σ = {sg:.3f} ns\n68 %: {s_lo:.3f} … {s_hi:.3f} ns\n(where -2 Δln L = 1, dashed)",
+    note(al, f"best σ = {mc.to_ps(sg):.0f} ps\n68 %: {mc.to_ps(s_lo):.0f} … {mc.to_ps(s_hi):.0f} ps\n"
+             "(where -2 Δln L = 1, dashed)",
          loc="upper right", align="left")
     al.set_title("4. The fit: how well each σ describes every hit", loc="left", fontsize=8.5, color=INK)
 
@@ -594,7 +596,8 @@ def plot_layer_delay(c, la, lb):
         dz = abs(np.mean([p.z for p in la.paddles]) - np.mean([p.z for p in lb.paddles]))
         az.axvline(dz / mc.C_CM_PER_NS, color=FIT_COLOR, lw=1.1, ls="--",
                    label=f"light over the {dz:g} cm between the layers: {dz / mc.C_CM_PER_NS:.2f} ns")
-        note(az, f"median {med:+.2f} ns\nrobust σ {rob:.2f} ns\n(mean times (tA + tB)/2,\nno offsets, no path)",
+        note(az, f"median {med:+.2f} ns\nrobust σ {mc.to_ps(rob):.0f} ps\n"
+                 "(mean times (tA + tB)/2,\nno offsets, no path)",
              loc="upper left")
     az.set_xlim(-10, 10)
     az.set_ylim(0, None)
@@ -714,7 +717,7 @@ def plot_track_tdiff(c):
                 for i, edge in enumerate((cal["tdiff_lo_ns"], cal["tdiff_hi_ns"])):
                     ax.axvline(edge, color=MUTED, lw=0.9, ls="--",
                                label="the paddle's ends (box edges of the calibration)" if i == 0 else None)
-                text += f", resolution σ {cal['tdiff_sigma_ns']:.2f} ns"
+                text += f", resolution σ {mc.to_ps(cal['tdiff_sigma_ns']):.0f} ps"
                 toy = c.toy
                 if toy is not None and f"u_true_{L.name}" in toy and len(td):
                     tsel = (toy[f"paddle_{L.name}"] == p.index) & (toy["multi"] == 0)
@@ -805,17 +808,17 @@ def plot_resolutions(c):
     fig.subplots_adjust(hspace=0.16, top=0.85, bottom=0.1)
     X = np.array([xs[p.index] for p in pads])
     get = lambda key: np.array([cal[p.name].get(key, np.nan) or np.nan for p in pads], dtype=float)  # noqa: E731
-    s, se = get("tdiff_sigma_ns"), get("tdiff_sigma_err_ns")
-    sc, sce = get("tdiff_sigma_cfd_ns"), get("tdiff_sigma_cfd_err_ns")
+    s, se = (mc.PS_PER_NS * get(k) for k in ("tdiff_sigma_ns", "tdiff_sigma_err_ns"))            # ps
+    sc, sce = (mc.PS_PER_NS * get(k) for k in ("tdiff_sigma_cfd_ns", "tdiff_sigma_cfd_err_ns"))
     if np.isfinite(sc).any():
         at.errorbar(X + 0.12, sc, yerr=sce, fmt="o", ms=4.5, mfc="none", mec=MUTED, color=MUTED, elinewidth=0.8,
                     capsize=0, label="20 % crossing between two samples,\nthe same hits", zorder=3)
     at.errorbar(X, s, yerr=se, fmt="o", ms=5, color=DATA_COLOR, mec=SURFACE, mew=0.8, elinewidth=0.9, capsize=0,
                 label="rising-edge fit\n(the pulse times the analysis uses)", zorder=4)
     pos = get("position_sigma_cm")
-    note(at, f"median σ {np.nanmedian(s):.3f} ns (range {np.nanmin(s):.2f}–{np.nanmax(s):.2f})\nmean time: σ / 2\n"
+    note(at, f"median σ {np.nanmedian(s):.0f} ps (range {np.nanmin(s):.0f}–{np.nanmax(s):.0f})\nmean time: σ / 2\n"
              f"position: (v / 2) σ = {np.nanmin(pos):.1f}–{np.nanmax(pos):.1f} cm", loc="upper left")
-    at.set_ylabel("σ(tA − tB) (ns)")
+    at.set_ylabel("σ(tA − tB) (ps)")
     at.set_ylim(0, None)
     mc.headroom(at, 1.7)
     at.legend(loc="upper right", fontsize=7)
@@ -1390,9 +1393,10 @@ def plot_tof(c):
         x = np.linspace(-lim, lim, 400)
         ax.plot(x, len(d) * bw * np.exp(-0.5 * (x / s_exp) ** 2) / (s_exp * math.sqrt(2 * math.pi)),
                 color=mc.EXPECTED_COLOR, lw=1.3,
-                label=f"simulation: β = 1, smeared by the measured resolution σ = {s_exp:.2f} ns")
+                label=f"simulation: β = 1, smeared by the measured resolution σ = {mc.to_ps(s_exp):.0f} ps")
     robust = 1.4826 * np.median(np.abs(d - np.median(d)))
-    note(ax, f"median {np.median(d):+.3f} ns\nrobust σ {robust:.3f} ns\nmedian s/c {np.median(c.Tr['tof_expected_ns'][ok]):.3f} ns",
+    note(ax, f"median {np.median(d):+.3f} ns\nrobust σ {mc.to_ps(robust):.0f} ps\n"
+             f"median s/c {np.median(c.Tr['tof_expected_ns'][ok]):.3f} ns",
          loc="upper left")
     ax.set_xlabel("measured time of flight - s / c (ns); no layer time offsets applied")
     ax.set_ylabel(f"tracks per {bw:g} ns")
@@ -1442,7 +1446,7 @@ def plot_beta(c):
         tof = ss / mc.C_CM_PER_NS + rng.normal(0, s_exp, len(ss))
         si, su, so = counts(ss / (mc.C_CM_PER_NS * tof), np.full(len(ss), 1.0 / reps))
         ax.stairs(si, edges, color=mc.EXPECTED_COLOR, lw=1.3,
-                  label=f"simulation: β = 1, measured with σ(tof) = {s_exp:.2f} ns")
+                  label=f"simulation: β = 1, measured with σ(tof) = {mc.to_ps(s_exp):.0f} ps")
         for x0, val in ((x_under, su), (x_over, so)):
             ax.plot([x0 - width / 2, x0 + width / 2], [val, val], color=mc.EXPECTED_COLOR, lw=1.3)
     ax.axvline(1, color=MUTED, lw=0.9)
@@ -1599,14 +1603,14 @@ def headline(c):
         st = [v.get("timing") or {} for v in c.pinfo["channels"].values()]
         n_fit = sum(x.get("fitted", 0) for x in st)
         n_x = sum(x.get("with_crossing", 0) for x in st)
-        cmp = [f"{p.name} {c.calib['paddles'][p.name]['tdiff_sigma_free_ns']:.3f}/"
-               f"{c.calib['paddles'][p.name]['tdiff_sigma_cfd_ns']:.3f}" for p in s.paddles
+        cmp = [f"{p.name} {mc.to_ps(c.calib['paddles'][p.name]['tdiff_sigma_free_ns']):.0f}/"
+               f"{mc.to_ps(c.calib['paddles'][p.name]['tdiff_sigma_cfd_ns']):.0f}" for p in s.paddles
                if "tdiff_sigma_cfd_ns" in c.calib["paddles"].get(p.name, {})]
         lines.append(f"Timing    : rising-edge template fit, samples {int(ps['fit_window'][0]):+d} .. "
                      f"{int(ps['fit_window'][1]):+d} ({100 * n_fit / max(n_x, 1):.2f} % of the pulses fitted, the rest "
                      f"keep the {float(ps['cfd_fraction']):.0%} crossing)")
         if cmp:
-            lines.append("            σ(tA-tB) fit / crossing on the same hits, ns: " + ", ".join(cmp))
+            lines.append("            σ(tA-tB) fit / crossing on the same hits, ps: " + ", ".join(cmp))
     else:
         lines.append(f"Timing    : {float(ps['cfd_fraction']):.0%} crossing between two samples")
     for p in s.paddles:
@@ -1619,7 +1623,7 @@ def headline(c):
                 thr.append(f"{end} {cc['threshold_mip']:.2f}")
         lines.append(f"  {p.name:<6} two-end hits {e.get('AB', 0):>6} ({e.get('AB_rate_hz', float('nan')):.2f} Hz, "
                      f"{e.get('both_percent', float('nan')):.0f} % of its hits), v = {cal.get('v_eff_cm_per_ns', float('nan')):.1f} cm/ns, "
-                     f"σ(tA-tB) = {cal.get('tdiff_sigma_ns', float('nan')):.2f} ns, position σ = "
+                     f"σ(tA-tB) = {mc.to_ps(cal.get('tdiff_sigma_ns', float('nan'))):.0f} ps, position σ = "
                      f"{cal.get('position_sigma_cm', float('nan')):.1f} cm, muon peak {cal.get('mip_adc') or float('nan'):.0f} ADC"
                      + (f", threshold/peak {', '.join(thr)}" if thr else ""))
     sp = c.calib.get("speed", {})
@@ -1671,8 +1675,8 @@ def headline(c):
         if good.any():
             d = (tr["tof_ns"] - tr["tof_expected_ns"])[good]
             lines.append(f"TOF       : measured tof - s/c median {np.median(d):+.2f} ns, robust σ "
-                         f"{1.4826 * np.median(np.abs(d - np.median(d))):.2f} ns (simulation of β = 1 with the "
-                         f"measured resolution: σ {resolution_tof(c):.2f} ns) over a median path of "
+                         f"{mc.to_ps(1.4826 * np.median(np.abs(d - np.median(d)))):.0f} ps (simulation of β = 1 with "
+                         f"the measured resolution: σ {mc.to_ps(resolution_tof(c)):.0f} ps) over a median path of "
                          f"{np.median(tr['s_cm'][good]):.1f} cm; no layer time offsets applied")
             lines.append(f"β         : median {np.nanmedian(tr['beta'][good]):.2f}; "
                          f"{int((tr['beta'][good] >= 1).sum())} of {int(good.sum())} tracks measured at β ≥ 1, "

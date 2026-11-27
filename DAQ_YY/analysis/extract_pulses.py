@@ -682,13 +682,13 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             pct = 100.0 * st["fitted"] / max(st["with_crossing"], 1)
             report(f"ch{chid:<7}{label:<10}{st['template_pulses']:>9}{st['template_rise_ns']:>7.1f}"
                    f"{st['template_start_ns']:>+7.1f}{st['template_t80_ns']:>+7.1f}{pct:>10.2f}"
-                   f"{st['fit_minus_crossing_median_ns']:>+11.3f}{st['fit_minus_crossing_rms_ns']:>8.3f}"
+                   f"{st['fit_minus_crossing_median_ns']:>+11.3f}{mc.to_ps(st['fit_minus_crossing_rms_ns']):>8.0f}"
                    f"{st['median_fit_rms_adc']:>9.1f}{st['median_noise_adc']:>7.1f}")
         report()
         report(f"template = clean pulses averaged; rise = 10-90 % of the template (ns); start = where its steepest")
         report(f"tangent meets the baseline, 80 % = where it reaches 80 % of the height (ns from its {frac:.0%} point);")
         report("fitted = pulses with a crossing whose fit worked (the others keep the crossing, flag NO_FIT);")
-        report("fit-cross = median of (fit time - crossing), spread = its robust rms (ns); fit rms = median rms")
+        report("fit-cross = median of (fit time - crossing) (ns), spread = its robust rms (ps); fit rms = median rms")
         report("residual of the fits, noise = median baseline noise of the waveform the fit uses (ADC): a fit rms")
         report("well above the noise means that the edges differ from pulse to pulse more than the noise does.")
         for chid in chids:

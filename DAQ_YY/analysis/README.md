@@ -297,7 +297,7 @@ The ROOT trees can be browsed directly, e.g. `root -l tracks.root` then `tracks-
 | `mip_<paddle>` | The signal peak of the tracks (blue) against all two-end hits (grey, mostly not muons) |
 | `layer_delay_<a>_<b>` | One peak above a flat chance level (left, ±1000 ns) and its shape (right, ±10 ns) |
 | `neighbour_times` | Pairs of paddles side by side: their time difference in one event; pairs on two boards like the others (board offsets right) |
-| `resolutions` | Every paddle's σ(tA − tB) (rising-edge fit; hollow: the 20 % crossing on the same hits) and the muon peak's FWHM/MPV (Moyal fit of √(hA·hB) of the tracks' hits), against the energy-loss fluctuations alone (simulation: Landau, 0.22 for 6 mm): the rest is light statistics and path length |
+| `resolutions` | Every paddle's σ(tA − tB) in ps (rising-edge fit; hollow: the 20 % crossing on the same hits) and the muon peak's FWHM/MPV (Moyal fit of √(hA·hB) of the tracks' hits), against the energy-loss fluctuations alone (simulation: Landau, 0.22 for 6 mm): the rest is light statistics and path length |
 | `event_tags` | Every event in one class by the layers with a two-end hit, and every track by its tags: no tag (one paddle per layer, every hit within 3σ), ADJACENT, AMBIGUOUS, OUTSIDE and the combinations that occur |
 | `event_quality` | The selection steps: all events → a paddle at both ends → a track → one paddle per layer, or several paddles of one layer |
 | `event_types`, `coincidences_<a>_<b>`, `rates_vs_time` | Counts and rates; tracks per paddle pair against the toy |
@@ -318,8 +318,8 @@ The ROOT trees can be browsed directly, e.g. `root -l tracks.root` then `tracks-
 Coincid.  : top+middle: 639 events = 0.355 ± 0.014 Hz (by chance 0.013)
 Tracks    : 639; zenith mean 24.8° (toy 24.0°)
 Expected  : 730.8 tracks for fully efficient paddles; measured / expected = 0.87 ± 0.03
-TOF       : measured tof - s/c median +0.00 ns, robust σ 0.32 ns (simulation of β = 1 with the measured
-            resolution: σ 0.34 ns) over a median path of 33.2 cm; no layer time offsets applied
+TOF       : measured tof - s/c median +0.00 ns, robust σ 320 ps (simulation of β = 1 with the measured
+            resolution: σ 340 ps) over a median path of 33.2 cm; no layer time offsets applied
 β         : median 0.99; 312 of 639 tracks measured at β ≥ 1, 5 below 0 (time resolution)
 Map check : top layer y (timing) by middle paddle: slope -0.49 ± 0.44 (+1 expected), ...
 ```
@@ -360,8 +360,9 @@ Map check : top layer y (timing) by middle paddle: slope -0.49 ± 0.44 (+1 expec
   and 3: each edge zoomed. The fitted edge passes 16 %, 50 % and 84 % of its step at lo − σ, lo and
   lo + σ (mirrored at hi), so σ is the width of the edge, drawn as an arrow; the same edge with σ/2 and
   1.5σ shows why the data choose σ. Panel 4: the likelihood against σ, the other parameters refitted at
-  each σ. Its minimum is σ, and where −2 Δln L = 1 gives the 68 % range (run 59, TOP1: 0.460 ns, 0.451–0.469).
-  The same σ, as `tdiff_sigma_ns`, sets the position resolution (v/2)·σ and the mean-time resolution σ/2.
+  each σ. Its minimum is σ, and where −2 Δln L = 1 gives the 68 % range (run 59, TOP1: 460 ps, 451–469).
+  The same σ, stored in ns as `tdiff_sigma_ns` (the files keep every time in ns; plots and summaries show
+  time resolutions in ps), sets the position resolution (v/2)·σ and the mean-time resolution σ/2.
   It assumes muons evenly along the paddle; the plateau is flat within a few % here.
 - **Attenuation** (numbers in `calibration_summary.txt`). A hit at u (cm from the centre, + towards end A) is L/2 − u
   from end A and L/2 + u from end B. The light reaching an end falls as exp(−distance/λ), so
@@ -399,7 +400,7 @@ Map check : top layer y (timing) by middle paddle: slope -0.49 ± 0.44 (+1 expec
   far end A at 0.62 of its muon signal): near an end only the larger deposits pass the far end's threshold.
   A run with lower thresholds would tell this apart from a light loss that is not one exponential.
 - **β** (`beta`). β = path / (c × time of flight). The flight between the layers lasts ~1.1 ns and is
-  measured with σ ≈ 0.35 ns, so half the tracks come out at β > 1: not faster than light, but measured too
+  measured with σ ≈ 350 ps, so half the tracks come out at β > 1: not faster than light, but measured too
   fast. The plot shows every track from −1 to 3 (the outer bins hold the few beyond), shaded where no
   particle going down can be: β > 1, and β < 0, where the lower layer fired first (a particle going up, or
   the resolution). The simulation of β = 1 particles with the same resolution lies over the data. The full
@@ -417,16 +418,16 @@ Map check : top layer y (timing) by middle paddle: slope -0.49 ± 0.44 (+1 expec
 
 Most channels ring at 110–190 MHz (2–6 times more noise power there than at 2–40 MHz; ch6 also at
 50 MHz), far above the 35–50 MHz a 10 ns edge needs. Run 58 analysed with each filter setting (σ(tA − tB)
-errors ±0.015 ns):
+errors ±15 ps):
 
-| Filter | σ(tA − tB), ns: TOP1 / TOP2 / MID1 / MID2 | TOF σ | Positions > 3σ beyond the ends |
+| Filter | σ(tA − tB), ps: TOP1 / TOP2 / MID1 / MID2 | TOF σ | Positions > 3σ beyond the ends |
 |---|---|---|---|
-| none | 0.509 / 0.596 / 0.566 / 0.613 | 0.373 ns | 0.23 % |
-| Gaussian 120 MHz | 0.499 / 0.546 / 0.546 / 0.563 | 0.356 ns | 0.14 % |
-| Gaussian 80 MHz | 0.495 / 0.522 / 0.537 / 0.519 | 0.360 ns | 0.12 % |
-| Gaussian 40 MHz | 0.528 / 0.528 / 0.550 / 0.544 | 0.366 ns | 0.08 % |
-| **Butterworth 80 MHz** (used) | **0.504 / 0.502 / 0.534 / 0.505** | **0.338 ns** | 0.14 % |
-| Gaussian 60 MHz, time from the raw samples | 0.510 / 0.592 / 0.566 / 0.607 | 0.374 ns | 0.21 % |
+| none | 509 / 596 / 566 / 613 | 373 ps | 0.23 % |
+| Gaussian 120 MHz | 499 / 546 / 546 / 563 | 356 ps | 0.14 % |
+| Gaussian 80 MHz | 495 / 522 / 537 / 519 | 360 ps | 0.12 % |
+| Gaussian 40 MHz | 528 / 528 / 550 / 544 | 366 ps | 0.08 % |
+| **Butterworth 80 MHz** (used) | **504 / 502 / 534 / 505** | **338 ps** | 0.14 % |
+| Gaussian 60 MHz, time from the raw samples | 510 / 592 / 566 / 607 | 374 ps | 0.21 % |
 
 The filter improves the timing, most for the noisy channels (TOP2 and MID2 by 18 %), and halves the far
 position outliers. Below ~60 MHz it starts to slow the edge (TOP1 gets worse). Both filters are run forwards
@@ -461,29 +462,29 @@ baseline, 1.9–2.0 ns before the 20 % point here) is a constant offset per chan
 plot. A straight line fitted to each pulse's edge and extrapolated to the baseline is 25–40 % worse: the
 foot of the pulse has the smallest slope, and the extrapolation multiplies the slope's error.
 
-Run 58, the same 29 000 muon-like two-end hits for every method (errors ±0.015 ns):
+Run 58, the same 29 000 muon-like two-end hits for every method (errors ±15 ps):
 
-| Pulse time | σ(tA − tB), ns: TOP1 / TOP2 / MID1 / MID2 | Layer time difference, robust σ |
+| Pulse time | σ(tA − tB), ps: TOP1 / TOP2 / MID1 / MID2 | Layer time difference, robust σ |
 |---|---|---|
-| 20 % crossing between two samples | 0.482 / 0.603 / 0.412 / 0.490 | 0.344 ns |
-| **edge fit, samples −4 … +4, template smoothed** (used) | **0.475 / 0.577 / 0.387 / 0.484** | **0.337 ns** |
-| the same, template of only 50 pulses | 0.480 / 0.573 / 0.390 / 0.492 | 0.322 ns |
-| the same, template not smoothed | 0.481 / 0.577 / 0.398 / 0.489 | 0.337 ns |
+| 20 % crossing between two samples | 482 / 603 / 412 / 490 | 344 ps |
+| **edge fit, samples −4 … +4, template smoothed** (used) | **475 / 577 / 387 / 484** | **337 ps** |
+| the same, template of only 50 pulses | 480 / 573 / 390 / 492 | 322 ps |
+| the same, template not smoothed | 481 / 577 / 398 / 489 | 337 ps |
 | *variants below: template not smoothed, compare with the row above* | | |
-| edge fit, −3 … +3 (edge only partly) | 0.506 / 0.608 / 0.399 / 0.526 | 0.379 ns |
-| edge fit, −5 … +5 | 0.474 / 0.596 / 0.404 / 0.482 | 0.336 ns |
-| edge fit with the flat top, −4 … +8 | 0.496 / 0.606 / 0.432 / 0.519 | 0.384 ns |
-| edge fit with a free baseline | 0.497 / 0.606 / 0.412 / 0.486 | 0.343 ns |
-| template re-made from the fitted times | 0.485 / 0.593 / 0.411 / 0.509 | 0.342 ns |
-| edge fit with the height fixed to the measured one | 0.573 / 0.663 / 0.495 / 0.586 | 0.420 ns |
-| straight line through the edge, read at 20 % | 0.490 / 0.613 / 0.411 / 0.499 | 0.374 ns |
-| the same line extrapolated to the baseline (start) | 0.648 / 0.725 / 0.513 / 0.632 | 0.474 ns |
+| edge fit, −3 … +3 (edge only partly) | 506 / 608 / 399 / 526 | 379 ps |
+| edge fit, −5 … +5 | 474 / 596 / 404 / 482 | 336 ps |
+| edge fit with the flat top, −4 … +8 | 496 / 606 / 432 / 519 | 384 ps |
+| edge fit with a free baseline | 497 / 606 / 412 / 486 | 343 ps |
+| template re-made from the fitted times | 485 / 593 / 411 / 509 | 342 ps |
+| edge fit with the height fixed to the measured one | 573 / 663 / 495 / 586 | 420 ps |
+| straight line through the edge, read at 20 % | 490 / 613 / 411 / 499 | 374 ps |
+| the same line extrapolated to the baseline (start) | 648 / 725 / 513 / 632 | 474 ps |
 
 - **The fit gains 1–6 %** over the crossing (MID1 −6 %, TOP2 −4 %) and is nowhere worse on these data.
   Without the smoothing a template of 250 pulses or fewer made MID2 5 % worse; smoothed, 50 pulses are as
   good as 5000. The gain is small because the detector, not the noise, sets the resolution. The baseline
-  noise divided by the edge's slope accounts for only 0.15–0.20 ns of σ(tA − tB) = 0.42–0.61 ns. The other
-  0.40–0.57 ns is the scintillation light's own time spread (decay time, few photons at the far end,
+  noise divided by the edge's slope accounts for only 150–200 ps of σ(tA − tB) = 420–610 ps. The other
+  400–570 ps is the scintillation light's own time spread (decay time, few photons at the far end,
   different light paths), which no pulse analysis can remove. With more noise or fewer photons per pulse,
   the fit gains more.
 - **The height must stay free.** Fixing it to the measured height makes the timing about 20 % worse: the
@@ -497,7 +498,7 @@ Run 58, the same 29 000 muon-like two-end hits for every method (errors ±0.015 
 To check the fit on a run:
 
 - `pulses_summary.txt`: for each channel the template (pulses, 10–90 % rise, start), the share of pulses
-  fitted, the median and spread of fit − crossing (+0.05 ns and 0.12–0.15 ns in run 58), and the fit's rms
+  fitted, the median and spread of fit − crossing (+0.05 ns and 120–150 ps in run 58), and the fit's rms
   residual against the baseline noise; warnings if `fit_window` misses the edge.
 - `calibration_summary.txt` and the *Timing* line of `analysis_summary.txt`:
   σ(tA − tB) of the same hits with the fit and with the crossing, in every run.
@@ -554,8 +555,8 @@ python3 tests/check_fake_run.py /path/to/test_folder/fake_muon
 **Passes if** the constants agree with the truth within about 2σ and the position residuals have a mean
 near 0. On 2026-11-13 (filter and edge fit on, no assumptions): each paddle's signal speed 15.7–16.2
 (truth 16.0) cm/ns, λ 37.3–38.3 (38.0) cm, offsets and signal peaks within 1.1σ (the peak as measured
-equals the truth times the tracks' path factor, ×1.09–1.10), σ(tA − tB) 0.58–0.74 ns against √2 × the
-simulated jitter, 0.64 ns (the noise adds to it), positions unbiased (rms 1.1 cm across a paddle,
+equals the truth times the tracks' path factor, ×1.09–1.10), σ(tA − tB) 580–740 ps against √2 × the
+simulated jitter, 640 ps (the noise adds to it), positions unbiased (rms 1.1 cm across a paddle,
 5.3–5.4 cm along it as measured), zenith +1.5 ± 8.3° (2026-11-14, track points as measured; with
 `points = "inside"` 4.5–4.9 cm and −0.9 ± 7.3°). With no time offsets applied, the measured time of flight
 carries the simulated cables' delays (+0.11 ns); after them 0.00 ns remain. `--timing cfd` gives the
@@ -571,11 +572,11 @@ same constants (see *The pulse time*).
 | Rate | 0.28 ± 0.08 Hz | 0.342 ± 0.024 Hz | 0.355 ± 0.014 Hz | 0.348 ± 0.007 Hz |
 | Measured / expected | 0.68 ± 0.21 | 0.84 ± 0.06 | 0.87 ± 0.03 | 0.86 ± 0.02 |
 | Signal speed (each paddle) | 16.3–22.2 cm/ns (too few hits) | 14.7–16.9 cm/ns | 14.5–16.7 cm/ns | 14.5–16.4 cm/ns |
-| σ(tA − tB), edge fit | 0.49–1.00 ns | 0.45–0.61 ns | 0.40–0.58 ns | 0.43–0.55 ns |
-| σ(tA − tB), same hits, 20 % crossing | 0.43–1.12 ns | 0.46–0.62 ns | 0.42–0.61 ns | 0.45–0.56 ns |
+| σ(tA − tB), edge fit | 490–1000 ps | 450–610 ps | 400–580 ps | 430–550 ps |
+| σ(tA − tB), same hits, 20 % crossing | 430–1120 ps | 460–620 ps | 420–610 ps | 450–560 ps |
 | Position resolution along a paddle | 4.0–9.9 cm | 3.3–5.1 cm | 2.9–4.9 cm | 3.1–4.5 cm |
 | Signal peak of the tracks √(hA·hB) | 796–982 ADC (all hits) | 671–964 ADC | 694–991 ADC | 692–945 ADC |
-| TOF − s/c, median and robust σ (no offsets) | −0.05, 0.56 ns (11 tracks) | +0.06, 0.34 ns | +0.00, 0.32 ns | −0.00, 0.33 ns |
+| TOF − s/c, median and robust σ (no offsets) | −0.05 ns, 560 ps (11 tracks) | +0.06 ns, 340 ps | +0.00 ns, 320 ps | −0.00 ns, 330 ps |
 | Tracks measured at β ≥ 1 | 6 of 11 | 93 of 205 | 312 of 639 | 1 243 of 2 509 |
 | Zenith mean (toy), track points as measured | 29.5° (25.9°) | 26.0° (24.2°) | 24.8° (24.0°) | 25.0° (23.9°) |
 

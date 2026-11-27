@@ -415,11 +415,11 @@ def report_neighbours(nb, report):
     if not nb["pairs"]:
         report("  no events with two-end hits in neighbouring paddles")
         return
-    report(f"  {'pair':<12}{'boards':>8}{'events':>8}{'median ns':>11}{'+-':>7}{'robust σ':>10}{'offsets ns':>12}")
+    report(f"  {'pair':<12}{'boards':>8}{'events':>8}{'median ns':>11}{'+-':>7}{'robust σ ps':>13}{'offsets ns':>12}")
     for r in nb["pairs"]:
         b = "|".join("+".join(str(x) for x in r[k]) for k in ("boards_p", "boards_q"))
         report(f"  {r['p'] + '|' + r['q']:<12}{b:>8}{r['n']:>8}{r['median_ns']:>+11.3f}{r['median_err_ns']:>7.3f}"
-               f"{r['robust_sigma_ns']:>10.3f}{r['offsets_subtracted_ns']:>+12.3f}")
+               f"{mc.to_ps(r['robust_sigma_ns']):>13.0f}{r['offsets_subtracted_ns']:>+12.3f}")
     spread = nb["same_board_spread_ns"]
     report(f"  spread of the same-board medians (the paddles' own delays): "
            + (f"{spread:.3f} ns" if np.isfinite(spread) else "too few pairs"))
@@ -576,7 +576,7 @@ def run(folder, setup_path=None):
         report(f"Signal speed    : fitted for each paddle on its own (setup v_eff_mode = {mode})")
     report()
     report("Per paddle: tA - tB fit (offset, spread sigma, signal speed), position resolution, attenuation, muon peak")
-    head = (f"{'paddle':<9}{'hits':>6}{'offset ns':>11}{'sigma ns':>10}{'v cm/ns':>14}{'pos cm':>8}"
+    head = (f"{'paddle':<9}{'hits':>6}{'offset ns':>11}{'sigma ps':>10}{'v cm/ns':>14}{'pos cm':>8}"
             f"{'lambda cm':>11}{'gA/gB':>7}{'MIP ADC':>13}  status")
     report(head)
     report("-" * (len(head) + 20))
@@ -592,8 +592,8 @@ def run(folder, setup_path=None):
         status = "; ".join(s for s in (c["tdiff_status"] if c["tdiff_status"] != "fitted" else "",
                                        c["attenuation_status"] if c["attenuation_status"] != "fitted" else "",
                                        c["mip_status"] if c["mip_status"] != "fitted" else "") if s) or "all fitted"
-        report(f"{p.name:<9}{c['n_hits']:>6}{c['tdiff_offset_ns']:>11.3f}{c['tdiff_sigma_ns']:>10.3f}{v_txt:>14}"
-               f"{c['position_sigma_cm']:>8.2f}{(f'{lam:.0f}' if lam else '-'):>11}"
+        report(f"{p.name:<9}{c['n_hits']:>6}{c['tdiff_offset_ns']:>11.3f}{mc.to_ps(c['tdiff_sigma_ns']):>10.0f}"
+               f"{v_txt:>14}{c['position_sigma_cm']:>8.2f}{(f'{lam:.0f}' if lam else '-'):>11}"
                f"{(f'{gain:.2f}' if gain else '-'):>7}{mip_txt:>13}  {status}")
     report()
     report("Speed, offset, resolution and attenuation fitted on:")
@@ -609,7 +609,7 @@ def run(folder, setup_path=None):
             c = paddles[p.name]
             if "tdiff_sigma_cfd_ns" in c:
                 a, b = c["tdiff_sigma_free_ns"], c["tdiff_sigma_cfd_ns"]
-                report(f"  {p.name:<9}{a:>15.3f} ns{b:>9.3f} ns{100 * (a - b) / b:>+11.1f} %")
+                report(f"  {p.name:<9}{mc.to_ps(a):>15.0f} ps{mc.to_ps(b):>9.0f} ps{100 * (a - b) / b:>+11.1f} %")
     report()
     report("Muon peak (MIP) taken from:")
     for p in setup.paddles:
@@ -636,7 +636,7 @@ def run(folder, setup_path=None):
     report(f"  {tof['n_events']} events with one two-end hit in each of two layers or more ({tof['n_pairs']} layer pairs)")
     if tof["n_pairs"]:
         report(f"  measured t(lower) - t(upper) - s/c: median {tof['residual_raw_median_ns']:+.3f} ns, "
-               f"robust sigma {tof['residual_raw_sigma_ns']:.3f} ns")
+               f"robust sigma {mc.to_ps(tof['residual_raw_sigma_ns']):.0f} ps")
         report(f"  only as text, not applied: offsets that would give the tracks beta = 1 ({tof['status']}):")
         for name, value in tof["layer_offsets_ns"].items():
             report(f"    layer {name:<10} {value:+.3f} ns" + ("  (reference)" if name == setup.layers[0].name else ""))
@@ -652,7 +652,7 @@ def run(folder, setup_path=None):
 
     report()
     report("offset = centre of tA - tB (cable and electronics difference of the two ends); sigma = resolution of")
-    report("tA - tB (one end: about sigma / sqrt 2; (tA + tB) / 2: sigma / 2); pos = position resolution along")
+    report("tA - tB in ps (one end: about sigma / sqrt 2; (tA + tB) / 2: sigma / 2); pos = position resolution along")
     report("the paddle, v / 2 x sigma; lambda = attenuation length; gA/gB = gain ratio of the ends; MIP = most")
     report("probable sqrt(hA hB) of a muon. thr/MIP = threshold as a fraction of the channel's muon peak: muons")
     report("crossing far from an end give less light there, so a threshold near 1 MIP loses many of them.")

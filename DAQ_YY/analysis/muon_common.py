@@ -60,6 +60,13 @@ NS_PER_TICK = 2.0          # ttt ticks
 NS_PER_BUSY_TICK = 4.0     # tbusy ticks (see the AD9694 notes in ../README.md)
 C_CM_PER_NS = 29.9792458   # speed of light
 ADC_MAX = 16383            # 14-bit samples
+PS_PER_NS = 1000.0         # time resolutions (sigma, spread) are shown in ps; times, offsets and the files: ns
+
+
+def to_ps(ns):
+    """A time resolution in ns (as stored in the files) in ps (as shown); None stays None."""
+    return None if ns is None else PS_PER_NS * float(ns)
+
 
 # ---- files the steps hand on ----
 PULSES_FILE = "pulses.root"

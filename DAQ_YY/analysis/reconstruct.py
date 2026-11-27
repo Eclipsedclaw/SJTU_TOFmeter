@@ -388,9 +388,10 @@ def run(folder, setup_path=None, calib_path=None, toy_muons=None):
             report(f"Time of flight  : median {np.median(tof[good_tof]):.3f} ns over a median path of "
                    f"{np.median(s[good_tof]):.1f} cm (s/c = {np.median(s[good_tof]) / mc.C_CM_PER_NS:.3f} ns)")
             ib = inv_beta[good_tof]
+            dt = (tof - s / mc.C_CM_PER_NS)[good_tof]
             report(f"1/beta          : median {np.median(ib):.3f}, spread (robust sigma) "
                    f"{1.4826 * np.median(np.abs(ib - np.median(ib))):.3f}; tof - s/c robust sigma "
-                   f"{1.4826 * np.median(np.abs((tof - s / mc.C_CM_PER_NS)[good_tof] - np.median((tof - s / mc.C_CM_PER_NS)[good_tof]))):.3f} ns")
+                   f"{mc.to_ps(1.4826 * np.median(np.abs(dt - np.median(dt)))):.0f} ps")
 
     expected = {}
     if toy is not None:

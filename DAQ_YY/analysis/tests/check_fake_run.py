@@ -27,7 +27,8 @@ def line(name, true, got, err=None, unit=""):
     pull = (got - true) / err if err and np.isfinite(err) and err > 0 else float("nan")
     e = f" +- {err:.3g}" if err is not None and np.isfinite(err) else ""
     p = f"{pull:+6.1f} sigma" if np.isfinite(pull) else ""
-    print(f"  {name:<34}{true:>10.3f}{got:>10.3f}{e:<12} {unit:<6}{p}")
+    d = 0 if unit == "ps" else 3            # time resolutions in whole ps
+    print(f"  {name:<34}{true:>10.{d}f}{got:>10.{d}f}{e:<12} {unit:<6}{p}")
 
 
 def main():
@@ -54,8 +55,8 @@ def main():
             line("signal speed (this paddle alone)", truth["v_eff_cm_per_ns"], c["v_free_cm_per_ns"],
                  c.get("v_free_err_cm_per_ns"), "cm/ns")
         line("offset of tA - tB", t["tdiff_offset_ns"], c["tdiff_offset_ns"], c.get("tdiff_offset_err_ns"), "ns")
-        line("sigma(tA - tB) >= sqrt2 x jitter", math.sqrt(2) * truth["jitter_ns"], c["tdiff_sigma_ns"],
-             c.get("tdiff_sigma_err_ns"), "ns")
+        line("sigma(tA - tB) >= sqrt2 x jitter", mc.to_ps(math.sqrt(2) * truth["jitter_ns"]),
+             mc.to_ps(c["tdiff_sigma_ns"]), mc.to_ps(c.get("tdiff_sigma_err_ns")), "ps")
         if c.get("attenuation_cm"):
             line("attenuation length", truth["attenuation_cm"], c["attenuation_cm"], c.get("attenuation_err_cm"), "cm")
         if c.get("gain_ratio_A_over_B"):
@@ -113,8 +114,8 @@ def main():
     sel = ok & np.isfinite(T["tof_ns"])
     shift = np.array([cable[int(b)] - cable[int(a)] for a, b in zip(T[f"paddle_{up}"][sel], T[f"paddle_{low}"][sel])])
     resid = (T["tof_ns"] - T["tof_expected_ns"])[sel]
-    print(f"  {'tof - s/c minus the cable shift (ns)':<34}{np.median(resid - shift):>10.3f}"
-          f"{1.4826 * np.median(np.abs(resid - shift - np.median(resid - shift))):>10.3f}   "
+    print(f"  {'tof - s/c - cables (ns; rms: ps)':<34}{np.median(resid - shift):>10.3f}"
+          f"{mc.to_ps(1.4826 * np.median(np.abs(resid - shift - np.median(resid - shift)))):>10.0f}   "
           f"(the cables alone shift it by {np.median(shift):+.3f} ns)")
     print()
     print("Pass if: the constants agree within about 2 sigma (sigma(tA - tB) is larger than sqrt2 x jitter: the ADC")

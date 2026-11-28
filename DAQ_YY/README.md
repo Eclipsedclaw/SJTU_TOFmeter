@@ -247,8 +247,9 @@ The [`scripts/`](scripts/) folder has Python scripts that check what the cards r
 | [`daqyy_common.py`](scripts/daqyy_common.py) | Code shared by the scripts. Not run on its own; keep it in the same folder |
 
 The paddle data have two analysis levels: [`analysis/`](analysis/) (L0, `run_analysis.py`: pulses, hits,
-calibration, muon tracks; results in `runNNNNN/muon`) and [`trident/`](trident/) (L1, `run_trident.py`: trident
-candidate selection on the L0 results; results in `runNNNNN/trident`).
+calibration, muon tracks; results in `runNNNNN/muon`) and L1 analyses of the L0 results: [`trident/`](trident/)
+(`run_trident.py`: trident candidate selection; results in `runNNNNN/trident`) and [`slow_muons/`](slow_muons/)
+(`slow_muon_compare.py`: slow muons in the time of flight against the simulation; results in `runNNNNN/slow_muons`).
 
 `analyze_baseline.py` and `plot_waveforms.py` keep values in ADC counts and samples (only `t2prev`, as the converter stores it, is in seconds), and both number the triggers of each board from 0, so trigger 2 means the same trigger in both. `analyze_sync.py` gives times in ns and ps.
 

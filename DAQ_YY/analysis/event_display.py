@@ -28,6 +28,9 @@ Usage:
     python3 event_display.py FOLDER --all            # every track (also --all-events)
     python3 event_display.py FOLDER --several 5     # also 5 tracks with several paddles of one layer
     python3 event_display.py FOLDER --no-waveforms
+An event without a track (no two-end hit in two layers) has a page of its own, event_page_no_track(data, event,
+folder): the paddles that fired, its two-end hits as measured, every hit in a table, the waveforms (used by
+../trident/trident_pages.py for its examples).
 """
 
 import os
@@ -248,11 +251,12 @@ def hit_points(d, row):
     return pts
 
 
-def draw_views(d, row, axes, heights, norm):
+def draw_views(d, row, axes, heights, norm, event=None, points=None):
+    """The TOP view and two side views; row None: an event without a track (`event`, its `points`), no track line."""
     s = d.setup
     T = d.Tr
-    e = int(T["event"][row])
-    pts = hit_points(d, row)
+    e = int(T["event"][row]) if row is not None else int(event)
+    pts = hit_points(d, row) if points is None else points
     top = mc.TopView(s)          # the TOP view is drawn turned as [display] top_up says; side views as set up
     # a hit that tA - tB alone puts beyond its paddle's end is drawn there (the hit itself, or with
     # [tracks] points = "inside" an open marker); that end's label moves aside
@@ -266,8 +270,9 @@ def draw_views(d, row, axes, heights, norm):
     zs = [p.z for p in s.paddles]
     z_lo, z_hi = min(zs) - 9, max(zs) + 9
     zz = np.array([z_hi, z_lo])
-    lx = T["ax"][row] + T["bx"][row] * (zz - T["z0"][row])
-    ly = T["ay"][row] + T["by"][row] * (zz - T["z0"][row])
+    if row is not None:
+        lx = T["ax"][row] + T["bx"][row] * (zz - T["z0"][row])
+        ly = T["ay"][row] + T["by"][row] * (zz - T["z0"][row])
     for ax, view in zip(axes, ("xy", "xz", "yz")):
         for p in (top.paddles if view == "xy" else s.paddles):
             col = mc.layer_color(p.layer.index)
@@ -291,6 +296,8 @@ def draw_views(d, row, axes, heights, norm):
                     ax.text(tx, ty, f"{p.name}-{end}" + (f" {hgt:.0f}" if hgt is not None else ""), fontsize=6,
                             color=INK2 if hgt is not None else MUTED, zorder=3, **align)
         # the track: a line through the detector with an arrow the way the particle went (down)
+        if row is None:
+            continue
         if view == "xy":
             start, stop = top.page(lx[0], ly[0]), top.page(lx[1], ly[1])
             box = (-ext + 0.3, ext - 0.3, -ext + 0.3, ext - 0.3)
@@ -428,12 +435,13 @@ def info_table(d, row, ax, pts, norm):
     cax.tick_params(labelsize=6.5)
 
 
-def draw_waveforms(d, row, ax, az):
-    """The event's records (left) and their rising edges divided by the height (right)."""
+def draw_waveforms(d, row, ax, az, event=None, t_event=None):
+    """The event's records (left) and their rising edges divided by the height (right); row None: an event
+    without a track (`event`, its first hit's time `t_event`)."""
     s = d.setup
     T = d.Tr
-    e = int(T["event"][row])
-    t_event = T["t_ns"][row]
+    e = int(T["event"][row]) if row is not None else int(event)
+    t_event = T["t_ns"][row] if row is not None else float(t_event)
     ps = d.pinfo["pulse_settings"]
     ref = int(d.pinfo["trigger_sample"])
     origin = int(d.pinfo["ttt_origin"])
@@ -521,7 +529,7 @@ def draw_waveforms(d, row, ax, az):
         by_paddle.setdefault(p.name, {})[end] = tp
     lines = [f"{name}: tA - tB = {ends['A'] - ends['B']:+.2f} ns" for name, ends in by_paddle.items()
              if "A" in ends and "B" in ends]
-    if np.isfinite(T["tof_ns"][row]):
+    if row is not None and np.isfinite(T["tof_ns"][row]):
         lines.append(f"time of flight {T['tof_ns'][row]:.2f} ns (light {T['tof_expected_ns'][row]:.2f})")
     az.text(0.98, 0.04, "\n".join(lines), transform=az.transAxes, ha="right", va="bottom", fontsize=7.5,
             color=INK2, linespacing=1.5, bbox=dict(boxstyle="round,pad=0.45", fc=SURFACE, ec=mc.GRID, lw=0.6))
@@ -573,6 +581,75 @@ def event_page(d, row, out_dir, waveforms=True, note=None):
                 "the resolution; across: width / √12)")
     mc.footer(fig, f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)\n"
                    + bars)
+    path = os.path.join(out_dir, f"event_{e}.png")
+    mc.save_figure(fig, path)
+    return path
+
+
+def event_points(d, e):
+    """The two-end hits of event e as points, as the track fit would measure them (reconstruct.hit_table)."""
+    import reconstruct
+    idx = np.where((d.H["event"] == e) & (d.H["kind"] == mc.HIT_AB))[0]
+    if not len(idx):
+        return []
+    X = reconstruct.hit_table({k: v[idx] for k, v in d.H.items()}, d.setup, d.calib)
+    return [(X["x"][j], X["y"][j], X["z"][j], X["sx"][j], X["sy"][j], d.setup.paddles[int(d.H["paddle"][i])],
+             int(i), X["u"][j], X["u_meas"][j]) for j, i in enumerate(idx)]
+
+
+def event_page_no_track(d, e, out_dir, waveforms=True, note=None):
+    """One picture of an event without a track (no two-end hit in two layers): the paddles that fired, its
+    two-end hits as measured, every hit in a table, the waveforms."""
+    from matplotlib.colors import Normalize
+    s = d.setup
+    heights = end_heights(d, e)
+    norm = Normalize(vmin=0, vmax=max(max(heights.values()) if heights else 1, 1))
+    fig = plt.figure(figsize=(14.0, 9.6))
+    gs = GridSpec(3, 3, figure=fig, width_ratios=[1.3, 1.0, 0.78], height_ratios=[1, 1, 1.08],
+                  hspace=0.5, wspace=0.24, top=0.9, bottom=0.07, left=0.05, right=0.985)
+    ax_xy, ax_xz, ax_yz = fig.add_subplot(gs[0:2, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
+    ax_info, ax_w, ax_z = fig.add_subplot(gs[0:2, 2]), fig.add_subplot(gs[2, 0]), fig.add_subplot(gs[2, 1:3])
+    pts = event_points(d, e)
+    _, handles = draw_views(d, None, (ax_xy, ax_xz, ax_yz), heights, norm, event=e, points=pts)
+    idx = np.where(d.H["event"] == e)[0]
+    t0 = float(np.min(d.H["t_ns"][idx]))
+    ax_info.axis("off")
+    kinds = {mc.HIT_AB: "A and B", mc.HIT_A_ONLY: "A only", mc.HIT_B_ONLY: "B only"}
+    lines = ["no track: a two-end hit in fewer", "than two layers", "",
+             f"{'hit':<6}{'ends':<9}{'u cm':>6}{'hA':>6}{'hB':>6}{'t ns':>7}"]
+    u_of = {hit: u for x, y, z, sx, sy, p, hit, u, um in pts}
+    for i in idx:
+        p = s.paddles[int(d.H["paddle"][i])]
+        u = f"{u_of[int(i)]:+.1f}" if int(i) in u_of else "-"
+        hA = f"{d.H['hA'][i]:.0f}" if int(d.H["pulseA"][i]) >= 0 else "-"
+        hB = f"{d.H['hB'][i]:.0f}" if int(d.H["pulseB"][i]) >= 0 else "-"
+        lines.append(f"{p.name:<6}{kinds.get(int(d.H['kind'][i]), '?'):<9}{u:>6}{hA:>6}{hB:>6}"
+                     f"{d.H['t_ns'][i] - t0:>+7.2f}")
+    lines += ["", "u: along the paddle from tA - tB,", "   + towards end A (two-end hits)", "hA, hB: pulse heights (ADC)",
+              "t: hit time from the event's first", "   hit (two-end: (tA + tB) / 2)"]
+    ax_info.text(0.0, 1.0, "\n".join(lines), transform=ax_info.transAxes, ha="left", va="top", fontsize=7.4, color=INK,
+                 family="monospace", linespacing=1.45)
+    ax_info.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 0.14), fontsize=7, frameon=False)
+    cax = ax_info.inset_axes([0.02, 0.05, 0.9, 0.035])
+    from matplotlib.colorbar import ColorbarBase
+    cb = ColorbarBase(cax, cmap=mc.SEQUENTIAL, norm=norm, orientation="horizontal")
+    cb.outline.set_visible(False)
+    cb.set_label("readout boxes: pulse height in this event (ADC)", color=INK2, fontsize=7)
+    cax.tick_params(labelsize=6.5)
+    if waveforms and d.raw is not None:
+        draw_waveforms(d, None, ax_w, ax_z, event=e, t_event=t0)
+    else:
+        for a in (ax_w, ax_z):
+            a.axis("off")
+            a.text(0.5, 0.5, "waveforms not drawn" + (" (no raw file)" if d.raw is None else ""),
+                   transform=a.transAxes, ha="center", color=MUTED)
+    fig.text(0.05, 0.975, f"Event {e}  ·  {d.short}  ·  {t0 * 1e-9:.6f} s into the run" + (f"  ·  {note}" if note else ""),
+             ha="left", va="top", fontsize=12, color=INK)
+    fig.text(0.05, 0.945, f"{len(idx)} hit{'s' if len(idx) != 1 else ''}, no track (no fit, no arrow)",
+             ha="left", va="top", fontsize=8.5, color=INK2)
+    mc.footer(fig, f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)\n"
+                   "two-end hits as measured: along the paddle from tA - tB, across on the centre line  ·  bars: ±1σ "
+                   "(along: the resolution; across: width / √12)")
     path = os.path.join(out_dir, f"event_{e}.png")
     mc.save_figure(fig, path)
     return path

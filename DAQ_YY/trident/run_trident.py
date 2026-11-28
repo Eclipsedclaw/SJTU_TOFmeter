@@ -5,7 +5,8 @@ run_trident.py  -  the trident candidate selection (L1) of one run
 Needs the run's L0 results (../analysis/run_analysis.py: runNNNNN/muon) and runs, one after the other:
     1 trident_select.py   every track event into one class -> trident.root, selection_summary.txt
     2 trident_plots.py    plots/ to look for patterns
-    3 trident_pages.py    event_displays/: pages of the kept events by class and pattern, and a few rejected
+    3 trident_pages.py    event_displays/: pages of the kept events by class and pattern, a few rejected ones,
+                          and examples/: one example per line of the cut flow
 Results in runNNNNN/trident, next to runNNNNN/muon (old flat layout: <run>_trident next to <run>_muon). The
 L0 files are only read; run L0 first (and again after changing it), then this.
 
@@ -15,7 +16,7 @@ Usage:
     python3 run_trident.py RUN --set edge_max_mip=1.8      # change a setting (repeatable; list: --help)
     python3 run_trident.py RUN --from 2                    # plots and pages again
     python3 run_trident.py RUN --pages 50 --no-waveforms   # 50 pages per group, faster pages
-    python3 run_trident.py RUN --pages 0                   # no pages
+    python3 run_trident.py RUN --pages 0                   # no group pages (the ten examples still)
 """
 
 import os
@@ -43,7 +44,7 @@ def main():
     ap.add_argument("--from", dest="start", type=int, default=1, choices=(1, 2, 3),
                     help="Start at this step (2: plots and pages from the existing trident.root)")
     ap.add_argument("--pages", type=int, default=None,
-                    help="Event pages per kept group (default 20; 0: no pages)")
+                    help="Event pages per kept group (default 20; 0: none, only the ten examples)")
     ap.add_argument("--all-pages", action="store_true", help="A page for every kept event (can be thousands)")
     ap.add_argument("--no-waveforms", action="store_true", help="Pages without the waveforms (faster)")
     args = ap.parse_args()
@@ -63,8 +64,8 @@ def main():
     if args.start <= 2:
         step(2, "plots (trident_plots.py)")
         trident_plots.run(out)
-    if args.start <= 3 and (args.pages is None or args.pages > 0 or args.all_pages):
-        step(3, "event pages (trident_pages.py)")
+    if args.start <= 3:
+        step(3, "event pages and examples (trident_pages.py)")
         trident_pages.run(out, args.pages, not args.no_waveforms, args.all_pages)
     print(f"\nDone in {mc.clock(time.monotonic() - start)}. Results in {out}")
     print(f"Start with {os.path.join(out, tc.SUMMARY_FILE)}")

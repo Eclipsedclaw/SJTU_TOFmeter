@@ -20,6 +20,10 @@ Usage:
     python3 trident_pages.py FOLDER --all               # every kept event (thousands: ~1.2 s and 0.3 MB each)
     python3 trident_pages.py FOLDER --events 12,57      # these events (L0 numbers), into chosen/
     python3 trident_pages.py FOLDER --no-waveforms
+    python3 trident_pages.py FOLDER --examples-only     # only the ten examples, one per line of the cut flow
+Also (unless --no-examples or --events): event_displays/examples/NN_<line>_event_<n>.png, one example per line
+of selection_summary.txt's cut flow (the first event of the run that shows what the line adds; line 1, an event
+without a track, drawn by event_display.event_page_no_track), and examples.txt, why each was chosen.
 """
 
 import os
@@ -84,31 +88,182 @@ def clear_old(pages_dir):
         os.remove(index)
 
 
-def run(folder, per_group=None, waveforms=True, everything=False, chosen=None):
-    """Step 3 for one trident folder; returns the list of pages."""
+# one example page per line of the cut flow (selection_summary.txt): (number, file key, the line, short name)
+EXAMPLES = [
+    (1, "all_events", "all events of the run", "an event without a track"),
+    (2, "track_events", "track events (a two-end hit in two layers or more)", "the run's first track event"),
+    (3, "pileup", "pileup: separate time groups", "pileup"),
+    (4, "one_per_layer", "one two-end hit per layer", "one two-end hit per layer"),
+    (5, "single_muon", "single muon", "single muon"),
+    (6, "dense", "dense", "dense"),
+    (7, "several_hits", "several two-end hits in a layer (one time group)", "several two-end hits in every layer"),
+    (8, "two_neighbours", "two neighbours in one layer, one hit elsewhere", "two neighbours, not an edge double"),
+    (9, "edge_double", "edge double: one muon through both", "edge double"),
+    (10, "candidate", "candidates: all the others", "candidate"),
+]
+
+
+def pick_examples(E, Hh, info, d):
+    """{number: (L0 event, row in trident.root or None, why)}: for each line of the cut flow the first event of the
+    run that shows what the line adds (pileup: its clearest event) (a line that only sums the lines below gets an event of what its own step
+    means: the first track event, one-end hits that do not count, several hits in every layer, two neighbours that
+    fail the edge test)."""
+    names, st = info["layers"], info["settings"]
+    order = np.argsort(E["t_s"], kind="stable")
+    cls = E["cls"]
+    nab = np.array([E[f"n_ab_{nm}"] for nm in names])
+    none = np.array([E[f"n_one_{nm}"] for nm in names])
+    sig = np.array([E[f"sum_mip_{nm}"] for nm in names])
+    topo = (E["edge_layer"] >= 0) & ((E["edge_flags"] & tc.EDGE_NEIGHBOURS) > 0)
+
+    def first(mask):
+        rows = order[mask[order]]
+        return int(rows[0]) if len(rows) else None
+
+    def signals(r):
+        return ", ".join(f"{nm} {sig[k, r]:.1f}" for k, nm in enumerate(names)) + " MIP"
+
+    out = {}
+    E0 = mc.read_tree(os.path.join(info["l0_folder"], mc.EVENTS_FILE), "events", ["event", "n_hits", "n_layers_ab"])
+    one_layer = (E0["n_layers_ab"] == 1) & (E0["n_hits"] == 1)
+    if one_layer.any():
+        share = 100 * np.mean(E0["n_layers_ab"] == 1)
+        only_one_end = 100 * np.mean(E0["n_layers_ab"] == 0)
+        out[1] = (int(E0["event"][np.flatnonzero(one_layer)[0]]), None,
+                  f"no track: one two-end hit in one layer, nothing else ({share:.0f} % of all events have two-end "
+                  f"hits in one layer only, {only_one_end:.0f} % only one-end hits)")
+    r = int(order[0])
+    out[2] = (int(E["event"][r]), r, f"the run's first track event (class {tc.NAME[int(cls[r])]})")
+    single_pat = np.all(nab == 1, axis=0)
+    # pileup: the clearest one, one muon-like hit per layer (>= 0.7 MIP) and the largest gap (else any pileup)
+    gaps = {int(r): float(np.max(np.diff(np.sort(Hh["t_ns"][Hh["row"] == r]))))
+            for r in np.flatnonzero(cls == tc.CODE["pileup"])}
+    clear = [r for r in gaps if single_pat[r] and np.all(sig[:, r] >= 0.7)]
+    pool = clear or list(gaps)
+    if pool:
+        r = max(pool, key=lambda k: gaps[k])
+        out[3] = (int(E["event"][r]), r, f"{tc.pattern_text(nab[:, r])}: its hits {gaps[r]:.1f} ns apart (> "
+                                       f"{st['pileup_gap_ns']:g} ns: two time groups, not one particle), {signals(r)}"
+                                       + ("; the clearest of the run's pileup events" if clear else ""))
+    r = first(single_pat & (none.sum(axis=0) >= 1) & np.isin(cls, [tc.CODE["single"], tc.CODE["dense"]]))
+    if r is not None:
+        out[4] = (int(E["event"][r]), r, f"one two-end hit per layer and {int(none[:, r].sum())} one-end hit(s) "
+                                       f"elsewhere: one-end hits do not count (class {tc.NAME[int(cls[r])]})")
+    clean = np.all((sig >= 0.7) & (sig <= 1.5), axis=0) & (none.sum(axis=0) == 0) & (E["theta_deg"] < 30) & \
+        (E["track_flags"] == 0)
+    r = first((cls == tc.CODE["single"]) & clean)
+    if r is not None:
+        out[5] = (int(E["event"][r]), r, f"one two-end hit per layer, nothing else, {signals(r)}")
+    dense = np.flatnonzero(cls == tc.CODE["dense"])
+    good = []
+    for r in dense[np.argsort(E["t_s"][dense], kind="stable")]:
+        hits = Hh["hit"][Hh["row"] == r]
+        inside = np.all(np.abs(Hh["a_cm"][Hh["row"] == r]) <= 15)
+        clipped = any((int(d.H[f"pulse{end}"][i]) >= 0 and
+                       int(d.P["flags"][int(d.H[f"pulse{end}"][i])]) & mc.FLAG_SATURATED) for i in hits for end in "AB")
+        if inside and not clipped:
+            good.append(int(r))
+            break
+    if good or len(dense):
+        r = good[0] if good else int(dense[np.argmin(E["t_s"][dense])])
+        out[6] = (int(E["event"][r]), r, f"one paddle per layer with {signals(r)}"
+                  + ("; every hit within 15 cm of the centre, no end clipped" if good else ""))
+    r = first((cls == tc.CODE["candidate"]) & np.all(nab >= 2, axis=0))
+    if r is not None:
+        out[7] = (int(E["event"][r]), r, f"{tc.pattern_text(nab[:, r])}: several two-end hits in every layer, "
+                                       f"{signals(r)}")
+    r = first(topo & (cls == tc.CODE["candidate"]))
+    if r is not None:
+        f = int(E["edge_flags"][r])
+        failed = [text for bit, text in ((tc.EDGE_SIGNAL, f"signal {E['edge_sum_mip'][r]:.1f} MIP > "
+                                          f"{st['edge_max_mip']:g}"),
+                                         (tc.EDGE_SAME_U, f"positions along {E['edge_du_sig'][r]:.1f} sigma apart"),
+                                         (tc.EDGE_SLOPE, f"slope {abs(E['edge_slope'][r]):.2f} too near vertical"))
+                  if not f & bit]
+        out[8] = (int(E["event"][r]), r, "two neighbours in one layer, one hit in the other, but not one muon: "
+                  + "; ".join(failed) + " (a candidate)")
+    r = first(cls == tc.CODE["edge"])
+    if r is not None:
+        out[9] = (int(E["event"][r]), r, f"two neighbours, one muon could make them: signal {E['edge_sum_mip'][r]:.1f}"
+                                       f" MIP, positions along {E['edge_du_sig'][r]:.1f} sigma apart, slope "
+                                       f"{abs(E['edge_slope'][r]):.2f} (>= {E['edge_need'][r]:.2f} needed)")
+    clusters = np.array([E[f"clusters_{nm}"] for nm in names])
+    apart = np.any(clusters >= 2, axis=0) & (nab.sum(axis=0) == len(names) + 1)
+    r = first((cls == tc.CODE["candidate"]) & ~topo & apart)
+    r = first((cls == tc.CODE["candidate"]) & ~topo) if r is None else r
+    if r is not None:
+        k = int(np.argmax(nab[:, r]))
+        out[10] = (int(E["event"][r]), r, f"{tc.pattern_text(nab[:, r])}: the {names[k]} layer's hits "
+                                        f"{np.nan_to_num(E[f'spread_cm_{names[k]}'][r]):.1f} cm apart, {signals(r)}")
+    return out
+
+
+def draw_examples(folder, info, E, d, waveforms=True):
+    """One page per line of the cut flow into event_displays/examples/, and examples.txt; returns the pages."""
+    out_dir = os.path.join(folder, tc.PAGES_DIR, "examples")
+    os.makedirs(out_dir, exist_ok=True)
+    for old in glob.glob(os.path.join(out_dir, "*.png")) + glob.glob(os.path.join(out_dir, "examples.txt")):
+        os.remove(old)
+    path = os.path.join(folder, tc.SELECT_FILE)
+    picks = pick_examples(E, mc.read_tree(path, "hits"), info, d)
+    track_row = {int(e): i for i, e in enumerate(d.Tr["event"])}
+    lines = [f"# trident_pages.py {mc.now_text()}: {info['run']}, one example per line of the cut flow "
+             f"(selection_summary.txt), the first event of the run that shows what the line adds"]
+    made = []
+    bar = mc.Progress("Example pages", len(EXAMPLES))
+    for num, key, line, short in EXAMPLES:
+        if num not in picks:
+            lines.append(f"{num:02d}  {line}: no event of this kind in the run")
+            bar.update(1)
+            continue
+        e, r, why = picks[num]
+        kept = "" if r is None else ("  ·  KEPT" if int(E["cls"][r]) in tc.KEPT else "  ·  rejected")
+        if num in (2, 4, 7, 8):
+            kept = ""                                      # lines that group others: no verdict of their own
+        note = f"cut flow {num:02d}: {short}{kept}"
+        page = (ed.event_page_no_track(d, e, out_dir, waveforms, note=note) if r is None or e not in track_row
+                else ed.event_page(d, track_row[e], out_dir, waveforms, note=note))
+        target = os.path.join(out_dir, f"{num:02d}_{key}_event_{e}.png")
+        os.replace(page, target)
+        made.append(target)
+        lines.append(f"{num:02d}  {line}\n    event {e}: {why}\n    {os.path.basename(target)}")
+        bar.update(1, f"{num:02d} {key}")
+    bar.close()
+    with open(os.path.join(out_dir, "examples.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"Saved {len(made)} example pages in {out_dir} (index: examples.txt)")
+    return made
+
+
+def run(folder, per_group=None, waveforms=True, everything=False, chosen=None, examples=True):
+    """Step 3 for one trident folder: the group pages (none with per_group 0) and, unless `chosen` events are
+    asked for, one example per line of the cut flow; returns the list of pages."""
     path = mc.need_file(folder, tc.SELECT_FILE, "trident_select.py")
     info = mc.read_info(path)
     E = mc.read_tree(path, "events")
     names = info["layers"]
     st = info["settings"]
     per_group = int(st.get("pages_per_group", 20) if per_group is None else per_group)
-    groups = page_groups(E, names, per_group, int(st.get("pages_rejected", 5)), everything, chosen)
+    groups = page_groups(E, names, per_group, int(st.get("pages_rejected", 5)), everything, chosen) \
+        if per_group > 0 or everything or chosen is not None else []
+    examples = examples and chosen is None
     pages_dir = os.path.join(folder, tc.PAGES_DIR)
     os.makedirs(pages_dir, exist_ok=True)
     if chosen is None:
         clear_old(pages_dir)
     total = sum(len(rows) for _, rows in groups)
-    if not total:
+    if not total and not examples:
         print("No events to draw")
         return []
-    print(f"Drawing {total} event pages in {len(groups)} groups: about {total * 1.2 / 60:.0f} minutes, "
-          f"{total * 0.3:.0f} MB")
+    if total:
+        print(f"Drawing {total} event pages in {len(groups)} groups: about {total * 2.5 / 60:.0f} minutes, "
+              f"{total * 0.3:.0f} MB")
     d = ed.Data(info["l0_folder"])
     if waveforms and d.raw is None:
         print(f"Note: raw file {d.pinfo.get('raw_file')} not found: pages without waveforms")
     track_row = {int(e): i for i, e in enumerate(d.Tr["event"])}
     made, index = [], []
-    bar = mc.Progress("Trident pages", total)
+    bar = mc.Progress("Trident pages", total) if total else None
     for group, rows in groups:
         out_dir = os.path.join(pages_dir, group)
         os.makedirs(out_dir, exist_ok=True)
@@ -130,13 +285,16 @@ def run(folder, per_group=None, waveforms=True, everything=False, chosen=None):
             index.append(f"{group:<18}{e:>9}{E['t_s'][r]:>12.3f} s  {name:<10}{pat:<6}  {per_layer}  "
                          f"theta {E['theta_deg'][r]:4.1f}  beta {E['beta'][r]:5.2f}")
             bar.update(1, f"{group} event {e}")
-    bar.close()
-    index_name = "pages.txt" if chosen is None else "pages_chosen.txt"
-    with open(os.path.join(pages_dir, index_name), "w", encoding="utf-8") as f:
-        f.write(f"# trident_pages.py {mc.now_text()}: {info['run']}, {len(made)} pages; dt = time spread of a "
-                f"layer's hits, spread = across, between the outermost hit paddles\n")
-        f.write("\n".join(index) + "\n")
-    print(f"Saved {len(made)} pages in {pages_dir} (index: {index_name})")
+    if bar:
+        bar.close()
+        index_name = "pages.txt" if chosen is None else "pages_chosen.txt"
+        with open(os.path.join(pages_dir, index_name), "w", encoding="utf-8") as f:
+            f.write(f"# trident_pages.py {mc.now_text()}: {info['run']}, {len(made)} pages; dt = time spread of a "
+                    f"layer's hits, spread = across, between the outermost hit paddles\n")
+            f.write("\n".join(index) + "\n")
+        print(f"Saved {len(made)} pages in {pages_dir} (index: {index_name})")
+    if examples:
+        made += draw_examples(folder, info, E, d, waveforms)
     return made
 
 
@@ -147,12 +305,15 @@ def main():
     ap.add_argument("--all", action="store_true", help="Every kept event")
     ap.add_argument("--events", default=None, help="Only these events (L0 event numbers, e.g. 12,57,300-310)")
     ap.add_argument("--no-waveforms", action="store_true", help="Leave out the waveforms (faster)")
+    ap.add_argument("--examples-only", action="store_true", help="Only the ten example pages (one per cut-flow line)")
+    ap.add_argument("--no-examples", action="store_true", help="No example pages")
     args = ap.parse_args()
     folder = os.path.realpath(os.path.expanduser(args.folder))
     if not os.path.isfile(os.path.join(folder, tc.SELECT_FILE)):
         folder = tc.default_out(tc.find_l0(folder))
     chosen = ed.parse_events(args.events) if args.events else None
-    run(folder, args.pages, not args.no_waveforms, args.all, chosen)
+    run(folder, 0 if args.examples_only else args.pages, not args.no_waveforms, args.all and not args.examples_only,
+        chosen, not args.no_examples)
 
 
 if __name__ == "__main__":

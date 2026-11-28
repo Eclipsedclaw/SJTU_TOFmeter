@@ -78,7 +78,7 @@ if all three tests pass:
 |---|---|---|
 | 1 | [`trident_select.py`](trident_select.py) | `trident.root`: tree `events` (one row per track event: class, hits per layer, signals, spreads, the edge tests, the L0 track's angles), tree `hits` (its two-end hits as measured), `info` (settings, cut flow, L0 folder); `selection_summary.txt` |
 | 2 | [`trident_plots.py`](trident_plots.py) | `plots/`, one plot per file (below) |
-| 3 | [`trident_pages.py`](trident_pages.py) | `event_displays/<group>/event_<n>.png`: the L0 event page with the class, pattern and signals in its title; groups `dense_1+1`, `candidate_<pattern>` (the 8 most frequent patterns), `candidate_other`, `rejected_edge`, `rejected_pileup`; `pages.txt` lists every page with its numbers |
+| 3 | [`trident_pages.py`](trident_pages.py) | `event_displays/<group>/event_<n>.png`: the L0 event page with the class, pattern and signals in its title; groups `dense_1+1`, `candidate_<pattern>` (the 8 most frequent patterns), `candidate_other`, `rejected_edge`, `rejected_pileup`; `pages.txt` lists every page with its numbers. And `event_displays/examples/NN_<line>_event_<n>.png`: one example per line of the cut flow (the first event of the run that shows what the line adds; pileup: its clearest event; line 1, an event without a track, on a page without a track), `examples.txt` says why each was chosen (`--examples-only`: only these) |
 
 [`run_trident.py`](run_trident.py) runs the three (`--from 2`: plots and pages again; `--pages N`,
 `--all-pages`, `--no-waveforms`). A **pattern** is the number of two-end hits per layer, top first:

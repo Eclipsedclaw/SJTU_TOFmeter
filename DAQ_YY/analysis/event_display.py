@@ -98,16 +98,45 @@ class Data:
         self.raw = None
         found = [mc.locate_raw(f, folder) for f in (self.pinfo.get("raw_files") or [self.pinfo.get("raw_file")])]
         if found and all(found):
-            self.raw = mc.channel_chains(found)
+            self.raw = RawRecords(found)
 
     def waveform(self, chid, entry):
-        if self.raw is None:
+        return None if self.raw is None else self.raw.read(chid, entry)
+
+
+class RawRecords:
+    """The run's raw records, read back one at a time: each read opens the record's file, takes the entry's
+    samples from its channel tree and closes the file again, so nothing stays in memory between reads. (Trees
+    kept open keep the baskets they read: with 36 channels about 50 MB more per page, 2026-11-28.)"""
+
+    def __init__(self, files):
+        self.files = list(files)
+        counts = {}
+        for k, path in enumerate(self.files):
+            f = mc.open_root(path)
+            if f is None:
+                sys.exit(f"ERROR: cannot open {path}")
+            for chans in mc.channel_trees(f).values():
+                for name in chans.values():
+                    counts.setdefault(int(name[2:]), [0] * len(self.files))[k] = int(f.Get(name).GetEntries())
+            f.Close()
+        # first entry of each file per channel: entries count on from file to file, as step 1 numbers them
+        self.starts = {chid: np.concatenate([[0], np.cumsum(n)]) for chid, n in counts.items()}
+
+    def read(self, chid, entry):
+        starts = self.starts.get(int(chid))
+        if starts is None or not 0 <= entry < starts[-1]:
             return None
-        tree = self.raw.get(int(chid))
-        if not tree:
-            return None
-        tree.GetEntry(int(entry))
-        return np.frombuffer(tree.chdata, dtype=np.uint16, count=tree.nsamps).astype(np.float64)
+        k = int(np.searchsorted(starts, entry, "right") - 1)
+        f = mc.open_root(self.files[k])
+        tree = f.Get(f"ch{int(chid)}")
+        tree.SetBranchStatus("*", 0)
+        for name in ("chdata", "nsamps"):
+            tree.SetBranchStatus(name, 1)
+        tree.GetEntry(int(entry - starts[k]))
+        samples = np.frombuffer(tree.chdata, dtype=np.uint16, count=tree.nsamps).astype(np.float64)
+        f.Close()
+        return samples
 
 
 READOUT_LEN = 2.0      # cm: the readout box drawn beyond each paddle end
@@ -498,8 +527,8 @@ def draw_waveforms(d, row, ax, az):
             color=INK2, linespacing=1.5, bbox=dict(boxstyle="round,pad=0.45", fc=SURFACE, ec=mc.GRID, lw=0.6))
 
 
-def event_page(d, row, out_dir, waveforms=True):
-    """One picture per event: views, info table, waveforms."""
+def event_page(d, row, out_dir, waveforms=True, note=None):
+    """One picture per event: views, info table, waveforms; `note` (optional) is added to the title line."""
     from matplotlib.colors import Normalize
     s = d.setup
     T = d.Tr
@@ -527,8 +556,8 @@ def event_page(d, row, out_dir, waveforms=True):
             a.text(0.5, 0.5, "waveforms not drawn" + (" (no raw file)" if d.raw is None else ""),
                    transform=a.transAxes, ha="center", color=MUTED)
     t_s = T["t_ns"][row] * 1e-9
-    fig.text(0.05, 0.975, f"Event {e}  ·  {d.short}  ·  {t_s:.6f} s into the run", ha="left", va="top",
-             fontsize=12, color=INK)
+    fig.text(0.05, 0.975, f"Event {e}  ·  {d.short}  ·  {t_s:.6f} s into the run" + (f"  ·  {note}" if note else ""),
+             ha="left", va="top", fontsize=12, color=INK)
     fig.text(0.05, 0.945, f"zenith {T['theta_deg'][row]:.1f} ± {T['sigma_theta_deg'][row]:.1f}°, "
                           f"azimuth {T['phi_deg'][row]:.0f}°, path "
                           f"{T['s_cm'][row]:.1f} cm, time of flight {T['tof_ns'][row]:.2f} ns, β {T['beta'][row]:.2f}"

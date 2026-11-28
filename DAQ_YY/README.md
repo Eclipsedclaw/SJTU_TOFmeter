@@ -246,6 +246,10 @@ The [`scripts/`](scripts/) folder has Python scripts that check what the cards r
 | [`organize_runs.py`](scripts/organize_runs.py) | Move the runs of the old flat raw data folder into a folder per run (`runNNNNN/dat`, `root`, `muon`), as the DAQ app writes them from v1.0.28: a dry run first, `--do` to move, `--undo LIST` to move back |
 | [`daqyy_common.py`](scripts/daqyy_common.py) | Code shared by the scripts. Not run on its own; keep it in the same folder |
 
+The paddle data have two analysis levels: [`analysis/`](analysis/) (L0, `run_analysis.py`: pulses, hits,
+calibration, muon tracks; results in `runNNNNN/muon`) and [`trident/`](trident/) (L1, `run_trident.py`: trident
+candidate selection on the L0 results; results in `runNNNNN/trident`).
+
 `analyze_baseline.py` and `plot_waveforms.py` keep values in ADC counts and samples (only `t2prev`, as the converter stores it, is in seconds), and both number the triggers of each board from 0, so trigger 2 means the same trigger in both. `analyze_sync.py` gives times in ns and ps.
 
 ### Before you start

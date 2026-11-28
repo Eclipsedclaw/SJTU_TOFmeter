@@ -6,7 +6,8 @@ flight, a toy-simulation expectation, plots and a summary. Made for self-trigger
 at both ends, starting with the two-layer test of 2026-11-12 (two top and two middle paddles on board 1,
 channels 0–7) and then the full two layers of 2026-11-26 (nine top and nine middle paddles on boards 1–5,
 from run 71). Every paddle, channel, layer and board comes from a setup file, so adding channels means
-editing that file, not the code.
+editing that file, not the code. This is the level-0 (L0) analysis; level-1 analyses read its results and
+never change them: [`../trident/`](../trident/) selects trident candidates (`runNNNNN/trident`).
 
 **No known muon values in the data processing.** Every number the analysis applies to the data is fitted
 from the data themselves (speeds, offsets, resolutions, attenuation, signal peaks) or comes from the setup

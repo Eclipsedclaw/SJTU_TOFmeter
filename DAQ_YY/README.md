@@ -251,7 +251,7 @@ calibration, muon tracks; results in `runNNNNN/muon`) and L1 analyses of the L0 
 (`run_trident.py`: trident candidate selection; results in `runNNNNN/trident`), [`slow_muons/`](slow_muons/)
 (`slow_muon_compare.py`: slow muons in the time of flight against the simulation; results in `runNNNNN/slow_muons`) and
 [`track_correction/`](track_correction/) (`run_correction.py`: points beyond the paddle ends and speeds faster than
-light corrected by a fitted measurement model, three algorithms compared on Geant4 truth; results in
+light corrected by a fitted measurement model, ECP, ESC and two more algorithms compared on Geant4 truth; results in
 `runNNNNN/track_correction`).
 
 `analyze_baseline.py` and `plot_waveforms.py` keep values in ADC counts and samples (only `t2prev`, as the converter stores it, is in seconds), and both number the triggers of each board from 0, so trigger 2 means the same trigger in both. `analyze_sync.py` gives times in ns and ps.

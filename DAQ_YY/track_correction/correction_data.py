@@ -140,8 +140,34 @@ def run_paddles(setup, calib):
                    (top, middle))
 
 
+def l0_edges(setup, calib, H):
+    """Each paddle's two-end hits as L0's edge fit used them (../analysis/make_plots.py tdiff_resolution_<paddle>:
+    sqrt(hA hB) above the paddle's speed cut, inside the fit range) with that fit's box: {paddle index: dict with
+    tdiff (ns), u (cm, L0's u = -(v/2)(tdiff - offset)), lo, hi, sigma, background, range, cut, v, offset}."""
+    out = {}
+    cal = calib.get("paddles", {})
+    for p in setup.paddles:
+        c = cal.get(p.name, {})
+        if not str(c.get("tdiff_status", "")).startswith("fitted"):
+            continue
+        sel = (H["paddle"] == p.index) & (H["kind"] == mc.HIT_AB)
+        td = H["tdiff_ns"][sel].astype(np.float64)
+        cut = c.get("speed_cut_adc")
+        if cut:
+            td = td[np.sqrt(H["hA"][sel] * H["hB"][sel]) > cut]
+        r0, r1 = (float(x) for x in c["tdiff_fit_range_ns"])
+        td = td[(td >= r0) & (td <= r1)]
+        v, off = float(c["v_eff_cm_per_ns"]), float(c.get("tdiff_offset_ns", 0.0))
+        out[p.index] = {"tdiff": td, "u": -0.5 * v * (td - off), "lo": float(c["tdiff_lo_ns"]),
+                        "hi": float(c["tdiff_hi_ns"]), "sigma": float(c["tdiff_sigma_ns"]),
+                        "background": float(c["tdiff_background"]), "range": (r0, r1), "cut": cut, "v": v,
+                        "offset": off, "name": p.name}
+    return out
+
+
 def read_run(l0):
-    """The clean tracks of the run and its paddles. Returns (TrackSet, Paddles, setup, calib)."""
+    """The clean tracks of the run and its paddles (with each paddle's L0 edge hits and ESC map: pads.l0_edges,
+    pads.esc_maps). Returns (TrackSet, Paddles, setup, calib)."""
     setup = mc.setup_of(l0)
     calib = mc.read_json(os.path.join(l0, mc.CALIB_FILE))
     pads = run_paddles(setup, calib)
@@ -151,9 +177,14 @@ def read_run(l0):
     T = mc.read_tree(os.path.join(l0, mc.TRACKS_FILE), "tracks", cols)
     ok = (T["flags"] == 0) & (T["n_layers"] == 2) & np.isfinite(T["tof_ns"]) & (T[f"paddle_{t}"] >= 0) & \
         (T[f"paddle_{m}"] >= 0) & np.isfinite(T[f"u_meas_{t}"]) & np.isfinite(T[f"u_meas_{m}"])
-    H = mc.read_tree(os.path.join(l0, mc.EVENTS_FILE), "hits", ["hit", "hA", "hB"])
+    H = mc.read_tree(os.path.join(l0, mc.EVENTS_FILE), "hits", ["hit", "hA", "hB", "paddle", "kind", "tdiff_ns"])
     if not np.array_equal(H["hit"], np.arange(len(H["hit"]))):
         sys.exit("ERROR: events.root hits are not numbered by row; this L0 version is not supported")
+    if [p.index for p in setup.paddles] != list(range(len(pads))):
+        sys.exit("ERROR: the setup's paddle indices are not 0, 1, 2, ... in order")
+    pads.l0_edges = l0_edges(setup, calib, H)
+    pads.esc_maps = {p: cm.EdgeSquareMap(e["u"], 0.5 * pads.geom.length[p], pads.sigma_l0[p])
+                     for p, e in pads.l0_edges.items()}
     rows = np.where(ok)[0]
     ht, hm = T[f"hit_{t}"][rows].astype(np.int64), T[f"hit_{m}"][rows].astype(np.int64)
     ts = TrackSet(row=rows.astype(np.int64), event=T["event"][rows].astype(np.int64),
@@ -222,6 +253,23 @@ def read_geant4(folder, threshold=0.6):
     return out
 
 
+def sim_esc_maps(ts, pads, scales, truth_split, seed, n=30000):
+    """The simulation's ESC maps, made like the run's: from hits spread evenly along each paddle (all the muons that
+    cross it, as L0's hits are; the clean tracks' own points are not even, the two-layer acceptance falls towards the
+    ends), blurred with the paddle's simulated resolution (the median over its tracks' hits); window from L0's sigma."""
+    rng = np.random.default_rng(seed + 7)
+    maps = {}
+    for p in range(len(pads)):
+        sig = [cm.hit_errors(truth_split, scales[p], pads.v[p], pads.sqrt_g[p], ha[pid == p], hb[pid == p])[0]
+               for pid, ha, hb in ((ts.pid_t, ts.ha_t, ts.hb_t), (ts.pid_m, ts.ha_m, ts.hb_m)) if np.any(pid == p)]
+        if not sig or not np.isfinite(scales[p]):
+            continue
+        half = 0.5 * float(pads.geom.length[p])
+        u = rng.uniform(-half, half, n) + rng.normal(0.0, float(np.median(np.concatenate(sig))), n)
+        maps[p] = cm.EdgeSquareMap(u, half, pads.sigma_l0[p])
+    return maps
+
+
 def blur_sim(raw, pads, scales, truth_split, seed, offset_sigma=0.08, common=-0.05):
     """Measure the Geant4 tracks like the run. scales: each paddle's fitted resolution scale for truth_split.
     Light at each end from the deposit (MIP-normalised to the paddle's muon peak) and the paddle's attenuation and
@@ -229,6 +277,7 @@ def blur_sim(raw, pads, scales, truth_split, seed, offset_sigma=0.08, common=-0.
     0, middle mean `common`). Returns (TrackSet with .truth, Paddles with the simulation's geometry)."""
     geom, bars = sim_geometry(pads)
     sp = pads.with_geometry(geom)
+    sp.l0_edges, sp.esc_maps = None, None          # the simulation's own ESC maps: sim_esc_maps below
     rng = np.random.default_rng(seed)
     o = rng.normal(0.0, offset_sigma, len(pads))
     o[pads.top] -= o[pads.top].mean()
@@ -261,4 +310,6 @@ def blur_sim(raw, pads, scales, truth_split, seed, offset_sigma=0.08, common=-0.
     ts = TrackSet(row=np.arange(len(u_t)), event=np.arange(len(u_t)), pid_t=pid_t, pid_m=pid_m,
                   um_t=meas["t"]["um"], um_m=meas["m"]["um"], ha_t=meas["t"]["ha"], hb_t=meas["t"]["hb"],
                   ha_m=meas["m"]["ha"], hb_m=meas["m"]["hb"], tof=tof, truth=truth, n_all=len(u_t))
-    return ts.subset(keep), sp
+    ts = ts.subset(keep)
+    sp.esc_maps = sim_esc_maps(ts, sp, scales, truth_split, seed)
+    return ts, sp

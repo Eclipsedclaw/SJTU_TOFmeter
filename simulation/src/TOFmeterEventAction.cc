@@ -557,6 +557,17 @@ void TOFmeterEventAction::EndOfEventAction(const G4Event* evt)
       for (const auto& [key, sum] : fBars) middle = middle || (sum.edep > 0. && key / 100 == 1);
       if (fCZTDeposits.empty() || (!middle && fEndVolume.rfind("Target", 0) != 0)) return;
     }
+    if (global.EventFilter == 9) // 4 or 7, or a primary that ended in an Al plate of the frame or in the target
+    {                            // (2026-12-01, the 11 x 11 pixel CZT under Al2: its TOF tags, its own entries, and the
+      G4bool top = false, middle = false;   // plates' muon stops; 2026-12-02 also the stops in an Al block as target)
+      for (const auto& [key, sum] : fBars) {
+        if (sum.edep <= 0.) continue;
+        top = top || key / 100 == 0;
+        middle = middle || key / 100 == 1;
+      }
+      if (fCZTDeposits.empty() && !(top && middle) && fEndVolume.rfind("FrameworkAlPhys", 0) != 0 &&
+          fEndVolume.rfind("Target", 0) != 0) return;
+    }
 
     // hits of the Si/YSO stack (per layer) and of the CZT plane (per pixel)
     MakeHits(fStackDeposits, fStkLayer, fStkSrc, fStkE, fStkT, fStkX, fStkY, fStkZ);

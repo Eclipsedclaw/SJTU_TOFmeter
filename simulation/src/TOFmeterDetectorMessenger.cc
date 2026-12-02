@@ -106,10 +106,12 @@ TOFmeterDetectorMessenger::TOFmeterDetectorMessenger(Pb::DetectorConstruction* m
   EventFilterCmd->SetGuidance("6 only events with energy in the Si/YSO stack (columns stk_*),");
   EventFilterCmd->SetGuidance("7 only events with energy in the CZT plane (/tof/czt/..., columns czt_*),");
   EventFilterCmd->SetGuidance("8 as 7, and a hit in the middle TOF or a primary that stopped in the target (for the pixel");
-  EventFilterCmd->SetGuidance("  panel's own radioactivity, /tof/intrinsic/: drops its decays in events without a muon)");
+  EventFilterCmd->SetGuidance("  panel's own radioactivity, /tof/intrinsic/: drops its decays in events without a muon),");
+  EventFilterCmd->SetGuidance("9 events of 4 or of 7, or whose primary ended in an Al plate of the frame (FrameworkAlPhys1-4)");
+  EventFilterCmd->SetGuidance("  or in the target (/tof/target/...)");
   EventFilterCmd->SetParameterName("flag",true);
   EventFilterCmd->SetDefaultValue(0);
-  EventFilterCmd->SetRange("flag>=0 && flag<=8");
+  EventFilterCmd->SetRange("flag>=0 && flag<=9");
 
 // Track Type, 0 for all particles, 1 for only primary particle (trackID = 1)
   TrackTypeCmd = new G4UIcmdWithAnInteger("/TrackType", this );

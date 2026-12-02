@@ -7,7 +7,7 @@ run_split(tracks, paddles, split) does, in order:
     3 each track's point posteriors: with the unfolded densities and with flat ones (same resolution)
     4 the speed: the cable constants, the timing core and tail and the speed distribution (maximum likelihood from
       three starting bulk speeds), and the scan of the time zero; also with no cable constants (zero, as L0)
-    5 each track's estimates: flat priors, unfolded priors (also with zero offsets), and the map
+    5 each track's estimates: unfolded priors (also with zero offsets), the map, ECP and ESC
 Returns a SplitResult: the fits, the estimates per algorithm, and the numbers for the data test.
 """
 
@@ -15,9 +15,10 @@ import numpy as np
 
 import correction_model as cm
 
-ALGORITHMS = ("measured", "flat", "unfolded", "map")
-ALGO_TEXT = {"measured": "as measured", "flat": "flat priors (bounds only)", "unfolded": "priors unfolded from the run",
-             "map": "distribution-preserving map", "unfolded_zero": "unfolded, no cable constants"}
+ALGORITHMS = ("measured", "ecp", "esc", "unfolded", "map")
+ALGO_TEXT = {"measured": "as measured", "ecp": "ECP (edge cell projection)", "esc": "ESC (edge square correction)",
+             "unfolded": "priors unfolded from the run", "map": "distribution-preserving map",
+             "unfolded_zero": "unfolded, no cable constants"}
 MIN_HITS = 50
 
 
@@ -73,27 +74,21 @@ def run_split(ts, pads, split, log=print, profile=True):
                                              ts.ha_m, ts.hb_m)
     r.hit = {"sigma_t": sig_t, "sigma_m": sig_m, "rho_t": rho_t, "rho_m": rho_m, "vc_t": vc_t, "vc_m": vc_m}
     # 3 point posteriors
-    flat = {p: pp.flat() for p, pp in r.priors.items()}
-    lp = {"unfolded": (cm.LayerPoints(ts.pid_t, ts.um_t, sig_t, r.priors), cm.LayerPoints(ts.pid_m, ts.um_m, sig_m,
-                                                                                            r.priors)),
-          "flat": (cm.LayerPoints(ts.pid_t, ts.um_t, sig_t, flat), cm.LayerPoints(ts.pid_m, ts.um_m, sig_m, flat))}
-    tms = {k: cm.TrackModel(geom, ts.pid_t, ts.pid_m, ts.um_t, ts.um_m, v[0].nodes, v[1].nodes, rho_t, rho_m, vc_t,
-                            vc_m, ts.tof) for k, v in lp.items()}
-    r.points_only = {k: {"u_top": v[0].mean, "u_middle": v[1].mean, "u_top_sd": v[0].sd, "u_middle_sd": v[1].sd}
-                     for k, v in lp.items()}
+    lpt = cm.LayerPoints(ts.pid_t, ts.um_t, sig_t, r.priors)
+    lpm = cm.LayerPoints(ts.pid_m, ts.um_m, sig_m, r.priors)
+    tm = cm.TrackModel(geom, ts.pid_t, ts.pid_m, ts.um_t, ts.um_m, lpt.nodes, lpm.nodes, rho_t, rho_m, vc_t, vc_m,
+                       ts.tof)
+    r.points_only = {"u_top": lpt.mean, "u_middle": lpm.mean, "u_top_sd": lpt.sd, "u_middle_sd": lpm.sd}
     # 4 speed
-    tm = tms["unfolded"]
     r.fit = cm.profile_time_zero(tm, n_pad, pads.top, pads.middle) if profile else \
         cm.fit_speed_best(tm, n_pad, pads.top, pads.middle)
     log(f"  [{split}] {speed_text(r.fit)}")
     r.fit0 = cm.fit_speed_best(tm, n_pad, pads.top, pads.middle, fix_offsets=True)
     log(f"  [{split}] no cable constants: {speed_text(r.fit0)}; log-likelihood {r.fit0.loglik - r.fit.loglik:+.1f} "
         f"against the fitted constants")
-    flat_g = cm.flat_speed()
     # 5 estimates
     r.est["unfolded"], wt, wm, wk = cm.track_estimates(tm, r.fit)
     r.est["unfolded_zero"] = cm.track_estimates(tm, r.fit0)[0]
-    r.est["flat"] = cm.track_estimates(tms["flat"], r.fit, g=flat_g, grid=cm.KAPPA_GRID)[0]
     u = r.est["unfolded"]
     ut = cm.triple_goal(u["u_top"], tm.nodes_t, wt, ts.pid_t)
     um = cm.triple_goal(u["u_middle"], tm.nodes_m, wm, ts.pid_m)
@@ -107,6 +102,8 @@ def run_split(ts, pads, split, log=print, profile=True):
     with np.errstate(divide="ignore", invalid="ignore"):
         r.est["measured"] = {"u_top": ts.um_t, "u_middle": ts.um_m, "s": s0, "theta": th0, "kappa": k1,
                              "beta": 1 / k1, "kappa_zero": k0, "beta_zero": 1 / k0}
+    r.est["ecp"] = ecp_estimates(ts, geom, r.fit)
+    r.est["esc"] = esc_estimates(ts, geom, r.fit, esc_maps(ts, pads))
     # the data test: time of flight minus what the points predict for a muon at c (no time used for the points)
     r.test = {"measured": ts.tof - off - s0 / cm.C_CM_PER_NS,
               "corrected": ts.tof - off - tm.m_mean - tm.b_mean, "shift": tm.b_mean,
@@ -117,7 +114,45 @@ def run_split(ts, pads, split, log=print, profile=True):
     return r
 
 
-def metrics(ts, r, algos=("measured", "flat", "unfolded", "map")):
+def moved_estimates(ts, geom, fit, ut, um):
+    """Path and zenith between moved points, and 1/beta = the time of flight (minus the fitted cable constants) over
+    that path: only the path changes 1/beta, the times are not touched (ECP, ESC)."""
+    s, th = cm.path_and_zenith(geom, ts.pid_t, ut, ts.pid_m, um)
+    k = cm.C_CM_PER_NS * (ts.tof - (fit.o[ts.pid_m] - fit.o[ts.pid_t])) / s
+    with np.errstate(divide="ignore"):
+        return {"u_top": ut, "u_middle": um, "s": s, "theta": th, "kappa": k, "beta": 1 / k}
+
+
+def ecp_estimates(ts, geom, fit):
+    """ECP (edge cell projection): the measured points near the paddle ends moved by cm.edge_cell_projection."""
+    return moved_estimates(ts, geom, fit, cm.edge_cell_projection(ts.um_t, 0.5 * geom.length[ts.pid_t]),
+                           cm.edge_cell_projection(ts.um_m, 0.5 * geom.length[ts.pid_m]))
+
+
+def esc_maps(ts, pads):
+    """Each paddle's ESC map (cm.EdgeSquareMap), pads.esc_maps: the run's from all its L0 two-end hits (read_run),
+    the simulation's from hits spread evenly along each paddle (correction_data.sim_esc_maps); without either, from
+    these tracks' own points. The window is the paddle's L0 edge width."""
+    if getattr(pads, "esc_maps", None):
+        return pads.esc_maps
+    maps = {}
+    for p in range(len(pads)):
+        u = np.concatenate([ts.um_t[ts.pid_t == p], ts.um_m[ts.pid_m == p]])
+        if len(u) >= MIN_HITS:
+            maps[p] = cm.EdgeSquareMap(u, 0.5 * pads.geom.length[p], pads.sigma_l0[p])
+    return maps
+
+
+def esc_estimates(ts, geom, fit, maps):
+    """ESC (edge square correction): each measured point through its paddle's map (esc_maps)."""
+    ut, um = ts.um_t.copy(), ts.um_m.copy()
+    for p, f in maps.items():
+        st, sm = ts.pid_t == p, ts.pid_m == p
+        ut[st], um[sm] = f(ts.um_t[st]), f(ts.um_m[sm])
+    return moved_estimates(ts, geom, fit, ut, um)
+
+
+def metrics(ts, r, algos=ALGORITHMS):
     """Numbers of each algorithm against the truth (simulation) or the bounds alone (data)."""
     out = {}
     g = None
@@ -152,7 +187,7 @@ def metrics(ts, r, algos=("measured", "flat", "unfolded", "map")):
                 m[name] = earth_mover(est, tru)
             m["slow_share"] = float(np.mean(e["kappa"] > cm.KAPPA_SLOW))
             m["slow_share_true"] = float(np.mean(t["kappa"] > cm.KAPPA_SLOW_TRUE))
-            if a in ("flat", "unfolded"):
+            if a == "unfolded":
                 inside = np.abs(du) < np.concatenate([e["u_top_sd"], e["u_middle_sd"]])
                 m["u_cover"] = float(np.mean(inside))
                 m["kappa_cover"] = float(np.mean(np.abs(e["kappa"] - t["kappa"]) < e["kappa_sd"]))

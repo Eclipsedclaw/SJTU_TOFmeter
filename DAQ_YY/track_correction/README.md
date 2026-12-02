@@ -14,7 +14,9 @@ values, using a model of how the measurement works and two physical facts:
 
 No track is clipped or set by hand. Each track's corrected value is the expected value of its own posterior: its
 measurement combined with what the run says true tracks look like. A point measured 3 cm beyond an end moves
-inside, by as much as its resolution says it should. A point in the middle of a paddle hardly moves.
+inside, by as much as its resolution says it should. A point in the middle of a paddle hardly moves. For
+comparison, two fixed rules per paddle move the points near the ends instead: ECP (edge cell projection) and ESC
+(edge square correction).
 
 ```bash
 python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/run00073      # run + test on the simulation (~47 min)
@@ -80,13 +82,25 @@ otherwise get a plain mean near 0, a speed no particle can have.
 | Algorithm | Prior (what true tracks look like) | Per track |
 |---|---|---|
 | as measured | none (L0) | the measured values |
-| flat priors (bounds only) | every allowed value equally likely: uniform along the paddle, uniform in 1/β | the posterior mean |
+| **ECP** (edge cell projection) | none: a fixed rule | the points from 4 cm inside to 4 cm beyond each end mapped linearly onto the last 4 cm inside (end + 4 → end, end → end − 2, end − 4 stays; further out → the end); path, zenith and 1/β from the moved points, the times untouched |
+| **ESC** (edge square correction) | none: a fixed rule per paddle | at each end, the points from 3 σ inside the end outwards (σ = L0's fitted edge width, 2.8–5.3 cm; the shaded window of `tdiff_resolution_<paddle>`, and everything beyond) keep their order and are spread evenly over the last 3 σ inside: a square edge. The rank map is built from all the paddle's L0 two-end hits and applied to the clean tracks' points; path, zenith and 1/β from the moved points, the times untouched |
 | priors unfolded from the run | the run's own true densities and speed distribution | the posterior mean |
 | distribution-preserving map | the same | the posterior means' order, spread over the expected distribution (triple-goal estimate, Shen & Louis 1998) |
 
 The posterior mean is the best value for each track by itself. A histogram of posterior means, though, is narrower
 than the truth, because every track is pulled towards what is typical. The map keeps each track's rank but restores
 the histogram's shape: it suits distributions, and is worse for single tracks.
+
+ECP and ESC change 1/β only through the path, because the time of flight is not touched. ESC's map comes from all
+the paddle's L0 hits because muons cross a paddle evenly along it (L0's box model); the clean two-layer tracks are
+not even (their acceptance falls towards the ends), and forcing their own points flat would remove that real slope.
+In the simulation the maps are built the same way, from hits spread evenly along each paddle and blurred with its
+simulated resolution. MPB (flat priors, the posterior mean with bounds only) was removed on 2026-12-01; its code is
+in commit `c692da6`.
+
+The plots compare as measured, ECP and ESC; `tdiff_ecp_<paddle>` and `tdiff_esc_<paddle>` show each paddle's L0 hits
+corrected, laid out like L0's `tdiff_resolution_<paddle>`. The unfolded priors and the map stay in `corrected.root`
+and the summary; the unfolded fit also gives the cable constants that ECP and ESC use for 1/β.
 
 The test on Geant4 tracks with known truth uses SJTU_TOFmeter `slow_muon_tof`, EXPACS spectrum + 60 cm of concrete.
 The tracks are blurred like the run:
@@ -103,13 +117,19 @@ using the wrong split costs.
 34 864 clean tracks, of 38 639 L0 tracks. The data prefer equal ends (next section), so the numbers are for that
 split.
 
-| | As measured | Flat priors | Unfolded priors | Map |
-|---|---|---|---|---|
-| Tracks with a point beyond a paddle end | 9.45 % | 0 | 0 | 0 |
-| Tracks faster than light (fitted cable constants; L0 without them: 56.8 %) | 45.6 % | 0 | 0 | 0 |
-| Tracks going up | 0.57 % | 0.57 % | 0.30 % | 0.24 % |
-| Median zenith | 25.02° | 24.01° | 24.40° | 24.46° |
-| Median 1/β | 1.028 | 1.237 | 1.031 | 1.031 |
+| | As measured | ECP | ESC | Unfolded priors | Map |
+|---|---|---|---|---|---|
+| Tracks with a point beyond a paddle end | 9.45 % | 0 | 0 | 0 | 0 |
+| Tracks faster than light (fitted cable constants; L0 without them: 56.8 %) | 45.6 % | 44.8 % | 45.0 % | 0 | 0 |
+| Tracks going up | 0.57 % | 0.57 % | 0.57 % | 0.30 % | 0.24 % |
+| Median zenith | 25.02° | 24.46° | 24.57° | 24.40° | 24.46° |
+| Median 1/β | 1.028 | 1.034 | 1.032 | 1.031 | 1.031 |
+
+Per paddle, on all its L0 two-end hits (24 000–31 000 each; plots `tdiff_ecp_<paddle>`, `tdiff_esc_<paddle>`, table in
+the summary): 5.2–10.3 % of the hits lie beyond the fitted box; ECP and ESC leave none. Measured against a square
+edge, 12.3–13.8 % of the hits near the ends are out of place (a Gaussian blur gives 13 %, so L0's model describes the
+edges well). ESC brings this to 0.1–0.2 %. ECP gets 6.7–14.8 %: its fixed 4 cm band helps the soft edges but squeezes
+the sharp ones (P16, P18: σ 384–391 ps) into a spike just inside the end with a gap before it, worse than measured.
 
 The fitted measurement model (equal ends):
 
@@ -146,18 +166,23 @@ changes β only through the shorter path.
 
 Truth equal ends, corrected with equal ends:
 
-| | As measured | Flat priors | Unfolded priors | Map |
-|---|---|---|---|---|
-| Position error, rms (cm) | 3.04 | 2.80 | 2.83 | 2.87 |
-| … within 4 cm of an end (cm) | 3.05 | 2.63 | 2.76 | 2.53 |
-| … mean shift near an end (cm, + outwards) | +0.01 | −1.77 | −1.88 | −1.09 |
-| Position distribution against the truth (earth mover's distance, cm) | 0.29 | 0.19 | 0.26 | 0.02 |
-| Zenith bias (deg) | +0.87 | +0.31 | +0.62 | +0.34 |
-| Zenith distribution against the truth (EMD, deg) | 0.87 | 0.57 | 0.63 | 0.34 |
-| 1/β error, rms | 0.259 | 0.253 | 0.048 | 0.054 |
-| 1/β bias | −0.011 | +0.222 | −0.010 | −0.010 |
-| 1/β distribution against the truth (EMD) | 0.195 | 0.223 | 0.011 | 0.012 |
-| Share whose truth lies within the error bars: positions / 1/β (68 % ideal) | – | 66 % / 7 % | 65 % / 82 % | – |
+| | As measured | ECP | ESC | Unfolded priors | Map |
+|---|---|---|---|---|---|
+| Position error, rms (cm) | 3.04 | 2.88 | 2.89 | 2.83 | 2.87 |
+| … within 4 cm of an end (cm) | 3.05 | 2.38 | 2.39 | 2.76 | 2.53 |
+| … mean shift near an end (cm, + outwards) | +0.01 | −1.26 | −0.90 | −1.88 | −1.09 |
+| Position distribution against the truth (earth mover's distance, cm) | 0.29 | 0.16 | 0.11 | 0.26 | 0.02 |
+| Zenith bias (deg) | +0.87 | +0.35 | +0.49 | +0.62 | +0.34 |
+| Zenith distribution against the truth (EMD, deg) | 0.87 | 0.36 | 0.49 | 0.63 | 0.34 |
+| 1/β error, rms | 0.259 | 0.259 | 0.259 | 0.048 | 0.054 |
+| 1/β bias | −0.011 | −0.007 | −0.008 | −0.010 | −0.010 |
+| 1/β distribution against the truth (EMD) | 0.195 | 0.195 | 0.195 | 0.011 | 0.012 |
+| Share whose truth lies within the error bars: positions / 1/β (68 % ideal) | – | – | – | 65 % / 82 % | – |
+
+Near the ends (plot `sim_positions`): ECP puts about 1.8 × the true density at 16–17 cm from the centre, where its
+band starts (8 cm squeezed into 4), and half of it at 19–20 cm; ESC follows the truth to within ~9 % up to the end
+(a little high in the last 2 cm). Neither changes 1/β: the faster-than-light tracks come from the timing, not the
+points. The unfolded priors tag 59 simulated tracks as slow (P(slow) > 0.5), 46 of them right.
 
 - **The fit itself.** The time zero is found again in all four truth × split cases: −46 to −55 ps for a true −50.
   The cable constants come back to 6–9 ps rms.
@@ -171,7 +196,8 @@ Truth equal ends, corrected with equal ends:
 |---|---|---|
 | Unfolded priors (posterior mean) | Single tracks: their path, zenith, 1/β (5 × more precise than measured), P(slow), P(up); honest error bars | Histograms: every track is pulled towards what is typical, so distributions come out too narrow (posterior means pile up just inside the ends) |
 | Map | Histograms: hit maps, zenith, path (the position distribution matches the truth to 0.02 cm) | Single tracks: a little worse than the posterior mean |
-| Flat priors | Positions, about as good as the unfolded ones | The speed: knowing only "β ≤ 1", every muon comes out at 1/β ≈ 1.24 (β ≈ 0.81) |
+| ESC | Hit maps and per-paddle distributions: square edges (0.1–0.2 % out of place), positions near the ends (2.39 cm rms), the closest position histogram of the fixed rules (EMD 0.11 cm) | 1/β: only the path changes, so 45 % stay faster than light; it assumes an even true density within 3 σ of each end |
+| ECP | Positions near the ends (2.38 cm rms within 4 cm of an end); zenith histograms | 1/β, as ESC; hit maps near the ends (the squeeze at the band's start; worse than measured for the sharpest edges) |
 | As measured | Anything that must not depend on a model | Physical values near the bounds |
 
 ### Limits
@@ -186,9 +212,9 @@ Truth equal ends, corrected with equal ends:
 
 | File | Content |
 |---|---|
-| `corrected.root` | tree `tracks`: every clean track (`row` = its L0 tracks row), measured and corrected points, path, zenith, 1/β, β, errors, P(below 60 MeV), P(going up), for each algorithm and split; tree `paddles` (resolutions, densities, cable constants); tree `speed` (the unfolded 1/β distributions); `info` (all fitted numbers, the simulation's scores) |
+| `corrected.root` | tree `tracks`: every clean track (`row` = its L0 tracks row), measured and corrected points, path, zenith, 1/β, β, for each algorithm (`ecp`, `esc`, `unfolded`, `map`) and split, e.g. `inv_beta_esc_equal`; errors, P(slow), P(going up) for `unfolded`; tree `paddles` (resolutions, densities, cable constants); tree `speed` (the unfolded 1/β distributions); `info` (all fitted numbers, the simulation's scores) |
 | `track_correction_summary.txt` | the fitted model, the algorithms on the run, the data tests, the simulation's scores |
-| `plots/` | one plot per file, listed in [`correction_plots.py`](correction_plots.py) |
+| `plots/` | one plot per file, listed in [`correction_plots.py`](correction_plots.py); positions by distance from the paddle centre (both ends added), 1/β from −1 to 4 (one bin each side for everything beyond) |
 | `fits.pkl` | everything fitted (Python pickle of this code's objects), for `--replot`; ~0.2 GB |
 | `run_correction.log` | the progress lines of the run |
 
@@ -196,7 +222,7 @@ Truth equal ends, corrected with equal ends:
 
 | File | Content |
 |---|---|
-| `correction_model.py` | the measurement model, the fits, the posteriors, the map |
+| `correction_model.py` | the measurement model, the fits, the posteriors, the map, ECP's projection, ESC's rank map |
 | `correction_data.py` | reading the run's clean tracks; the Geant4 tracks and their blurring |
 | `correction_fit.py` | one run through everything for one split; the scores against the truth |
 | `correction_plots.py` | the plots |

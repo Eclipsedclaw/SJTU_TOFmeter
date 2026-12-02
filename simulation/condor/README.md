@@ -17,6 +17,7 @@ place fit together process by process.
 | `beam_steel_submit.sh`, `beam_steel_job.sh`, `beam_steel_check.sh` | (2026-11-10) The same three for the steel study with U, Th and K: a mu- beam into a 1 cm steel plate on the CZT plane (band `beam`, `macro/beam_steel_lyso.mac`) and the plate's natural radioactivity (band `decay`, `macro/beam_steel_decay.mac`). See "The steel study" below. |
 | `room_background_submit.sh`, `room_background_check.sh` | (2026-11-20) The steel study's room background, in the beam run's setup on a 30 cm concrete floor: the floor's natural decays (band `floor`), radon in the lead castle's air (`radon`) and sea-level cosmic rays (`cosmic`); the jobs run `beam_steel_job.sh`. See "The steel study's room background" below. |
 | `muonic_library_submit.sh`, `muonic_library_check.sh` | (2026-11-23) The muonic X-ray library: every element from H to Mo as a pure plate, and two test alloys, 10^8 mu- each in the steel beam run's setup, each material at its own beam energy (muons stop 8.2424 mm deep in all); jobs 11-100 of each material `--slim`; the jobs run `beam_steel_job.sh`. See "The muonic X-ray library" below. |
+| `czt_al_block_submit.sh`, `czt_al_block_check.sh` | (2026-12-02) The 11 x 11 pixel CZT (22 x 22 x 10 mm) 1 cm below a 5 x 5 x 4 cm Al block hung under Al2, the plate of the middle TOF: cosmic muons, mu- stops in the block and in Al2, the floor's decays and radon, as the local run without the block (`scripts/czt_al_xray.sh`); the jobs run `beam_steel_job.sh`. See "The CZT under an Al block" below. |
 
 CMake copies this folder's scripts (`*.sh`, `*.C`) into the build directory (`<build>/condor/`); run `cmake` again
 after changing a file here.
@@ -337,6 +338,40 @@ sh condor/muonic_library_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-w
   It is read-only; the submit command it prints submits every process without a `.done` marker.
 - The test's depths under the cluster's Geant4: sync a few test folders back and run
   `root -l -b -q 'analysis/muonic_library_depth.C("output/czt/muonic_library_czt_condor_test/26_Fe/beam_*.root")'`.
+
+## The CZT under an Al block (`czt_al_block_*.sh`, 2026-12-02)
+
+The local run of the 11 x 11 pixel CZT 1 cm under Al2 (`scripts/czt_al_xray.sh`, `analysis/czt_al_xray.C`) with a
+5 x 5 x 4 cm aluminium block added: TOFmeter's target (G4_Al) hung under Al2 at z 33.5-37.5 cm, centred over the CZT,
+which moves down to 1 cm below the block (`--gap 1`: z 31.5-32.5 cm). `--preinit macro/preinit_lyso.mac`, the measured
+muonic X-ray energies. Five bands, one folder, 325 processes (`<band>/log/plan.txt`):
+- `cosmic` (302 processes of 7.3 x 10^6 EXPACS mu+ and mu-, seeds 13500000 + k): 30.1 days under 60 cm of concrete,
+  zenith < 45 deg; `/EventFilter 9` keeps the events with CZT energy, a top and a middle TOF hit, or a muon that
+  stopped in an Al plate or in the block.
+- `block` (5 x 2 x 10^6 mu- at rest in the block, seeds 13600000 + k) and `plate` (10 x 2 x 10^6 in all of Al2,
+  13700000 + k): the CZT's entries per stop; the cosmic band counts the stops per day, where, and with which TOF tags.
+- `floor` (7 processes, 13800000 + k): 0.02 day of the concrete floor's U-238, Th-232, K-40 and U-235 under the castle;
+  `radon` (1 process, 13900001): 0.25 day of Rn-222 in the castle's air.
+- Speed (the local run without the block, Geant4 11.2.2): 3.6-5.4 h per cosmic process, the others 0.5-4 h; about
+  1370 core-hours, a day on 60 cores; ~7.5 GB.
+- Folder `output/czt_al_block_gap1cm` (with `--storage`, under `<path>/output/`). Another `--gap` (0-10 cm) gets a
+  folder of its own; a folder holds one geometry.
+
+The code is new (`/EventFilter 9` also keeps the muons that stop in the target), so bring the sources over and run
+`cmake .` and `make` in the build directory first; the submit script refuses a build without it. Then:
+
+```sh
+cd <build>
+sh condor/czt_al_block_submit.sh --test --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7    # 8 jobs of 2e4 events
+sh condor/czt_al_block_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/czt_al_block_gap1cm_condor_test
+sh condor/czt_al_block_submit.sh --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7    # the 325 jobs
+sh condor/czt_al_block_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/czt_al_block_gap1cm
+```
+
+- The check script follows the rules of the others, per band (exit code 0, a non-empty `<band>/<band>_<k>.root`, the
+  log's end without an error), and gives the cosmic band's days. It is read-only; the submit command it prints
+  submits every process without a `.done` marker.
+- To analyse, sync the folder into the work folder's `output/czt_al_block_gap1cm`.
 
 ## Following the jobs
 

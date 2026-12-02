@@ -12,8 +12,10 @@ reads the run's L0 results (../analysis/run_analysis.py: runNNNNN/muon, only rea
   1 for each way of sharing a paddle's time error between its ends ("equal" / by pulse "height"), the fit of the
     run's measurement: each paddle's position resolution and true density, the cable constants (one per paddle,
     for the whole run), the timing core and tail, and the distribution of 1/beta (correction_fit.run_split);
-    then every clean track corrected three ways: flat priors (bounds only), priors unfolded from the run, and the
-    distribution-preserving map
+    then every clean track corrected four ways: priors unfolded from the run, the distribution-preserving map, and
+    two fixed rules per paddle: ECP (edge cell projection: the 8 cm around each paddle end mapped onto the last 4 cm
+    inside) and ESC (edge square correction: each end's +- 3 sigma window ranked into a square edge, the map built
+    from all the paddle's L0 two-end hits); ECP and ESC take 1/beta over the moved points' path
   2 the same on Geant4 tracks with known truth (SJTU_TOFmeter slow_muon_tof, EXPACS + 60 cm concrete), blurred like
     the run with each split of the error and random cable constants: what each algorithm gets right and wrong
   3 corrected.root (every clean track, every algorithm), track_correction_summary.txt and plots/ (one per file)
@@ -73,6 +75,15 @@ def _data_job(ts, pads, split, t0):
     return cf.run_split(ts, pads, split, log=_stamp(t0, "run "))
 
 
+def upgrade(ts, pads, r):
+    """A result loaded from fits.pkl (--replot): the fixed-rule corrections ECP and ESC made again with this code
+    (no fit needed), and the removed MPB (flat priors) dropped."""
+    for gone in ("flat", "mpb"):
+        r.est.pop(gone, None)
+    r.est["ecp"] = cf.ecp_estimates(ts, pads.geom, r.fit)
+    r.est["esc"] = cf.esc_estimates(ts, pads.geom, r.fit, cf.esc_maps(ts, pads))
+
+
 def _sim_job(raw, pads, scales, truth, split, seed, t0):
     sts, spads = cd.blur_sim(raw, pads, scales, truth, seed)
     log = _stamp(t0, f"sim (truth {truth}) ")
@@ -92,12 +103,12 @@ def write_corrected(path, ts, pads, results, preferred):
     cols.update({"s_meas": m["s"], "theta_meas": m["theta"], "inv_beta_meas_zero": m["kappa_zero"]})
     for split, r in results.items():
         cols[f"inv_beta_meas_{split}"] = r.est["measured"]["kappa"]
-        for a in ("flat", "unfolded", "map"):
+        for a in ("ecp", "esc", "unfolded", "map"):
             e = r.est[a]
             tag = f"{a}_{split}"
             cols.update({f"u_top_{tag}": e["u_top"], f"u_middle_{tag}": e["u_middle"], f"s_{tag}": e["s"],
                          f"theta_{tag}": e["theta"], f"inv_beta_{tag}": e["kappa"], f"beta_{tag}": e["beta"]})
-            if a != "map":
+            if a == "unfolded":
                 cols.update({f"u_top_err_{tag}": e["u_top_sd"], f"u_middle_err_{tag}": e["u_middle_sd"],
                              f"s_err_{tag}": e["s_sd"], f"theta_err_{tag}": e["theta_sd"],
                              f"inv_beta_err_{tag}": e["kappa_sd"], f"p_slow_{tag}": e["p_slow"],
@@ -122,7 +133,6 @@ def write_corrected(path, ts, pads, results, preferred):
         sc.update({f"inv_beta_{split}": r.fit.grid, f"share_{split}": r.fit.g,
                    f"inv_beta_zero_{split}": r.fit0.grid, f"share_zero_{split}": r.fit0.g})
     mc.write_tree(path, "speed", sc, update=True)
-    mc.write_tree(path, "speed_flat", {"inv_beta": cm.KAPPA_GRID, "share": cm.flat_speed()}, update=True)
 
 
 def fit_info(r):
@@ -144,7 +154,25 @@ def fmt(x, nd=2, pct=False):
     return f"{100 * x:.{nd}f} %" if pct else f"{x:.{nd}f}"
 
 
-def summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info, elapsed):
+def paddle_lines(paddle_res):
+    """The per-paddle table of ECP and ESC on all the paddles' L0 two-end hits."""
+    L = ["== Per paddle: ECP and ESC on all its L0 two-end hits (plots tdiff_ecp_<paddle>, tdiff_esc_<paddle>) ==",
+         f"  {'paddle':7s} {'hits':>6s} {'L0 sigma':>9s} | beyond the box: {'measured':>8s} {'ECP':>7s} {'ESC':>7s} | "
+         f"out of place near the ends: {'measured':>8s} {'ECP':>7s} {'ESC':>7s}"]
+    for p in sorted({k[0] for k in paddle_res}):
+        e, _, n0 = paddle_res[(p, "ecp")]
+        beyond = [n0["beyond0"]] + [paddle_res[(p, a)][2]["beyond1"] for a in cp.PADDLE_ALGOS]
+        square = [n0["square0"]] + [paddle_res[(p, a)][2]["square1"] for a in cp.PADDLE_ALGOS]
+        L.append(f"  {e['name']:7s} {len(e['tdiff']):6d} {1000 * e['sigma']:6.0f} ps | {'':15s}" +
+                 "".join(f"{100 * c:7.2f} %" for c in beyond) + f" | {'':27s}" +
+                 "".join(f"{100 * c:7.1f} %" for c in square))
+    L.append("  beyond the box: share of the hits outside L0's fitted box (lo..hi); out of place: the share of the hits")
+    L.append(f"  near the ends ({cm.ESC_SIGMAS:g} sigma inside the end and outwards) that would have to move to give a "
+             "square edge (~13 % for a Gaussian blur)")
+    return L + [""]
+
+
+def summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info, elapsed, paddle_res=None):
     L = []
     w = L.append
     w(f"Track correction (L1) of {run_name}")
@@ -198,17 +226,26 @@ def summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info
         w(line)
     w("")
     w("== The algorithms on the run ==")
+    w(f"  ECP = edge cell projection: the points from {cm.ECP_BAND:g} cm inside to {cm.ECP_BAND:g} cm beyond each "
+      f"paddle end mapped linearly onto the last {cm.ECP_BAND:g} cm inside (further out: to the end);")
+    w(f"  ESC = edge square correction: at each end the points from {cm.ESC_SIGMAS:g} sigma (L0's edge width) inside "
+      f"the end outwards keep their order")
+    w(f"  and are spread evenly over the last {cm.ESC_SIGMAS:g} sigma inside (a square edge; the map from all the "
+      "paddle's L0 two-end hits);")
+    w("  both: 1/beta = time of flight over the moved points' path (the times are not touched)")
     w(f"  {'algorithm':32s} {'split':7s} {'beyond end':>10s} {'faster':>8s} {'going up':>8s} {'zenith':>7s} "
       f"{'path':>6s} {'1/beta':>7s}  (medians)")
     for split, r in results.items():
         met = cf.metrics(ts, r)
-        for a in ("measured", "flat", "unfolded", "map"):
+        for a in cf.ALGORITHMS:
             m = met[a]
             w(f"  {cf.ALGO_TEXT[a]:32s} {split:7s} {fmt(m['beyond'], 2, True):>10s} {fmt(m['faster'], 2, True):>8s} "
               f"{fmt(m['up'], 2, True):>8s} {m['theta_median']:7.2f} {m['s_median']:6.2f} {m['kappa_median']:7.3f}")
     w("  (as measured: 1/beta with that split's fitted cable constants; L0 without constants: "
       f"{fmt(np.mean(np.abs(results[preferred].est['measured']['kappa_zero']) < 1), 1, True)} faster than light)")
     w("")
+    if paddle_res:
+        L.extend(paddle_lines(paddle_res))
     w("== Data tests ==")
     for layer in (0, 1):
         rows = cp.data_test(ts, results, layer)
@@ -242,7 +279,7 @@ def summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info
             w(f"  {'algorithm':32s} {'u rms':>6s} {'ends':>6s} {'out-bias':>8s} {'u EMD':>6s} {'cover':>6s} {'zen rms':>7s} "
               f"{'zen bias':>8s} {'zen EMD':>7s} {'s bias':>6s} {'1/b rms':>7s} {'1/b bias':>8s} {'1/b EMD':>7s} "
               f"{'cover':>6s} {'slow':>6s}")
-            for a in ("measured", "flat", "unfolded", "map"):
+            for a in cf.ALGORITHMS:
                 m = met[a]
                 w(f"  {cf.ALGO_TEXT[a]:32s} {m['u_rms']:6.2f} {m['u_rms_ends']:6.2f} {m['u_bias_ends']:+8.2f} "
                   f"{m['u_emd']:6.2f} {fmt(m.get('u_cover'), 0, True):>6s} {m['theta_rms']:7.2f} {m['theta_bias']:+8.2f} "
@@ -250,7 +287,7 @@ def summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info
                   f"{m['kappa_emd']:7.3f} {fmt(m.get('kappa_cover'), 0, True):>6s} {fmt(m['slow_share'], 2, True):>6s}")
             w(f"  {'truth':32s} {'':6s} {'':6s} {'':8s} {'':6s} {'':6s} {'':7s} {'':8s} {'':7s} {'':6s} {'':7s} {'':8s} "
               f"{'':7s} {'':6s} {fmt(met['measured']['slow_share_true'], 2, True):>6s}")
-            for a in ("flat", "unfolded"):
+            for a in ("unfolded",):
                 m = met[a]
                 w(f"  slow muons ({cm.SLOW_TEXT}), {cf.ALGO_TEXT[a]}: {m['slow_true']} true, "
                   f"{m['slow_tagged']} tagged (posterior > 0.5), {m['slow_right']} of them right; sum of posteriors "
@@ -326,6 +363,14 @@ def main():
             saved = pickle.load(f)
         ts, results, sims, sim_info = saved["tracks"], saved["results"], saved["sims"], saved["sim_info"]
         log(f"Replot from {fits_path} (fitted {saved['made']})")
+        for r in results.values():
+            upgrade(ts, pads, r)
+        for key, (sts, spads, sr, _) in sims.items():
+            if not getattr(spads, "esc_maps", None):            # saved before ESC: its maps as blur_sim makes them
+                spads.esc_maps = cd.sim_esc_maps(sts, spads, results[key[0]].scales, key[0],
+                                                 sim_info.get("seed", args.seed))
+            upgrade(sts, spads, sr)
+            sims[key] = (sts, spads, sr, cf.metrics(sts, sr))
     else:
         results, sims, sim_info = run_fits(ts, pads, args, jobs, t0, log)
         with open(fits_path, "wb") as f:
@@ -368,7 +413,14 @@ def main():
                        truth=sts.truth["theta"], unit="°")
         cp.plot_speed(out, sfoot, sts, sr, name="sim_speed", truth=sts.truth["kappa"])
         cp.plot_sim_offsets(out, sfoot, pads, {k: (v[0], v[2]) for k, v in sims.items()})
-    text = summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info, time.monotonic() - t0)
+    paddle_res = {}                             # each paddle's L0 edge hits through ECP and ESC
+    for p in sorted(pads.l0_edges or {}):
+        for algo in cp.PADDLE_ALGOS:
+            paddle_res[(p, algo)] = cp.paddle_correction(pads, p, algo)
+            cp.plot_paddle_correction(out, foot, pads, p, algo, mc.short_run(run_name), res=paddle_res[(p, algo)])
+    log(f"per-paddle plots: {len(paddle_res)}")
+    text = summary_text(run_name, l0, out, ts, pads, results, preferred, sims, sim_info, time.monotonic() - t0,
+                        paddle_res)
     with open(os.path.join(out, SUMMARY_FILE), "w", encoding="utf-8") as f:
         f.write(text)
     print(text)

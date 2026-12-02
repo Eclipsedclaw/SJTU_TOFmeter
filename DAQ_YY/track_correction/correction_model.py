@@ -25,15 +25,18 @@ the core), both fitted from the run: the early side of the time of flight shows 
 
 Priors (what each track's true values are expected to look like):
     flat       every allowed value equally likely: u uniform along the paddle, kappa uniform on the grid
-               (-4..-1 and 1..4)
+               (-4..-1 and 1..4); its algorithm (MPB) was removed on 2026-12-01, flat_speed() is kept
     unfolded   the run's own true distributions, unfolded with the resolution: along each paddle a smooth density
                (exp of a quadratic: a tilt and a bump, the acceptance of two-layer tracks), the speeds a free
                distribution on the kappa grid; fitted by maximum likelihood with the cable constants and the
                timing core and tail (L-BFGS on the whole likelihood)
-Estimates per track (never set by hand, never clipped):
-    the posterior mean (and spread) of the points, the path, the zenith and kappa: the best value for each track
+Estimates per track:
+    unfolded: the posterior mean (and spread) of the points, the path, the zenith and kappa, never set by hand or
+         clipped: the best value for each track under its prior
     map: the triple-goal estimate (Shen & Louis 1998, JRSS B 60, 455): the posterior means' order, spread over the
          posterior-expected distribution, so the corrected histogram keeps the unfolded shape
+    ECP (edge cell projection) and ESC (edge square correction): no posterior, a fixed rule per paddle on the measured
+         points (edge_cell_projection, EdgeSquareMap); their 1/beta is the time of flight over the moved points' path
 """
 
 import math
@@ -69,6 +72,8 @@ KAPPA_SLOW_TRUE = BULK_MAX                                          # the tail h
 SLOW_TEXT = f"in the slow tail (truly slower than about 1/beta = {BULK_MAX:g}, below ~{ke_of_kappa(BULK_MAX):.0f} MeV)"
 NODES = 12                                             # quantile nodes per point (12 x 12 per track)
 BACKGROUND_MAX = 0.05                                  # largest share of points without position content
+ECP_BAND = 4.0                                         # cm: ECP moves the points within this of a paddle end
+ESC_SIGMAS = 3.0                                       # ESC's window: each end +- this x the edge's fitted sigma
 
 
 def kappa_of_ke(t_mev):
@@ -129,6 +134,46 @@ def path_and_zenith(geom, pid_t, u_t, pid_m, u_m):
     xm, ym, zm = geom.point(pid_m, u_m)
     dx, dy, dz = xt - xm, yt - ym, zt - zm
     return np.sqrt(dx * dx + dy * dy + dz * dz), np.degrees(np.arctan2(np.hypot(dx, dy), dz))
+
+
+def edge_cell_projection(u, half, band=ECP_BAND):
+    """ECP: the points from `band` inside a paddle end to `band` beyond it are mapped linearly onto the last `band`
+    inside (8 cm -> 4 cm: end - band stays, the end goes to end - band/2, end + band to the end); points further beyond
+    go to the end; the rest of the paddle is not moved. u: points from the paddle centre, half: half its length (cm)."""
+    u = np.asarray(u, dtype=np.float64)
+    a = np.abs(u)
+    lo = np.asarray(half, dtype=np.float64) - band
+    return np.sign(u) * np.where(a <= lo, a, np.minimum(lo + 0.5 * (a - lo), half))
+
+
+class EdgeSquareMap:
+    """ESC of one paddle: at each end, the hits from w = n_sigma x sigma inside the end outwards (the edge fit's window
+    and everything beyond) keep their order and are spread evenly over the last w inside, so their histogram is
+    square: flat up to the end, empty beyond. A fixed rank map built from the hits u given here (cm from the centre);
+    other hits are mapped through it (interpolated); the rest of the paddle is not moved."""
+
+    def __init__(self, u, half, sigma, n_sigma=ESC_SIGMAS):
+        self.half = float(half)
+        self.w = min(n_sigma * float(sigma), self.half)
+        self.n_sigma, self.sigma = n_sigma, float(sigma)
+        u = np.asarray(u, dtype=np.float64)
+        lo = self.half - self.w
+        self.ends = []                                  # per end (+, -): its hits' distance from the centre, sorted
+        for side in (1.0, -1.0):
+            a = np.sort(side * u[side * u >= lo])
+            self.ends.append((side, np.concatenate([[lo], a]),
+                              np.concatenate([[0.0], (np.arange(len(a)) + 0.5) / max(len(a), 1)])))
+
+    def __call__(self, u):
+        u = np.asarray(u, dtype=np.float64)
+        out = u.copy()
+        lo = self.half - self.w
+        for side, xs, qs in self.ends:
+            a = side * u
+            m = a >= lo
+            if m.any() and len(xs) > 1:
+                out[m] = side * (lo + self.w * np.interp(a[m], xs, qs))
+        return out
 
 
 # =====================================================================

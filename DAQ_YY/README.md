@@ -243,16 +243,17 @@ The [`scripts/`](scripts/) folder has Python scripts that check what the cards r
 | [`analyze_baseline.py`](scripts/analyze_baseline.py) | Check every channel of a pedestal run (no signal, software trigger): pedestal level and noise, stability between triggers, noise spectrum, correlated noise, missing and short waveforms |
 | [`plot_waveforms.py`](scripts/plot_waveforms.py) | Look at the raw waveforms of one channel, for example to see where short waveforms stop |
 | [`analyze_sync.py`](scripts/analyze_sync.py) | Measure how well the boards agree in time: one pulse split to several channels (self-trigger run), its rising edge compared between them |
-| [`organize_runs.py`](scripts/organize_runs.py) | Move the runs of the old flat raw data folder into a folder per run (`runNNNNN/dat`, `root`, `muon`), as the DAQ app writes them from v1.0.28: a dry run first, `--do` to move, `--undo LIST` to move back |
+| [`organize_runs.py`](scripts/organize_runs.py) | Move the runs of the old flat raw data folder into a folder per run (`runNNNNN/dat`, `root`, and the analysis folders), as the DAQ app writes them from v1.0.28: a dry run first, `--do` to move, `--undo LIST` to move back |
 | [`daqyy_common.py`](scripts/daqyy_common.py) | Code shared by the scripts. Not run on its own; keep it in the same folder |
 
-The paddle data have two analysis levels: [`analysis/`](analysis/) (L0, `run_analysis.py`: pulses, hits,
-calibration, muon tracks; results in `runNNNNN/muon`) and L1 analyses of the L0 results: [`trident/`](trident/)
-(`run_trident.py`: trident candidate selection; results in `runNNNNN/trident`), [`slow_muons/`](slow_muons/)
-(`slow_muon_compare.py`: slow muons in the time of flight against the simulation; results in `runNNNNN/slow_muons`) and
-[`track_correction/`](track_correction/) (`run_correction.py`: points beyond the paddle ends and speeds faster than
-light corrected by a fitted measurement model, ECP, ESC and two more algorithms compared on Geant4 truth; results in
-`runNNNNN/track_correction`).
+The paddle data are analysed in four levels, described with their block diagram in [`ANALYSIS.md`](ANALYSIS.md):
+[`L0/`](L0/) (`run_l0.py`, each run: pulses, rising-edge times, event matching; keeps the track events in
+`runNNNNN/L0/l0.root`), [`L1/`](L1/) (`run_l1.py`, each run: the paddles' calibration, the physical hits and the event
+tags in `runNNNNN/L1`), [`L2/`](L2/) (physics with the detector's effects taken out, one run or several runs as one
+data set: [`muons`](L2/muons/), [`trident`](L2/trident/), [`slow_muons`](L2/slow_muons/)) and [`L3/`](L3/) (physics
+only, to come). All take `--multi` for several runs at a time (`--multi 73-76`, numbers, ranges or paths; without
+any, the runs are listed and asked for): L0 and L1 analyse each run on its own, L2 combines them into
+`DAQ_yy_data/combined/runAAAAA-BBBBB/L2/<analysis>`.
 
 `analyze_baseline.py` and `plot_waveforms.py` keep values in ADC counts and samples (only `t2prev`, as the converter stores it, is in seconds), and both number the triggers of each board from 0, so trigger 2 means the same trigger in both. `analyze_sync.py` gives times in ns and ps.
 

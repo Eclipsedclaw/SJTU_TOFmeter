@@ -14,7 +14,7 @@ runs) and reads every volume's global extent from /vis/drawTree (ASCIITree verbo
 the job macros of the four runs. Refuses to start TOFmeter at 85% memory use or more. Run in the work folder:
   python3 scripts/czt_al_geometry.py [--dir output/czt_al_xray] [--setup <setup .toml>] [--redump]
 Writes <dir>/geometry/: the dumps (geometry_cosmic.mac/.log, geometry_room.mac/.log) and the pictures. --setup defaults
-to DAQ_YY/analysis/setups/two_layer_2026-11-26.toml of the source tree (found through CMakeCache.txt).
+to DAQ_YY/setups/two_layer_2026-11-26.toml of the source tree (found through CMakeCache.txt).
 """
 import argparse
 import os
@@ -159,7 +159,7 @@ def default_setup():
         for line in open("CMakeCache.txt"):
             if line.startswith("CMAKE_HOME_DIRECTORY:"):
                 src = line.split("=", 1)[1].strip()
-                return os.path.join(os.path.dirname(src), "DAQ_YY", "analysis", "setups", "two_layer_2026-11-26.toml")
+                return os.path.join(os.path.dirname(src), "DAQ_YY", "setups", "two_layer_2026-11-26.toml")
     except OSError:
         pass
     return ""

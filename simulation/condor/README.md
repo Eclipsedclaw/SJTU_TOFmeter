@@ -371,7 +371,28 @@ sh condor/czt_al_block_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-wor
 - The check script follows the rules of the others, per band (exit code 0, a non-empty `<band>/<band>_<k>.root`, the
   log's end without an error), and gives the cosmic band's days. It is read-only; the submit command it prints
   submits every process without a `.done` marker.
-- To analyse, sync the folder into the work folder's `output/czt_al_block_gap1cm`.
+- To analyse, sync the folder into the work folder (2026-12-04: `output/czt/czt_al_block_gap1cm`, 325/325 OK, Geant4
+  11.4.2) and run `root -l -b -q 'analysis/czt_al_block.C+("output/czt/czt_al_block_gap1cm")'` there (3 minutes).
+
+The low-energy muons (`--bands cosmiclow`, 2026-12-04): the cut optimisation (`analysis/czt_al_block_optimize.C`) showed
+that the background of tight TOF cuts rests on a handful of simulated events in the 30 days. Every mu- that stops in the
+block or Al2, and every muon that is slow at the TOF, starts at the plane with 0.4-1.3 GeV (99% in the cosmic band); those
+are 21.7% of the muons, and they take as long per muon as the whole spectrum (2.2 ms locally). So `cosmiclow` simulates
+only them, 570 processes of 7.3 x 10^6 (`--lowe-jobs n`), 0.458 day each (39603 s of live time): 261 days of them, 8.7
+times the cosmic band's slow muons, for ~1650 core-hours (~2.9 h per process on the cluster), ~16 GB. Seeds 14000000 + k.
+It goes into the same folder (the same geometry), is not among the default bands, and the optimisation adds its muons to
+the cosmic band's muons of the same energies (weight 1 / (both live times)).
+
+```sh
+cd <build>
+sh condor/czt_al_block_submit.sh --test --bands cosmiclow --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7    # 1 job of 2e4 muons
+sh condor/czt_al_block_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/czt_al_block_gap1cm_condor_test
+sh condor/czt_al_block_submit.sh --bands cosmiclow --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7    # the 570 jobs
+sh condor/czt_al_block_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/czt_al_block_gap1cm
+```
+
+Then sync `cosmiclow/` into the work folder's `output/czt/czt_al_block_gap1cm/` and run
+`root -l -b -q 'analysis/czt_al_block_optimize.C+("output/czt/czt_al_block_gap1cm")'` again (it finds `cosmiclow/`).
 
 ## Following the jobs
 

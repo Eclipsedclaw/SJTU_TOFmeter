@@ -186,6 +186,10 @@ The ROOT trees can be browsed directly, e.g. `root -l l1.root` then `hits->Draw(
 | L2 trident | (before the levels: 1.7) | 10 min (with 240 pages) | |
 | L2 slow muons | (before the levels: 0.7) | 2 min | |
 
+All 16 runs 73-76, 78-80, 82-90 (2026-12-03, 28.3 h of data): L0 of 14 runs 6 at a time 33 min (peak 9.75 GiB
+together, 2.67 GiB the largest run, 87 with 3 files); L1 of 16 runs 8 at a time 9 min (0.71 GiB per run); L2 muons
+steps 1-3 26 min (tracks 1.25, plots 2.45, pages 1.23 GiB), trident 23 min (1.74 GiB), slow muons 5 min (0.79 GiB).
+
 Before the levels, one run's analysis wrote ~290 MB (pulses, events, tracks) and its later analyses re-read the full
 files; now L1 and L2 read only the track events (3 % of the events) and the edge table.
 

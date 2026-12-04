@@ -46,7 +46,7 @@ reference values use the runs' calibrations averaged by their hits (`mean_calibr
 |---|---|
 | `coincidences_<a>_<b>` | Tracks per paddle pair against the toy (cosmic muons, I₀ cos²θ, fully efficient paddles, the run time): their ratio is the pair's efficiency times the true over the assumed flux |
 | `track_tdiff` | tA − tB of every paddle for the single tracks (one two-end hit per layer), against the toy through both layers: the same shape and width means the timing works; not a flat box, a track must cross where the layers overlap |
-| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi, and `tracks_3d.gif`: the view turning once around) |
+| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi, and `tracks_3d.gif`: the view turning once around); more than 40 000 tracks (several runs): a random sample of 40 000, said in the title |
 | `zenith`, `azimuth` | The tracks' angles against the toy (5° bins) |
 | `tof_residual` | Measured time of flight minus s/c, against the simulation of β = 1 with the measured resolution |
 | `beta` | β over its whole measured range; shaded where no particle going down can be (β > 1, β < 0) |

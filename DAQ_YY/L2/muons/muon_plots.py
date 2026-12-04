@@ -44,6 +44,7 @@ from muon_common import (INK, INK2, MUTED, GRID, AXIS, SURFACE, CATEGORICAL, FIT
 import tracks as tk  # noqa: E402
 
 DATA_COLOR = INK
+MAX_3D_TRACKS = 40000      # tracks_3d draws at most this many (a random sample beyond: more only hide each other)
 
 
 class Context(mc.PlotContext):
@@ -230,9 +231,13 @@ def plot_tracks_3d(c, frames=72, fps=12):
     from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
     s, T = c.setup, c.Tr
     ok = np.isfinite(T["ax"]) & np.isfinite(T["bx"]) & np.isfinite(T["ay"]) & np.isfinite(T["by"])
-    n = int(ok.sum())
+    n = n_all = int(ok.sum())
     if not n:
         return
+    if n > MAX_3D_TRACKS:        # several runs: a random sample (all would hide each other, and take hours)
+        keep = np.zeros(len(ok), dtype=bool)
+        keep[np.random.default_rng(3).choice(np.flatnonzero(ok), MAX_3D_TRACKS, replace=False)] = True
+        ok, n = keep, MAX_3D_TRACKS
     readout = 2.0                                                    # cm, as on the event pages
     layers = sorted(s.layers, key=lambda L: L.z)                     # bottom first
     reach = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in s.paddles) + readout + 6.0
@@ -308,7 +313,8 @@ def plot_tracks_3d(c, frames=72, fps=12):
         axis.set_major_locator(MultipleLocator(10))
     ax.tick_params(labelsize=7, colors=INK2, pad=1)
     ax.view_init(elev=22, azim=-58)
-    fig.text(0.04, 0.975, f"All {n} tracks of {c.short}", ha="left", va="top", fontsize=11, color=INK)
+    fig.text(0.04, 0.975, f"All {n} tracks of {c.short}" if n == n_all else
+             f"{n} of the {n_all} tracks of {c.short}, drawn at random", ha="left", va="top", fontsize=11, color=INK)
     fig.text(0.04, 0.937, "each line: a track's straight-line fit through its hit points (dots), "
                           + ("the best estimate inside\nthe paddle along it, across it on the paddle's centre line"
                              if s.tracks["points"] == "inside" else
@@ -448,7 +454,7 @@ def plot_beta(c):
     s_exp = resolution_tof(c)
     if np.isfinite(s_exp):   # simulation: beta = 1 particles on the same paths, measured with this resolution
         rng = np.random.default_rng(3)
-        reps = 400
+        reps = int(max(1, min(400, 20_000_000 // len(s))))    # at most 2e7 samples (16 runs: ~11 GiB with 400)
         ss = np.repeat(s, reps)
         tof = ss / mc.C_CM_PER_NS + rng.normal(0, s_exp, len(ss))
         si, su, so = counts(ss / (mc.C_CM_PER_NS * tof), np.full(len(ss), 1.0 / reps))

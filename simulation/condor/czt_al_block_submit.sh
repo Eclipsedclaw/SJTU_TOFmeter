@@ -16,6 +16,11 @@
 #           equilibrium) in its inner region, x and y within +-55 cm (97% of the floor's entries in the steel study's
 #           room background), as scripts/czt_al_xray.sh
 #   radon   Rn-222 with its short-lived daughters in the air inside the lead castle
+#   cosmiclow (2026-12-04, only when asked for with --bands) the cosmic band's muons of 0.4-1.3 GeV kinetic energy at
+#           the plane alone (19% of them): every mu- that stops in the block or Al2 and every muon slow at the TOF comes
+#           from them (99% in the 30-day cosmic run), so the background of tight TOF cuts gets ~5x the statistics per
+#           muon; its live_time is that of this band of the spectrum, so an analysis adds its muons of 0.4-1.3 GeV to
+#           the cosmic band's of the same energies (analysis/czt_al_block_optimize.C)
 # Geometry: the block is TOFmeter's target (volume "Target", /tof/target/...): G4_Al, 5 x 5 x 4 cm, centred at x = y = 0
 # with its top against Al2's bottom, z 33.5-37.5 cm. The CZT: 11 x 11 pixels of 2.0 mm (the 22 mm crystal; the pads are
 # 1.975 mm) side by side, 10 mm of Cd0.9Zn0.1Te, centred at x = y = 0 with its top --gap (1 cm) under the block, i.e.
@@ -28,11 +33,14 @@
 #   floor   1-7    0.02 day of the inner region (U-238 1-2, Th-232 3-4, K-40 5-6, U-235 7) at K-40 400, U-238 40,
 #                  Th-232 30 Bq/kg (U-235 the natural share) and 2.3 g/cm3
 #   radon   1      0.25 day at 50 Bq/m3 in the castle's 0.7147 m3
+#   cosmiclow 1-570  7.3e6 muons of 0.4-1.3 GeV each, 0.458 day of them each (39603 s): 261 days (--lowe-jobs n); per
+#                  muon as fast as the whole spectrum (local test, 2026-12-04: 2.2 ms), so ~2.9 h per job on the cluster,
+#                  ~1650 core-hours; ~28 MB per job, ~16 GB
 # Speed (the local run without the block, 2026-12-01, Geant4 11.2.2, one core per job): 7.3e6 cosmic muons in 3.6-5.4 h,
 # 2e6 stops in 0.5 h, floor jobs 0.5-4 h, radon 1.6 h: about 1370 core-hours, a day on 60 cores. Output ~24 MB per
 # cosmic job, ~7.5 GB in all.
-# Seeds: cosmic b + k, block b + 100000 + k, plate b + 200000 + k, floor b + 300000 + k, radon b + 400000 + k, with
-# b = --seed-base (13500000; the run without the block used 13100001-13400001).
+# Seeds: cosmic b + k, block b + 100000 + k, plate b + 200000 + k, floor b + 300000 + k, radon b + 400000 + k,
+# cosmiclow b + 500000 + k, with b = --seed-base (13500000; the run without the block used 13100001-13400001).
 # The run's folder is output/czt_al_block_gap<gap>cm (--dir to choose; --storage <path> puts it under <path>/output/,
 # e.g. on the cluster's Lustre storage). A folder holds one geometry. At most 60 jobs at a time (max_materialize), and
 # no submission while jobs of the same folder are still in the queue. The jobs run beam_steel_job.sh, the one beside
@@ -40,7 +48,8 @@
 # set up Geant4 first); with --setup <file> each job also sources that file before TOFmeter starts. In the build
 # directory:
 #   sh condor/czt_al_block_submit.sh [--bands floor,radon,block,plate,cosmic] [--gap cm] [--cosmic-jobs n]
-#        [--seed-base b] [--dir path] [--storage path] [--max n] [--setup file] [--os-major n] [--no-submit]
+#        [--lowe-jobs n] [--seed-base b] [--dir path] [--storage path] [--max n] [--setup file] [--os-major n]
+#        [--no-submit]     (--bands cosmiclow for the low-energy muons)
 #   sh condor/czt_al_block_submit.sh --test [the same options]   (cosmic, block, plate and radon once, the floor once
 #        per nuclide, 2 x 10^4 events each, into <the folder>_condor_test)
 # e.g. on the INPAC cluster's CentOS 7 workers:
@@ -58,6 +67,7 @@ storage=
 bandlist=floor,radon,block,plate,cosmic   # the queue's order: the short jobs first, so that none trails at the end
 gap=1
 cosmicJobs=302
+lowJobs=570
 seedbase=13500000
 max=60
 setup=
@@ -69,6 +79,7 @@ while [ $# -gt 0 ]; do
     --bands) bandlist=$2; shift 2 ;;
     --gap) gap=$2; shift 2 ;;
     --cosmic-jobs) cosmicJobs=$2; shift 2 ;;
+    --lowe-jobs) lowJobs=$2; shift 2 ;;
     --dir) dir=${2%/}; shift 2 ;;
     --storage) storage=${2%/}; shift 2 ;;
     --seed-base) seedbase=$2; shift 2 ;;
@@ -82,17 +93,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for v in "$max" "$seedbase" "$cosmicJobs"; do
+for v in "$max" "$seedbase" "$cosmicJobs" "$lowJobs"; do
   case "$v" in
-    ''|*[!0-9]*) echo "--max, --seed-base and --cosmic-jobs take whole numbers" >&2; exit 1 ;;
+    ''|*[!0-9]*) echo "--max, --seed-base, --cosmic-jobs and --lowe-jobs take whole numbers" >&2; exit 1 ;;
   esac
 done
 if [ "$max" -lt 1 ] || [ "$max" -gt 60 ]; then
   echo "--max: 1-60 jobs at a time (one core each, 60 cores at most)" >&2
   exit 1
 fi
-if [ "$cosmicJobs" -lt 1 ] || [ "$cosmicJobs" -gt 99999 ]; then
-  echo "--cosmic-jobs: 1-99999 (the cosmic seeds b + k stay below the block's b + 100000)" >&2
+if [ "$cosmicJobs" -lt 1 ] || [ "$cosmicJobs" -gt 99999 ] || [ "$lowJobs" -lt 1 ] || [ "$lowJobs" -gt 99999 ]; then
+  echo "--cosmic-jobs, --lowe-jobs: 1-99999 (each band's seeds stay within its 100000)" >&2
   exit 1
 fi
 if ! printf '%s' "$gap" | grep -Eq '^([0-9]+\.?[0-9]*|\.[0-9]+)$' || ! awk -v g="$gap" 'BEGIN { exit !(g <= 10) }'; then
@@ -107,8 +118,8 @@ esac
 bands=
 for b in $(printf '%s' "$bandlist" | tr ',' ' '); do
   case "$b" in
-    cosmic|block|plate|floor|radon) case " $bands " in *" $b "*) ;; *) bands="$bands $b" ;; esac ;;
-    *) echo "--bands: a comma-separated list of cosmic, block, plate, floor, radon (got $b)" >&2; exit 1 ;;
+    cosmic|block|plate|floor|radon|cosmiclow) case " $bands " in *" $b "*) ;; *) bands="$bands $b" ;; esac ;;
+    *) echo "--bands: a comma-separated list of cosmic, block, plate, floor, radon, cosmiclow (got $b)" >&2; exit 1 ;;
   esac
 done
 bands=${bands# }
@@ -178,8 +189,11 @@ fi
 # the process table: one line per process, "k events kind [Z A nuclide region]"
 floorKg=$(awk 'BEGIN { print 110 * 110 * 30 * 2.3 / 1000 }')   # the floor's inner region, 30 cm deep
 plan() {   # <band>
-  awk -v band="$1" -v test="$test" -v cosmic="$cosmicJobs" -v kg="$floorKg" 'BEGIN {
-    if (band == "cosmic") { n = test == "yes" ? 1 : cosmic; for (k = 1; k <= n; ++k) printf "%d %d cosmic\n", k, test == "yes" ? 20000 : 7300000 }
+  awk -v band="$1" -v test="$test" -v cosmic="$cosmicJobs" -v low="$lowJobs" -v kg="$floorKg" 'BEGIN {
+    if (band == "cosmic" || band == "cosmiclow") {
+      n = test == "yes" ? 1 : (band == "cosmic" ? cosmic : low)
+      for (k = 1; k <= n; ++k) printf "%d %d cosmic\n", k, test == "yes" ? 20000 : 7300000
+    }
     if (band == "block" || band == "plate") {
       n = test == "yes" ? 1 : (band == "block" ? 5 : 10)
       for (k = 1; k <= n; ++k) printf "%d %d stops\n", k, test == "yes" ? 20000 : 2000000
@@ -302,6 +316,7 @@ for band in $bands; do
     plate) base=$((seedbase + 200000)) ;;
     floor) base=$((seedbase + 300000)) ;;
     radon) base=$((seedbase + 400000)) ;;
+    cosmiclow) base=$((seedbase + 500000)) ;;
   esac
   nb=0
   plan "$band" > "$sub/log/plan.txt.new"
@@ -314,6 +329,7 @@ for band in $bands; do
       echo "# preinit $preinit"   # read by beam_steel_job.sh: TOFmeter --preinit <file>
       case "$band" in
         cosmic) echo "# source cosmic muons (EXPACS mu+ mu-, zenith < 45 deg)" ;;
+        cosmiclow) echo "# source cosmic muons of 0.4-1.3 GeV (EXPACS mu+ mu-, zenith < 45 deg)" ;;
         block) echo "# source mu- at rest in the block" ;;
         plate) echo "# source mu- at rest in Al2" ;;
         floor) echo "# source $nuclide chain in the floor's inner region" ;;
@@ -323,18 +339,20 @@ for band in $bands; do
       echo "/control/alias bmEvents $events"   # read by beam_steel_job.sh and the check script
       echo "/control/alias bmFile ${band}_$k"
       case "$band" in
-        cosmic|block|plate) setup_cosmic ;;
+        cosmic|cosmiclow|block|plate) setup_cosmic ;;
         *) setup_room ;;
       esac
       case "$band" in
-        cosmic) echo "/EventFilter 9" ;;
+        cosmic|cosmiclow) echo "/EventFilter 9" ;;
         block|plate) echo "/EventFilter 7" ;;
       esac
       echo "/OutputDirectory $sub"
       echo "/OutputFile ${band}_$k"
       echo "/gun/seed $((base + k))"
+      emin=0; emax=1000   # GeV
+      [ "$band" = cosmiclow ] && { emin=0.4; emax=1.3; }
       case "$band" in
-        cosmic)
+        cosmic|cosmiclow)
           echo "/GeneralParticleSource 2"
           echo "/tof/cosmic/model expacs"
           echo "/tof/cosmic/species mu+ mu-"
@@ -343,8 +361,8 @@ for band in $bands; do
           echo "/tof/cosmic/halfX 145 cm"
           echo "/tof/cosmic/halfY 145 cm"
           echo "/tof/cosmic/thetaMax 45 deg"
-          echo "/tof/cosmic/energyMin 0 GeV"
-          echo "/tof/cosmic/energyMax 1000 GeV" ;;
+          echo "/tof/cosmic/energyMin $emin GeV"
+          echo "/tof/cosmic/energyMax $emax GeV" ;;
         block) stops 0 0 35.5 2.5 2.5 2 Target ;;
         plate) stops 0 0 37.65 31 40 0.15 FrameworkAlPhys2 ;;
         floor) ion "$z" "$a" 0 0 -15 55 55 15 Floor 1e60 ;;
@@ -376,9 +394,9 @@ file="$dir/condor/submit_$stamp.sub"
 {
   echo "# HTCondor jobs of the CZT under the 5 x 5 x 4 cm Al block (--preinit $preinit), by condor/czt_al_block_submit.sh on $(date '+%F %T')"
   echo "# in $here: processes per band$summary ($finished done before), at most $max at a time;"
-  echo "# the block G4_Al at z 33.5-37.5 cm under Al2, the 11 x 11 pixel CZT $gap cm below it (centre z = $cztz cm); seeds $seedbase + k (cosmic), + 100000 + k (block), + 200000 + k (plate), + 300000 + k (floor), + 400000 + k (radon);"
+  echo "# the block G4_Al at z 33.5-37.5 cm under Al2, the 11 x 11 pixel CZT $gap cm below it (centre z = $cztz cm); seeds $seedbase + k (cosmic), + 100000 + k (block), + 200000 + k (plate), + 300000 + k (floor), + 400000 + k (radon), + 500000 + k (cosmiclow);"
   echo "# environment: the submitting shell's${setup:+, then $setup sourced by each job}"
-  echo "# resubmit: sh condor/czt_al_block_submit.sh ${retest}--bands $(printf '%s' "$bands" | tr ' ' ',') --gap $gap --cosmic-jobs $cosmicJobs --seed-base $seedbase --dir $basedir --max $max${setup:+ --setup $setup}${osmajor:+ --os-major $osmajor}"
+  echo "# resubmit: sh condor/czt_al_block_submit.sh ${retest}--bands $(printf '%s' "$bands" | tr ' ' ',') --gap $gap --cosmic-jobs $cosmicJobs --lowe-jobs $lowJobs --seed-base $seedbase --dir $basedir --max $max${setup:+ --setup $setup}${osmajor:+ --os-major $osmajor}"
   echo "universe              = vanilla"
   echo "executable            = /bin/bash"
   echo "arguments             = \"$job $dir \$(band) \$(k)${setup:+ $setup}\""

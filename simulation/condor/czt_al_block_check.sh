@@ -2,7 +2,8 @@
 # The state of every HTCondor job of a run of the CZT under the 5 x 5 x 4 cm Al block (condor/czt_al_block_submit.sh)
 # in one folder, checked rather than assumed: per job and in total queued, running, held, finished OK and failed, and
 # the progress (e.g. 37/325 finished OK), for the five bands (cosmic: sea-level cosmic muons; block, plate: mu- at rest
-# in the block and in Al2; floor: the concrete floor's natural decays; radon: Rn-222 in the castle's air). A job
+# in the block and in Al2; floor: the concrete floor's natural decays; radon: Rn-222 in the castle's air) and the
+# low-energy muons when run (cosmiclow: the cosmic muons of 0.4-1.3 GeV, 2026-12-04). A job
 # finished OK when all of these hold:
 #   - HTCondor's log of its submission (<dir>/condor/submit_<date>.log) says it ended with exit code 0;
 #   - its output <dir>/<band>/<file>.root exists and is not empty (<file>: its macro's bmFile, e.g. cosmic_<k>);
@@ -15,7 +16,8 @@
 # e.g. /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/czt_al_block_gap1cm, or the cluster id condor_submit
 # printed (looked up in output/*/condor/ of this directory). The jobs of each state are listed as ranges of process
 # numbers per band; --all lists every job on its own line, with what it simulates. A job macro never run shows as not
-# submitted. The cosmic band's days: 8600.33 s of live time per 7.3e6 muons (the run tree's live_time).
+# submitted. The cosmic band's days: 8600.33 s of live time per 7.3e6 muons (the run tree's live_time); cosmiclow's:
+# 39603 s per 7.3e6 muons of 0.4-1.3 GeV (the run tree's live_time in local test jobs, 2026-12-04).
 
 all=no
 arg=
@@ -44,14 +46,14 @@ else
   dir=${log%/condor/*}
 fi
 found=no
-for b in cosmic block plate floor radon; do [ -d "$dir/$b/log" ] && found=yes; done
+for b in cosmic cosmiclow block plate floor radon; do [ -d "$dir/$b/log" ] && found=yes; done
 if [ "$found" = no ]; then
-  echo "$dir: no cosmic/log, block/log, plate/log, floor/log or radon/log (run this in the build directory, with the" \
+  echo "$dir: no cosmic/log, cosmiclow/log, block/log, plate/log, floor/log or radon/log (run this in the build directory, with the" \
        "run's output folder)" >&2
   exit 1
 fi
 name=tof_$(basename "$dir")
-first=$(ls "$dir"/cosmic/log/job*.mac "$dir"/block/log/job*.mac "$dir"/plate/log/job*.mac "$dir"/floor/log/job*.mac \
+first=$(ls "$dir"/cosmic/log/job*.mac "$dir"/cosmiclow/log/job*.mac "$dir"/block/log/job*.mac "$dir"/plate/log/job*.mac "$dir"/floor/log/job*.mac \
            "$dir"/radon/log/job*.mac 2> /dev/null | head -n 1)
 size=; cztz=
 if [ -n "$first" ]; then
@@ -82,7 +84,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
 {
   # each job macro with the checks of its files: .done, output not empty, the run's end in the log, the first error;
   # and what it simulates (the source line the submit script wrote)
-  for band in cosmic block plate floor radon; do
+  for band in cosmic cosmiclow block plate floor radon; do
     jl=$dir/$band/log
     for mac in "$jl"/job*.mac; do
       [ -e "$mac" ] || continue
@@ -145,8 +147,8 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
     split("ok running queued held failed unknown notsub", order, " ")
     label["ok"] = "finished OK"; label["running"] = "running"; label["queued"] = "queued"; label["held"] = "held"
     label["failed"] = "failed"; label["unknown"] = "unknown"; label["notsub"] = "not submitted"
-    nb = split("cosmic block plate floor radon", bands, " ")
-    what["cosmic"] = "muons"; what["block"] = "mu- stops"; what["plate"] = "mu- stops"; what["floor"] = "decays"
+    nb = split("cosmic cosmiclow block plate floor radon", bands, " ")
+    what["cosmiclow"] = "muons of 0.4-1.3 GeV"; what["cosmic"] = "muons"; what["block"] = "mu- stops"; what["plate"] = "mu- stops"; what["floor"] = "decays"
     what["radon"] = "decays"
     total = 0
     for (j in job) {
@@ -207,6 +209,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
       line = ""
       for (i = 1; i <= 7; ++i) if (bcount[bd, order[i]]) line = line (line == "" ? "" : ", ") bcount[bd, order[i]] " " label[order[i]]
       days = bd == "cosmic" ? sprintf(" = %.3g days", okevents[bd] * 8600.33 / 7.3e6 / 86400) : ""
+      if (bd == "cosmiclow") days = sprintf(" = %.3g days", okevents[bd] * 39603 / 7.3e6 / 86400)
       printf "%s band: %d/%d finished OK, %.4g %s simulated%s (%s); per job (process numbers):\n", bd, bcount[bd, "ok"], btotal[bd],
              okevents[bd], what[bd], days, line
       for (i = 1; i <= 7; ++i) {
@@ -225,7 +228,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
       for (b = 1; b <= nb; ++b) for (k = 1; k <= maxk[bands[b]]; ++k) {
         j = bands[b] ":" k
         if (!(j in state)) continue
-        printf "  %-6s %4d  %-14s job %-12s %-44s %s\n", bands[b], k, label[state[j]], htid[j], source[j], reason[j]
+        printf "  %-9s %4d  %-14s job %-12s %-44s %s\n", bands[b], k, label[state[j]], htid[j], source[j], reason[j]
       }
     }
     # the failed and held ones, and the commands that would run them again (printed only)
@@ -236,7 +239,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
         j = bd ":" k
         if ((j in state) && (state[j] == "failed" || state[j] == "held")) {
           if (!nbad++) printf "failed or held:\n"
-          printf "  %-6s %4d  job %-12s %s (%s): %s\n         logs: %s/%s/log/job%d.err, .log, .out\n", bd, k, htid[j], label[state[j]],
+          printf "  %-9s %4d  job %-12s %s (%s): %s\n            logs: %s/%s/log/job%d.err, .log, .out\n", bd, k, htid[j], label[state[j]],
                  source[j], reason[j] == "" ? "(no reason given)" : reason[j], dir, bd, k
           if (state[j] == "held") held = held " " htid[j]
           if (state[j] == "failed") ++nfail
@@ -260,7 +263,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
 
 # the Geant4 version of each finished job (its job<k>.out: "done in N s with geant4-...:"): one folder should hold one
 # version, as a run mixed from two builds differs where the versions differ
-versions=$(cat "$dir"/cosmic/log/job*.out "$dir"/block/log/job*.out "$dir"/plate/log/job*.out "$dir"/floor/log/job*.out \
+versions=$(cat "$dir"/cosmic/log/job*.out "$dir"/cosmiclow/log/job*.out "$dir"/block/log/job*.out "$dir"/plate/log/job*.out "$dir"/floor/log/job*.out \
                "$dir"/radon/log/job*.out 2> /dev/null | sed -n 's/.* done in [0-9]* s with \([^:]*\):.*/\1/p' | sort | uniq -c)
 if [ -n "$versions" ]; then
   printf 'Geant4 of the finished jobs: %s\n' "$(printf '%s\n' "$versions" | awk '{ printf "%s%s (%d jobs)", (NR > 1 ? ", " : ""), $2, $1 }')"

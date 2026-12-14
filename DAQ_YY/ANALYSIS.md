@@ -46,7 +46,13 @@ folder named after them, and the script ends with exit code 4:
 sh scripts/combine_run_analysis.sh 109-118          # --from N --to N, --force, --dry-run (what exists, what would run)
 sh scripts/combine_run_analysis.sh 102-107 109-118  # runs that are not continuous: several words ...
 sh scripts/combine_run_analysis.sh 102,105,109-111  # ... or one comma list (no spaces); folder runAAAAA-BBBBB_<n>runs
+sh scripts/combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs to a folder that keeps growing
 ```
+
+With `--add <folder>` (a path, or a name in `combined/`) the folder keeps its name: its `runs.txt` lists the runs it
+holds, the runs given join them (a run left out does not), and steps 4-8 are made again for all of them from the
+runs' partial files, so only the new runs are read in full. `--add <folder>` alone makes the folder's own runs again
+(with `--force` after a code change); deleting a line of `runs.txt` takes that run out.
 
 The LYSO of all runs, L2 muonic and L2 muons (steps 5, 6 and 8) take the runs one at a time, so their memory does not
 grow with the number of runs: each run keeps small partial files (`LYSO/pqrs/partial_records.npz`, `partial_events.npz`,

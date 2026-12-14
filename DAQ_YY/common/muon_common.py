@@ -1000,7 +1000,8 @@ def ask_analysis_folder(given, needed, made_by):
 # ---- several runs at a time (--multi) ----
 DATA_ROOT = os.environ.get("DAQYY_DATA", "/data/data/jiancheng/DAQ_yy_data")    # where the run folders runNNNNN are
 RUNS_LIST = "runs.txt"               # the runs of a combined folder, one path per line
-RUN_DIR = re.compile(r"^run(\d+)(?:_.*)?$")
+COMBINED_ENV = "DAQYY_COMBINED"      # set by combine_run_analysis.sh: its combined folder (with --add: any name)
+RUN_DIR =re.compile(r"^run(\d+)(?:_.*)?$")
 MULTI_HELP = ("several runs as one dataset: run numbers (73 74), ranges (73-76), comma lists (73,75-76) or paths; "
               "without any, the runs found are listed and asked for")
 
@@ -1175,10 +1176,16 @@ def combined_out(runs, kind, given=None):
     L1 for the run-by-run table of the L1 constants, L2/<analysis> for the L2 analyses),
     name = runAAAAA-BBBBB (first and last run; _<n>runs added when not every run in between is in). Created, with
     runs.txt (the runs, one per line) in <name>/ (in the given folder itself with --out); a folder made for other
-    runs stops with an error."""
+    runs stops with an error. With $DAQYY_COMBINED (set by combine_run_analysis.sh): <that folder>/<kind>, its
+    runs.txt beside <kind> (with --add the script writes it first). runs.txt is written only when it changes, so
+    its time is when the runs last changed."""
+    combined = os.environ.get(COMBINED_ENV)
     if given:
         out = os.path.realpath(os.path.expanduser(given))
         listing = os.path.join(out, RUNS_LIST)
+    elif combined:
+        out = os.path.join(os.path.realpath(combined), kind)
+        listing = os.path.join(os.path.realpath(combined), RUNS_LIST)
     else:
         nums = [run_number(r) for r in runs]
         if None in nums:
@@ -1192,15 +1199,18 @@ def combined_out(runs, kind, given=None):
         out = os.path.join(root, COMBINED_DIR, name, kind)
         listing = os.path.join(root, COMBINED_DIR, name, RUNS_LIST)
     text = "".join(os.path.realpath(r) + "\n" for r in runs)
+    old = None
     if os.path.isfile(listing):              # the same runs, wherever they lie now (folders moved into raw/)
         with open(listing, encoding="utf-8") as f:
-            before = [os.path.realpath(current_path(line.strip())) for line in f if line.strip()]
+            old = f.read()
+        before = [os.path.realpath(current_path(line.strip())) for line in old.splitlines() if line.strip()]
         if before != [os.path.realpath(r) for r in runs]:
             sys.exit(f"ERROR: {os.path.dirname(listing)} was made for other runs (see {RUNS_LIST}): "
                      "choose the folder with --out")
     make_output_folder(out)
-    with open(listing, "w", encoding="utf-8") as f:
-        f.write(text)
+    if old != text:                          # new, or the runs' folders moved
+        with open(listing, "w", encoding="utf-8") as f:
+            f.write(text)
     return out
 
 

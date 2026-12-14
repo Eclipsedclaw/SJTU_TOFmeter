@@ -28,7 +28,14 @@
 #   sh combine_run_analysis.sh 109-118 --to 7        # without L2 muons
 #   sh combine_run_analysis.sh 109-118 --force       # make the combined results (steps 4-8) again
 #   sh combine_run_analysis.sh 109-118 --dry-run     # show what exists and what would run; start nothing
+#   sh combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs 135-140 to that combined folder
+#   sh combine_run_analysis.sh --add run00102-0XXXX --force    # the folder's own runs again (after a code change)
 # <runs> as for --multi: numbers, ranges (109-118), comma lists (109,111-113), run folders or anything inside them.
+# --add <folder>: a combined folder that keeps growing (a path, or a name in <data>/combined/; made if missing). Its
+# runs.txt lists the runs it holds; the runs given join them and steps 4-8 are made again for them all (the runs'
+# partial files are used again, so only the new runs are read in full). The folder keeps its name. A run left out
+# (see below) does not join it, or leaves it: the end prints the command that adds it again. To take a run out,
+# delete its line in runs.txt: steps 4-8 are then made again.
 #
 # A run's L0, L1 and LYSO results are never made again once they are complete (to redo one: single_run_analysis.sh);
 # an L0 made without --keep-work (no L0/work/) gives no delayed hits in step 6 (a note says so). Steps 4-8 run when
@@ -66,10 +73,13 @@ hms() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 in_range() { [ "$1" -ge "$FROM" ] && [ "$1" -le "$TO" ]; }
 
 # ---- options
-WORDS=() FROM=1 TO=8 DRY=0 FORCE=0
+WORDS=() FROM=1 TO=8 DRY=0 FORCE=0 ADD="" JOIN=1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
+        --add)
+            [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != -* ]] || die "--add needs the combined folder (a path, or a name in <data>/combined/)"
+            ADD=$2; shift 2 ;;
         --from|--to)
             [ $# -ge 2 ] || die "$1 needs a step number (1-8)"
             [[ $2 =~ ^[1-8]$ ]] || die "$1 $2: the steps are 1-8 (see --help)"
@@ -81,7 +91,7 @@ while [ $# -gt 0 ]; do
         *) WORDS+=("$1"); shift ;;
     esac
 done
-[ ${#WORDS[@]} -gt 0 ] || { usage; echo; die "give the runs, e.g. 109-118"; }
+[ ${#WORDS[@]} -gt 0 ] || [ -n "$ADD" ] || { usage; echo; die "give the runs, e.g. 109-118"; }
 [ "$FROM" -le "$TO" ] || die "--from $FROM comes after --to $TO"
 again() {                       # the command that goes on from step $1 (same runs and options)
     local a=() i=0
@@ -111,8 +121,25 @@ import glob, os, re, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "common"))
 import muon_common as mc
 
+add = os.environ.get("ADD_DIR", "")              # --add: that folder, whatever its name; its runs.txt = its runs
+members = []
+if add:
+    p = os.path.expanduser(add)
+    comb_add = os.path.realpath(p if "/" in add or os.path.exists(p) else os.path.join(mc.DATA_ROOT, mc.COMBINED_DIR, add))
+    listing = os.path.join(comb_add, mc.RUNS_LIST)
+    if os.path.isfile(listing):
+        with open(listing, encoding="utf-8") as fh:
+            lines = [line.strip() for line in fh if line.strip()]
+        gone = [line for line in lines if not mc.is_run_folder(mc.current_path(line))]
+        if gone:
+            sys.exit(f"ERROR: {listing} lists run folders that are not found: {', '.join(gone)} (moved? the data "
+                     "disk not mounted?); to leave them out of the folder, delete their lines")
+        members = [os.path.realpath(mc.current_path(line)) for line in lines]
+    elif os.path.isdir(comb_add) and os.listdir(comb_add):
+        sys.exit(f"ERROR: {comb_add} has no {mc.RUNS_LIST}, so it is not a combined folder: give a new or empty "
+                 "folder, or one made by combine_run_analysis.sh")
 try:
-    found = mc.parse_runs(sys.argv[2:])
+    found = mc.parse_runs(sys.argv[2:]) if len(sys.argv) > 2 else []
 except ValueError as err:
     sys.exit(f"ERROR: {err}")
 there = mc.run_folders()                          # numbers of a range without a run folder (not taken yet?)
@@ -134,6 +161,8 @@ for p in found:
         sys.exit(f"ERROR: {p}: not a run folder (runNNNNN with root/ or dat/ inside), nor inside one")
     if f not in runs:
         runs.append(f)
+if add and os.environ.get("ADD_JOIN") == "1":   # the folder's runs and the runs given (after runs were left out: those)
+    runs += [m for m in members if m not in runs]
 runs.sort(key=lambda f: (mc.run_number(f), f))
 keep, left = [], []
 for f in runs:
@@ -155,10 +184,24 @@ name = f"run{first:05d}-{last:05d}" + ("" if len(set(nums)) == last - first + 1 
 root = os.path.dirname(os.path.realpath(keep[0]))
 if os.path.basename(root) == "raw":
     root = os.path.dirname(root)
-comb = os.path.join(root, mc.COMBINED_DIR, name)
+comb = comb_add if add else os.path.join(root, mc.COMBINED_DIR, name)
 print(f"COMBINED\t{comb}")
 listing = os.path.join(comb, mc.RUNS_LIST)
-if os.path.isfile(listing):
+if add:                                           # what joins the folder, what leaves it; LIST = its new runs.txt
+    real = [os.path.realpath(f) for f in keep]
+    print(f"MEMBERS\t{len(members)}")
+    for f in keep:
+        if os.path.realpath(f) not in members:
+            print(f"NEW\t{os.path.basename(f)}")
+    for m in members:
+        if m not in real:
+            print(f"DROPPED\t{os.path.basename(m)}")
+    old = open(listing, encoding="utf-8").read() if os.path.isfile(listing) else None
+    if old != "".join(r + "\n" for r in real):
+        print("CHANGED\t1")
+    for r in real:
+        print(f"LIST\t{r}")
+elif os.path.isfile(listing):
     with open(listing, encoding="utf-8") as fh:
         before = [os.path.realpath(mc.current_path(line.strip())) for line in fh if line.strip()]
     if before != [os.path.realpath(f) for f in keep]:
@@ -183,9 +226,9 @@ while i < len(items):                             # numbers, consecutive ones as
     i = j + 1
 PYEOF
 find_runs() {                   # find_runs <words>: RUNS, NAMES, LEFT, ARGS, COMB, ABSENT, TITLE of these runs
-    local hout kind a b
-    hout=$("$PY" -c "$FIND_RUNS" "$DAQ" "$@") || exit 1
-    RUNS=() NAMES=() LEFT=() ARGS=() COMB="" CONFLICT="" ABSENT=""
+    local hout kind a b         # (--add: also the folder's runs when JOIN=1; NEW, DROPPED, MEMBERS, CHANGED, LIST)
+    hout=$(ADD_DIR="$ADD" ADD_JOIN="$JOIN" "$PY" -c "$FIND_RUNS" "$DAQ" "$@") || exit 1
+    RUNS=() NAMES=() LEFT=() ARGS=() COMB="" CONFLICT="" ABSENT="" NEW=() DROPPED=() MEMBERS=0 CHANGED=0 LIST=()
     while IFS=$'\t' read -r kind a b; do
         case $kind in
             RUN) NAMES+=("$a"); RUNS+=("$b") ;;
@@ -194,11 +237,24 @@ find_runs() {                   # find_runs <words>: RUNS, NAMES, LEFT, ARGS, CO
             COMBINED) COMB=$a ;;
             WORD) ARGS+=("$a") ;;
             CONFLICT) CONFLICT=$a ;;
+            MEMBERS) MEMBERS=$a ;;
+            NEW) NEW+=("$a") ;;
+            DROPPED) DROPPED+=("$a") ;;
+            CHANGED) CHANGED=1 ;;
+            LIST) LIST+=("$a") ;;
         esac
     done <<<"$hout"
     [ -n "$COMB" ] && [ ${#RUNS[@]} -ge 2 ] && [ ${#ARGS[@]} -ge 1 ] || die "could not work out the runs"
     [ -z "$CONFLICT" ] || die "$(dirname -- "$CONFLICT") was made for other runs (see $CONFLICT): move it away, or choose other runs"
     TITLE="${COMB##*/} (${#RUNS[@]} runs)"
+}
+absent_line() {                 # numbers of a range without a run folder
+    [ -z "$ABSENT" ] || echo "Not found: run $ABSENT (no run folder: not taken yet?); $([ -n "$ADD" ] && echo "not added" || echo "the combined folder is named after the runs found")"
+}
+add_lines() {                   # --add: what the folder holds and what joins it
+    [ -n "$ADD" ] || return 0
+    echo "Add      : the folder holds $MEMBERS run(s) (runs.txt); joining: ${NEW[*]:-no new run}"
+    [ ${#DROPPED[@]} -eq 0 ] || echo "           leaving it (left out this time): ${DROPPED[*]}"
 }
 find_runs "${WORDS[@]}"
 ALL_RUNS=("${RUNS[@]}") ALL_NAMES=("${NAMES[@]}")   # every run asked for (the final table), also those left out
@@ -264,6 +320,8 @@ outputs_of() {
                for p in L0/l0.root L1/l1.root L1/calibration.json; do f=$(res "$r" "$p") && INP+=("$f"); done
            done ;;
     esac
+    [ -n "$ADD" ] && [ -f "$COMB/runs.txt" ] && INP+=("$COMB/runs.txt")   # --add: made again when the runs change
+    return 0
 }
 combined_state() {              # done | missing | unfinished | older N (N inputs newer than the results)
     local k n
@@ -275,6 +333,7 @@ combined_state() {              # done | missing | unfinished | older N (N input
     if [ "$1" -eq 8 ] && [ -z "$(find "$COMB/L2/muons/event_displays" -name '*event_*.png' -newer "${OUT[1]}" 2>/dev/null | head -n 1)" ]; then
         echo unfinished; return
     fi
+    [ "$CHANGED" = 1 ] && { echo runs; return; }          # --add: runs join or leave the folder
     n=0; [ ${#INP[@]} -gt 0 ] && n=$(find "${INP[@]}" -maxdepth 0 -newer "${OUT[0]}" 2>/dev/null | wc -l)
     if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
 }
@@ -307,6 +366,7 @@ state_text() {
         missing) echo "not made yet" ;;
         unfinished) echo "not finished last time: made again" ;;
         older*) echo "older than ${1#older } of its inputs: made again" ;;
+        runs) echo "the folder's runs change: made again" ;;
     esac
 }
 
@@ -337,16 +397,18 @@ with contextlib.redirect_stdout(io.StringIO()):
 print(f"{len(runs)} runs: every paddle's L1 constants run by run -> {path}")
 PYEOF
 
-run_table() {                   # the runs and their results
-    local i r todo note
+run_table() {                   # the runs and their results (--add: the new ones and those with something to make)
+    local i r todo note hid=0
     printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' run "raw data" L0 work L1 LYSO "steps to make"
     for i in "${!RUNS[@]}"; do
         r=${RUNS[$i]}; todo=$(missing "$r"); note=""
+        if [ -n "$ADD" ] && [ -z "$todo" ] && [[ " ${NEW[*]} " != *" ${NAMES[$i]} "* ]]; then hid=$((hid + 1)); continue; fi
         busy "$r" && note="  (single_run_analysis.sh works on it now: waited for)"
         printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' "${NAMES[$i]}" "$(raw_state "$r")" "$(mark "$r" 1)" \
             "$(res "$r" L0/work/events.root >/dev/null && echo y || echo -)" "$(mark "$r" 2)" "$(mark "$r" 3)" \
             "${todo:--}$note"
     done
+    [ "$hid" -eq 0 ] || echo "  (and $hid run(s) of the folder with all their results: not listed)"
     echo "  (y there, - missing, ! started but not finished; steps 1-3 make only what is missing)"
 }
 notes() {                       # what the results of the runs lack (kept as they are)
@@ -365,8 +427,8 @@ notes() {                       # what the results of the runs lack (kept as the
 # ---- dry run: what is there and what would run
 if [ "$DRY" = 1 ]; then
     echo "Runs     : $TITLE: ${ARGS[*]}"
-    [ -z "$ABSENT" ] || echo "Not found: run $ABSENT (no run folder: not taken yet?); the combined folder is named after the runs found"
-    echo "Combined : $COMB"
+    absent_line
+    echo "Combined : $COMB"; add_lines
     echo "Steps    : $FROM-$TO, dry run (nothing is started)"
     if [ "$FROM" -le 3 ]; then echo; run_table; fi
     echo
@@ -401,13 +463,13 @@ mem() { awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{s=$2} /^SwapFr
 T0=$(date +%s)
 echo "combine_run_analysis.sh  ·  $(date '+%F %T')"
 echo "Runs     : $TITLE: ${ARGS[*]}"
-[ -z "$ABSENT" ] || echo "Not found: run $ABSENT (no run folder: not taken yet?); the combined folder is named after the runs found"
-echo "Combined : $COMB"
+absent_line
+echo "Combined : $COMB"; add_lines
 echo "Steps    : $FROM-$TO  (per run, only what is missing: 1 L0, 2 L1, 3 LYSO; all runs together: 4 L1 table,"
 echo "           5 LYSO all runs, 6 L2 muonic, 7 L3 muonic_xray, 8 L2 muons)"
 echo "Python   : $PY;  code in $DAQ"
 echo "Log      : $LOG"
-log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --force'), code in $DAQ"
+log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --force')$([ -n "$ADD" ] && echo ", --add (holds $MEMBERS; joining: ${NEW[*]:-none})"), code in $DAQ"
 if [ "$FROM" -le 3 ]; then echo; run_table; fi
 notes
 
@@ -431,7 +493,7 @@ retire() {                      # retire <step> <folder>: removes the step's ret
     return 0
 }
 table() {
-    local i name s r v
+    local i name s r v x kept hid=0
     echo
     echo "==== $TITLE: steps $FROM-$TO, $(hms $(( $(date +%s) - T0 ))) ===="
     if [ "$FROM" -le 3 ]; then
@@ -445,8 +507,11 @@ table() {
                 elif [ -n "${FAILED[$name]:-}" ]; then v+=("not run")
                 else v+=("missing"); fi
             done
+            kept=1; for x in "${v[@]}"; do [ "$x" = kept ] || [ "$x" = - ] || kept=0; done
+            if [ -n "$ADD" ] && [ "$kept" = 1 ] && [[ " ${NEW[*]} " != *" $name "* ]]; then hid=$((hid + 1)); continue; fi
             printf '  %-17s %-16s %-16s %s\n' "$name" "${v[@]}"
         done
+        [ "$hid" -eq 0 ] || echo "  (and $hid run(s) of the folder, all kept: not listed)"
     fi
     for s in 4 5 6 7 8; do
         in_range "$s" && printf '  %d %-15s %s\n' "$s" "${SHORT[$s]}" "${DID[all,$s]:-not run}"
@@ -560,10 +625,10 @@ if [ "$TO" -ge 4 ]; then
             table; log "stopped: ${#kept[@]} run(s) left for the combined steps"
             die "only ${#kept[@]} run(s) left after leaving out $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')(see above): nothing to combine"
         fi
-        old=$COMB left0=("${LEFT[@]}")
+        old=$COMB left0=("${LEFT[@]}") JOIN=0             # --add: these runs only (the folder stays)
         find_runs "${kept[@]}"; LEFT=("${left0[@]}")      # the runs without data stay in the notes
         echo; echo "${#FAILED[@]} run(s) left out (listed at the end); the combined steps go on with $TITLE: ${ARGS[*]}"
-        echo "Combined : $COMB"
+        echo "Combined : $COMB"; add_lines
         log "left out $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')-> the combined steps go on with $TITLE in $COMB"
         if [ "$COMB" != "$old" ]; then          # the folder is named after the runs in it: its own log and lock
             mkdir -p -- "$COMB" || die "cannot make $COMB"
@@ -576,6 +641,12 @@ if [ "$TO" -ge 4 ]; then
 fi
 
 # ---- steps 4-8: all the runs together, when the results are missing or older than their inputs
+if [ -n "$ADD" ] && [ "$TO" -ge 4 ] && [ "$CHANGED" = 1 ]; then   # --add: these runs are now the folder's runs
+    printf '%s\n' "${LIST[@]}" > "$COMB/runs.txt.tmp" && mv -f -- "$COMB/runs.txt.tmp" "$COMB/runs.txt" ||
+        die "cannot write $COMB/runs.txt"
+    log "runs.txt: ${#LIST[@]} runs (was $MEMBERS); joined: ${NEW[*]:-none}; left: ${DROPPED[*]:-none}"
+fi
+export DAQYY_COMBINED=$COMB     # the Python steps write there (muon_common.combined_out), whatever its name
 GO=4; [ "$FROM" -gt 4 ] && GO=$FROM
 for s in 4 5 6 7 8; do
     in_range "$s" || continue
@@ -608,7 +679,7 @@ for s in 4 5 6 7 8; do
                 log "step 5: pqrs_area.py --freeze failed: step 5 takes the range of these runs instead"
         fi
     fi
-    case $st in done) why="--force" ;; missing) why="new" ;; unfinished) why="last one unfinished" ;; *) why="inputs newer" ;; esac
+    case $st in done) why="--force" ;; missing) why="new" ;; unfinished) why="last one unfinished" ;; runs) why="runs changed" ;; *) why="inputs newer" ;; esac
     log "step $s: ${SHORT[$s]} $why ($st)"
     cmd_of "$s"; step "$s" "all runs" "$COMB"
     DID[all,$s]="${DID[all,$s]} ($why)"
@@ -645,7 +716,13 @@ notes
 echo "Log: $LOG"
 if [ ${#FAILED[@]} -gt 0 ]; then
     log "done with $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')left out"
-    echo "WARNING: ${#FAILED[@]} run(s) left out (LEFT OUT lines above). Redo them, then this again for all the runs:" >&2
-    again "$FROM" >&2
+    if [ -n "$ADD" ]; then              # --add: not among the folder's runs; added once they are redone
+        a=(); for i in "${!ALL_NAMES[@]}"; do [ -n "${FAILED[${ALL_NAMES[$i]}]:-}" ] && a+=("${ALL_RUNS[$i]}"); done
+        echo "WARNING: ${#FAILED[@]} run(s) left out (LEFT OUT lines above), so not in the folder's runs. Redo them, then add them:" >&2
+        { printf 'sh %q' "$SELF"; printf ' %q' "${a[@]}" --add "$COMB"; echo; } >&2
+    else
+        echo "WARNING: ${#FAILED[@]} run(s) left out (LEFT OUT lines above). Redo them, then this again for all the runs:" >&2
+        again "$FROM" >&2
+    fi
     exit 4
 fi

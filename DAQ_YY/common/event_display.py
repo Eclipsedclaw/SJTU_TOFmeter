@@ -940,11 +940,16 @@ def folder_runs(folder):
     2026-12-14 also for several). Several runs now: track_sums.npz only, the pages make the run's tracks again (with
     its own calibration)."""
     tp, sp = os.path.join(folder, mc.TRACKS_FILE), os.path.join(folder, "track_sums.npz")
-    if os.path.isfile(tp):
-        return mc.read_info(tp).get("runs", []), True
+    sums_runs = None
     if os.path.isfile(sp):
         with np.load(sp, allow_pickle=False) as z:
-            return json.loads(str(z["info"])).get("runs", []), False
+            sums_runs = json.loads(str(z["info"])).get("runs", [])
+    if os.path.isfile(tp):                   # not a joined file of other runs (made before runs were added: --add)
+        runs = mc.read_info(tp).get("runs", [])
+        if sums_runs is None or runs == sums_runs:
+            return runs, True
+    if sums_runs is not None:
+        return sums_runs, False
     sys.exit(f"ERROR: no {mc.TRACKS_FILE} or track_sums.npz in {folder}: run ../L2/muons/tracks.py first")
 
 

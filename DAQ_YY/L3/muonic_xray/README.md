@@ -16,7 +16,8 @@ everything:
 | stopped | no hit at all (either end, any paddle) in the bottom layer (`vetoed`) | L2 muonic |
 | LYSO at the same time | a LYSO event in the prompt window, t_LYSO − t_middle = board-8 offset ± 3 σ (20.7–40.7 ns for runs 102–107) | L2 muonic |
 | position | the event's crystal on the flood map (row, column; its centre in the panel's own frame) from the setup's crystal ID map ([`setups/<setup>_lyso_id_map.csv`](../../setups/README.md#lyso-crystal-id-map)); crystal 0 = no crystal spot there (the panel's corners and outer rings). Without an ID map: the run's own crystal map, or that of all the runs given for a run with too few LYSO events | [`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) |
-| energy | s = P + Q + R + S as measured (ADC × ns): no crystal gain correction and no keV calibration yet (the user's choice, 2026-12-11) | pqrs_area.py |
+| signal | s = P + Q + R + S as measured (ADC × ns), no crystal gain correction | pqrs_area.py |
+| energy | preliminary keV scale E = k × s: a line through 0 and the muon peak (the user's choice, 2026-12-14; see below) | this step |
 
 Events with all four corners (each once, a clean pulse) go into the spectrum. Events with a corner missing or bad
 have no flood-map position and a sum that is too low; they are shown apart. For the picture of where the events hit
@@ -24,6 +25,19 @@ have no flood-map position and a sum that is too low; they are shown apart. For 
 without a charge counted as 0 (the user's choice, 2026-12-14): exact for four clean corners, rough for the others
 (one corner: on it; two: on their edge). This needs the corners' charges from L2 muonic (`lyso_qP` .. `lyso_qS`,
 muonic_select.py 0.3.2 or later).
+
+**Energy scale (preliminary).** The muon peak sets it: straight through-going muons, a clear track in the top and
+the middle layer whose line crosses the panel, one particle in the bottom layer within 3 σ of that line (in x and y;
+the line's error there is ~7 cm across the bottom paddles and ~12 cm along them, from the paddles' timing, so only
+bottom hits far off the line go), and a prompt LYSO event with four clean corners. A Landau × Gauss fit
+(`muon_common.langaus_fit`: unbinned likelihood, 0.5 to 2 × the most frequent s, where saturated corners do not yet
+thin the tail) gives their most probable s (`plots/lyso_mip_fit`). k sets it to the most probable energy of the same
+muons in Geant4: [`lyso_mip_sim.py`](lyso_mip_sim.py) fits the same way the muons that
+[`../../../simulation/scripts/lyso_mip_sim.sh`](../../../simulation/scripts/lyso_mip_sim.sh) sends through the
+setup and writes `setups/simulation/<setup>_lyso_mip.toml` (three_layer_2026-12-10: 2.592 ± 0.007 MeV from 4896
+simulated muons, 2.2 h). One k for all crystals (no crystal gains), no Lu-176; without that file, or with fewer than
+20 straight through-going muons, the spectra stay in ADC × ns and say why. The Landau's most probable value is
+compared (not the top of the fitted curve), so the different resolutions of data and simulation drop out.
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
@@ -35,12 +49,14 @@ python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # -> combined/run0
 One run from its raw data through every step (L0, L1, LYSO, L2 muonic, this L3, then L2 muons), one after the other:
 `sh scripts/single_run_analysis.sh /data/data/jiancheng/DAQ_yy_data/raw/run00110` (options at the top of the script).
 Several runs together, making only what is missing: `sh scripts/combine_run_analysis.sh 109-118`.
-The same stop candidates in keV, with the panel's own Lu-176 as the energy scale: [`../lyso_energy`](../lyso_energy/).
+The same stop candidates in keV with the panel's own Lu-176 as the energy scale (a check of the muon-peak scale here): [`../lyso_energy`](../lyso_energy/).
 
 Outputs: `muonic_xray_summary.txt` (the selection step by step, the LYSO's live share, the chance expectation,
-every stop candidate with a prompt LYSO event), `stop_lyso_events.csv` (the same events, all columns) and one plot
-per file in `plots/`: `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all` (every
-prompt event with a charge, four corners or not; the four-corner ones also as a line), `stop_crystals` (where
+the keV scale, every stop candidate with a prompt LYSO event and its E), `stop_lyso_events.csv` (the same events, all
+columns, `energy_kev`) and one plot per file in `plots/`: `lyso_mip_fit` (s of the straight through-going muons with
+the fit), the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
+(every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
+`stop_crystals` (where
 every prompt event with a charge hit the panel: X, Y of its corners' charges on the flood map's axes, X down and Y
 across as in the crystal maps, a marker for each kind (four clean corners in a crystal, four clean corners outside
 every crystal cell, a bad corner, three, two, one corner), on the crystal spots of the setup's ID map with their rows

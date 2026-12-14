@@ -26,6 +26,17 @@ Selection, with L2 muonic's flags:
                       without four clean corners), on the crystal spots of the setup's ID map
 Expected by chance: L2's LYSO event rate x the prompt window x the stop candidates (Lu-176 in the crystals).
 
+Energy, preliminary (the user's choice, 2026-12-14): E = k x s, a straight line through 0 and the muon peak, the same
+for every crystal (no crystal gains, no Lu-176). The muon peak: the most probable s of the straight through-going
+muons, from a Landau x Gauss fit (muon_common.langaus_fit, 0.5 to 2 x the most frequent s); k sets it to the most
+probable energy the same muons leave in the panel in Geant4 (setups/simulation/<setup>_lyso_mip.toml, made by
+lyso_mip_sim.py from ../../../simulation/scripts/lyso_mip_sim.sh; known muon values only from simulation). Without
+that file, or with fewer than 20 such muons, the spectra stay in ADC x ns.
+    straight through-going   kept tracks ('clean') whose line crosses the LYSO panel, with a prompt LYSO event of
+                             four clean corners, one particle in the bottom layer, and its point on the line through
+                             the top and middle points: within 3 sigma in x and in y (the point's error and the
+                             line's there added; across a paddle its width / sqrt 12)
+
 Usage (ROOT's environment, /usr/bin/python3):
     python3 muonic_xray.py --multi 102-107
     python3 muonic_xray.py /data/data/jiancheng/DAQ_yy_data/raw/run00105
@@ -34,13 +45,16 @@ Needs L2 muonic's results of the same runs, made by muonic_select.py 0.3.2 or la
 pqrs_area.py 1.1.0 or later.
 Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/muonic_xray; one run: runNNNNN/L3/muonic_xray; an L2 muonic
 folder given: the L3/muonic_xray beside its L2; or --out):
-    muonic_xray_summary.txt   the selection step by step, the LYSO's live share, the chance expectation, the events
-    stop_lyso_events.csv      every stop candidate with a prompt LYSO event
-    plots/ (one plot per file):
-        stop_spectrum                    s of the four-corner prompt LYSO events of the stop candidates
+    muonic_xray_summary.txt   the selection step by step, the LYSO's live share, the chance expectation, the keV
+                              scale, the events
+    stop_lyso_events.csv      every stop candidate with a prompt LYSO event (with its energy_kev)
+    plots/ (one plot per file; the spectra in keV, or in ADC x ns without the keV scale):
+        lyso_mip_fit                     s of the straight through-going muons with the Landau x Gauss fit: the
+                                         muon peak of the keV scale
+        stop_spectrum                    the four-corner prompt LYSO events of the stop candidates
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
         stop_spectrum_all                every prompt LYSO event of the stop candidates with a charge, four
-                                         corners or not (the four-corner ones also drawn on their own)
+                                         corners or not, as a line (the four-corner ones also drawn on their own)
         stop_crystals                    where every prompt event with a charge hit the panel: X, Y of its
                                          corners' charges, a marker for each kind (four clean corners in a
                                          crystal or not, a bad corner, three, two, one corner), on the crystal
@@ -55,6 +69,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import argparse
 import csv
 import datetime
+import math
 import sys
 
 import numpy as np
@@ -68,13 +83,18 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
+MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
+MIP_SUFFIX = "_lyso_mip.toml"   # lyso_mip_sim.py; a subfolder: every *.toml in setups/ itself is a setup file)
 MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
-K = 1000.0                      # spectra in 1000 ADC x ns
+K = 1000.0                      # s in 1000 ADC x ns
 STEPS_K = (10, 20, 25, 50, 100, 200, 250, 500)   # bin widths to choose from (1000 ADC x ns), <= MAX_BINS bins
+STEPS_KEV = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)   # the same in keV
 MAX_BINS = 80
+MIP_BINS = 80                   # lyso_mip_fit: at most this many bins up to the axis' end
+STRAIGHT_SIGMA = 3.0            # straight through-going: the bottom point within this many sigma of the line
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -127,11 +147,50 @@ def load(path):
         sys.exit(f"ERROR: no {path}: run ../../L2/muonic/muonic_select.py for these runs first")
     T = mc.read_tree(path, "tracks")
     info = mc.read_info(path)
-    missing = [c for c in NEEDED if c not in T]
+    top, mid, bot = layer_names(info)        # the straight through-going muons: the points of the three layers
+    line = tuple(f"{k}_{nm}" for nm in (top, mid) for k in ("x", "y", "z", "sx", "sy")) + \
+        tuple(f"{k}_{bot}" for k in ("paddle", "n_groups", "u", "sx", "sy"))
+    missing = [c for c in NEEDED + line if c not in T]
     if missing:
         sys.exit(f"ERROR: {path} has no {', '.join(missing)} (made by {info.get('script', '?')}): rerun "
                  "../../scripts/pqrs_area.py (1.1.0 or later), then ../../L2/muonic/muonic_select.py (0.3.2 or later)")
     return T, info
+
+
+def layer_names(info):
+    return tuple((info.get("layers") or ["top", "middle", "bottom"])[:3])
+
+
+def mip_path(setup):
+    """setups/simulation/<setup>_lyso_mip.toml: the setup's simulated muon peak (lyso_mip_sim.py writes it)."""
+    return os.path.join(mc.SETUPS, MIP_DIR, f"{setup}{MIP_SUFFIX}")
+
+
+def short(path):
+    """A path below DAQ_YY as setups/..."""
+    return os.path.relpath(path, os.path.dirname(mc.SETUPS))
+
+
+def read_reference(info):
+    """The simulated muon peak of the setup (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py): (dict, "")
+    or (None, why)."""
+    path = mip_path(info.get("setup"))
+    name = short(path)
+    if not info.get("setup") or not os.path.isfile(path):
+        return None, f"no simulated muon peak for this setup ({name}: run lyso_mip_sim.py)"
+    if mc.tomllib is None:
+        return None, f"reading {name} needs Python 3.11 or newer (or tomli)"
+    try:
+        with open(path, "rb") as f:
+            d = mc.tomllib.load(f)["lyso_mip"]
+        ref = {"mpv": float(d["mpv_mev"]), "mpv_err": float(d.get("mpv_err_mev", "nan")),
+               "events": int(d.get("events", 0)), "live_h": float(d.get("live_time_h", "nan")),
+               "geant4": str(d.get("geant4", "?")), "script": str(d.get("script", "?")), "path": path}
+    except (OSError, KeyError, TypeError, ValueError, mc.tomllib.TOMLDecodeError) as err:
+        return None, f"{name} cannot be read ({err})"
+    if not ref["mpv"] > 0:
+        return None, f"{name}: mpv_mev must be above 0"
+    return ref, ""
 
 
 def read_spots(info):
@@ -205,10 +264,6 @@ def numbers(T, info):
         S.n_core, S.n_core_live = int(cnt["core"]), int(cnt["core_live"])
         S.n_clean, S.n_accepted, S.n_into = int(cnt["kept"]), int(cnt["accepted"]), int(cnt["into"])
     S.live = S.n_core_live / S.n_core if S.n_core else float("nan")
-    through = S.clean & (T["crosses_lyso"] == 1) & (T["vetoed"] == 0) & (T["lyso_n"] > 0) & \
-        (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])
-    S.n_through = int(through.sum())
-    S.through_median = float(np.median(T["lyso_q"][through])) if S.n_through else float("nan")
     off = info.get("lyso_offset") or {}
     S.window = off.get("window")
     rate = info.get("lyso_rate_hz")
@@ -218,36 +273,194 @@ def numbers(T, info):
     return S
 
 
-def bins_for(values, ref):
-    """Bins (1000 ADC x ns) from 0 to above every value and the reference, of a round width."""
-    top = max([1000.0] + [1.15 * v / K for v in values] + ([1.6 * ref / K] if np.isfinite(ref) else []))
-    step = next((s for s in STEPS_K if top / s <= MAX_BINS), STEPS_K[-1])
+def straight_sample(T, info):
+    """The straight through-going muons (the muon peak's sample): kept tracks ('clean') whose line crosses the LYSO
+    panel, with a prompt LYSO event of four clean corners, one particle in the bottom layer (one two-end hit, or
+    neighbouring hits merged) and its point on the line through the top and middle points: within STRAIGHT_SIGMA in
+    x and in y, the point's error and the line's there added (L2 muonic's Line.at). L2 muonic keeps the line's
+    prediction in x_, y_ of the bottom layer, so the point is rebuilt from its paddle: u along it, its centre line
+    across (merged neighbours: the first one's, their spread in the error). Returns (mask, [(step, count)]), or
+    (None, why) without the setup file."""
+    top, mid, bot = layer_names(info)
+    path = os.path.join(mc.SETUPS, f"{info.get('setup')}.toml")
+    if not info.get("setup") or not os.path.isfile(path):
+        return None, f"no setup file setups/{os.path.basename(path)} for the bottom paddles"
+    setup = mc.load_setup(path)
+    pad = T[f"paddle_{bot}"].astype(np.int64)
+    point = {c: np.full(len(pad), np.nan) for c in "xyz"}
+    for p in setup.paddles:
+        sel = pad == p.index
+        if p.layer.name == bot and sel.any():
+            point["x"][sel], point["y"][sel], point["z"][sel] = p.point(T[f"u_{bot}"][sel])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        w = (point["z"] - T[f"z_{mid}"]) / (T[f"z_{top}"] - T[f"z_{mid}"])
+        on = np.ones(len(pad), dtype=bool)
+        for c in "xy":
+            line = T[f"{c}_{mid}"] + w * (T[f"{c}_{top}"] - T[f"{c}_{mid}"])
+            var = (1 - w) ** 2 * T[f"s{c}_{mid}"] ** 2 + w ** 2 * T[f"s{c}_{top}"] ** 2 + T[f"s{c}_{bot}"] ** 2
+            on &= np.abs(point[c] - line) < STRAIGHT_SIGMA * np.sqrt(var)
+        prompt = (T["clean"] == 1) & (T["crosses_lyso"] == 1) & (T["lyso_n"] > 0)
+        four = prompt & (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"]) & (T["lyso_q"] > 0)
+    one = four & (T[f"n_groups_{bot}"] == 1) & (pad >= 0)
+    steps = [("kept tracks whose line crosses the LYSO panel, with a prompt LYSO event", prompt),
+             ("  all four corners clean (s = P + Q + R + S)", four),
+             (f"    one particle in the {bot} layer", one),
+             (f"      on the line (within {STRAIGHT_SIGMA:g} sigma in x and y): straight through-going", one & on)]
+    return one & on, [(text, int(m.sum())) for text, m in steps]
+
+
+def energy_scale(T, info):
+    """The preliminary keV scale E = k x s: a line through 0 and the muon peak, k = the simulated muon peak / the
+    measured one. E.ok is False, and E.why says why, without the setup's simulated peak or with too few straight
+    through-going muons."""
+    E = argparse.Namespace(k=float("nan"), k_err=float("nan"), fit=None, ref=None, why="", steps=[])
+    E.straight, E.steps = straight_sample(T, info)
+    if E.straight is None:
+        E.why, E.steps, E.straight = E.steps, [], np.zeros(len(T["run"]), dtype=bool)
+    else:
+        s = T["lyso_q"][E.straight]
+        E.fit = mc.langaus_fit(s)
+        E.ref, why = read_reference(info)
+        if E.fit is None:
+            E.why = (f"{len(s)} straight through-going muon{'s' if len(s) != 1 else ''}: too few for the muon "
+                     "peak's fit (20 or more, 15 of them near the peak)")
+        elif E.ref is None:
+            E.why = why
+        else:
+            E.k = 1000.0 * E.ref["mpv"] / E.fit["mpv"]
+            E.k_err = E.k * math.hypot(E.fit["mpv_err"] / E.fit["mpv"], E.ref["mpv_err"] / E.ref["mpv"])
+    E.ok = bool(np.isfinite(E.k))
+    return E
+
+
+def unit(E):
+    """The spectra's unit: (factor from s to it, bin widths to choose from, axis label)."""
+    if E.ok:
+        return E.k, STEPS_KEV, "LYSO energy (keV)"
+    return 1.0 / K, STEPS_K, "LYSO signal (1000 ADC × ns)"
+
+
+def muon_peak(E):
+    """The muon peak in the spectra's unit (with the keV scale: the simulated peak); NaN without the fit."""
+    return E.fit["mpv"] * unit(E)[0] if E.fit is not None else float("nan")
+
+
+def bins_for(values, E):
+    """Bins (in the spectra's unit) from 0 to above every value (s) and the muon peak, of a round width."""
+    f, steps = unit(E)[:2]
+    ref = muon_peak(E)
+    top = max([1e6 * f] + [1.15 * v * f for v in values] + ([1.6 * ref] if np.isfinite(ref) else []))
+    step = next((s for s in steps if top / s <= MAX_BINS), steps[-1])
     return np.arange(0.0, (np.floor(top / step) + 1) * step + 0.5 * step, step), step
+
+
+def scale_text(E):
+    """The keV scale for the plots' notes."""
+    if not E.ok:
+        return f"s as measured (ADC × ns), no keV: {E.why}."
+    return (f"Energy E = k × s, preliminary: a line through 0 and the muon peak, the most probable s of the "
+            f"{E.fit['n_all']} straight through-going muons ({E.fit['mpv']:,.0f} ADC × ns, plot lyso_mip_fit) set to "
+            f"the simulated {1000 * E.ref['mpv']:,.0f} keV (Geant4, {short(E.ref['path'])}): k = "
+            f"{1000 * E.k:.3f} ± {1000 * E.k_err:.3f} keV per 1000 ADC × ns, the same for every crystal (no crystal "
+            "gains).")
 
 
 # ---- plots (one per file) ----
 
-def spectrum(ctx, values, bins, step, S, name, title, sub, label, cap, part=None):
+def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False):
+    """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink; part = (values, label):
+    a subset as a blue line on top. In keV with the keV scale, else in 1000 ADC x ns."""
+    f, _, xlabel = unit(E)
     fig, ax = mc.figure(6.4, 4.2)
-    counts, _ = np.histogram(values / K, bins)
-    down, up = mc.poisson_band(counts)
-    m = counts > 0
-    ax.errorbar((0.5 * (bins[1:] + bins[:-1]))[m], counts[m], yerr=[down[m], up[m]], fmt="o", ms=4, color=INK,
-                mec="white", mew=0.8, elinewidth=0.9, capsize=0, label=label, zorder=4)
+    if line:
+        counts, _ = mc.stairs(ax, values * f, bins, INK, label=label, lw=1.6)
+        top = counts.max() if len(counts) else 0
+    else:
+        counts, _ = np.histogram(values * f, bins)
+        down, up = mc.poisson_band(counts)
+        m = counts > 0
+        ax.errorbar((0.5 * (bins[1:] + bins[:-1]))[m], counts[m], yerr=[down[m], up[m]], fmt="o", ms=4, color=INK,
+                    mec="white", mew=0.8, elinewidth=0.9, capsize=0, label=label, zorder=4)
+        top = counts.max() + up[counts.argmax()] if len(counts) else 0
     if part is not None:
-        mc.stairs(ax, part[0] / K, bins, CATEGORICAL[0], label=part[1])
-    if np.isfinite(S.through_median):
-        ax.axvline(S.through_median / K, color=MUTED, lw=0.9, ls=":",
-                   label=f"muons that went through the panel: median of {S.n_through} (measured)")
+        mc.stairs(ax, part[0] * f, bins, CATEGORICAL[0], label=part[1])
+    peak = muon_peak(E)
+    if np.isfinite(peak):
+        ax.axvline(peak, color=MUTED, lw=0.9, ls=":",
+                   label=(f"muon peak, set to the simulated {peak:,.0f} keV" if E.ok else
+                          f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"))
     ax.set_xlim(bins[0], bins[-1])
-    ax.set_ylim(0, max(3.0, 1.45 * (counts.max() + up[counts.argmax()] if len(counts) else 0)))
+    ax.set_ylim(0, max(3.0, 1.45 * top))
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.set_xlabel("LYSO signal (1000 ADC × ns)")
-    ax.set_ylabel(f"events per {step * K:,.0f} ADC × ns")
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(f"events per {step:g} keV" if E.ok else f"events per {step * K:,.0f} ADC × ns")
     ax.legend(loc="upper left", fontsize=7, frameon=False)
     mc.title(ax, title, sub)
     mc.caption(ax, cap)
     ctx.save(fig, name)
+
+
+def adc(v, err):
+    """A value in ADC x ns with its error, as 1,234,567 ± 8,901."""
+    return f"{v:,.0f} ± {err:,.0f}" if np.isfinite(err) else f"{v:,.0f}"
+
+
+def limit_note(fit):
+    """The fit's parameters that ended at a limit, as text ("" without)."""
+    words = {"xi lower": "ξ at its lower limit (the Gaussian takes the width)", "sigma lower": "σ at 0",
+             "sigma upper": "σ at its upper limit"}
+    return "".join(f"; {words.get(k, k)}" for k in fit.get("limits", []))
+
+
+def plot_mip(ctx, T, E, info):
+    """lyso_mip_fit: s of the straight through-going muons with the Landau x Gauss fit (the keV scale's muon peak);
+    as measured, in 1000 ADC x ns."""
+    if E.fit is None:
+        return False
+    fit, s = E.fit, T["lyso_q"][E.straight]
+    top = max(2.6 * fit["mpv"], 1.1 * float(np.percentile(s, 98))) / K
+    step = next((st for st in STEPS_K if top / st <= MIP_BINS), STEPS_K[-1])
+    bins = np.arange(0.0, (np.floor(top / step) + 1) * step + 0.5 * step, step)
+    fig, ax = mc.figure(6.4, 4.2)
+    mc.stairs(ax, s / K, bins, CATEGORICAL[0], label=f"straight through-going muons: {len(s)}")
+    lo, hi = fit["range"]
+    u, f = mc.langaus_density(lo, hi, fit["mpv"], fit["xi"], fit["sigma"])
+    keep = (u >= lo) & (u <= hi)
+    ax.plot(u[keep] / K, f[keep] * fit["n"] * step * K, color=INK, lw=1.2,
+            label=f"Landau × Gauss fit, {lo:,.0f}–{hi:,.0f} ADC × ns")
+    ax.axvline(fit["mpv"] / K, color=MUTED, lw=0.9, ls="--",
+               label=f"most probable s: {adc(fit['mpv'], fit['mpv_err'])} ADC × ns")
+    ax.set_xlim(0, bins[-1])
+    mc.headroom(ax, 1.3)
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.set_xlabel("LYSO signal s = P + Q + R + S (1000 ADC × ns)")
+    ax.set_ylabel(f"muons per {step * K:,.0f} ADC × ns")
+    ax.legend(loc="upper right", fontsize=7, frameon=False)
+    top_l, mid_l, bot_l = layer_names(info)
+    mc.title(ax, "LYSO signal of straight through-going muons, measured",
+             f"the keV scale's muon peak: {top_l}, {mid_l} and {bot_l} hits on one line through the panel")
+    beyond = int((s / K > bins[-1]).sum())
+    cap = (f"Muons that went straight through the panel: one particle in the {top_l} and the {mid_l} layer, both "
+           f"points inside (L2 muonic's 'clean'), the line through them crossing the panel, one particle in the "
+           f"{bot_l} layer within {STRAIGHT_SIGMA:g} σ of that line in x and y, and a prompt LYSO event with four "
+           "clean corners: s = P + Q + R + S as measured, every crystal together (no crystal gains)"
+           + (f"; {beyond} above {bins[-1] * K:,.0f} not drawn" if beyond else "") + ". Fit: unbinned likelihood of "
+           f"a Landau (most probable value, width ξ = {adc(fit['xi'], fit['xi_err'])} ADC × ns) convolved with a "
+           f"Gaussian (σ = {adc(fit['sigma'], fit['sigma_err'])}: the resolution and the spread of the paths), "
+           "between 0.5 and 2 times the most frequent s (above, saturated corners thin the tail: those events lose "
+           "their four clean corners)" + limit_note(fit) + ". Dashed: the Landau's most probable value, before the "
+           f"Gaussian (the curve's own top lies at {fit['peak']:,.0f}); the simulation's reference is the same "
+           "quantity, so the two resolutions do not enter. ")
+    if E.ok:
+        cap += (f"Preliminary keV scale E = k × s: this most probable s set to the most probable energy of the same "
+                f"muons in Geant4, {E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV ({short(E.ref['path'])}), "
+                f"with 0 at 0: k = {1000 * E.k:.3f} ± {1000 * E.k_err:.3f} keV per 1000 ADC × ns "
+                "(statistical).")
+    else:
+        cap += f"No keV scale: {E.why}."
+    mc.caption(ax, cap)
+    ctx.save(fig, "lyso_mip_fit")
+    return True
 
 
 def plot_crystals(ctx, T, S, names, spots):
@@ -328,7 +541,7 @@ def plot_crystals(ctx, T, S, names, spots):
 
 # ---- summary and table ----
 
-def report(out, path, T, info, S, names, made_crystals):
+def report(out, path, T, info, S, E, names, made_crystals, made_mip):
     lines = []
     say = lines.append
     top, mid, bot = (info.get("layers") or ["top", "middle", "bottom"])[:3]
@@ -367,16 +580,33 @@ def report(out, path, T, info, S, names, made_crystals):
     if np.isfinite(S.chance):
         say(f"  expected by chance (Lu-176): {S.rate:,.0f} LYSO events/s x {S.window[1] - S.window[0]:.1f} ns x "
             f"{int(S.stop.sum())} stop candidates = {S.chance:.3f} events")
-    if S.n_through:
-        say(f"  muons that went through the panel (line crosses it, {bot} hit, four-corner prompt event): "
-            f"{S.n_through}, median s {S.through_median:,.0f} ADC x ns")
+    say("")
+    say("Energy scale (preliminary): E = k x s, a line through 0 and the muon peak")
+    for text, n in E.steps:
+        say(f"  {text:78s} {n:7d}")
+    if E.fit is not None:
+        fit = E.fit
+        say(f"  Landau x Gauss fit of their s ({fit['range'][0]:,.0f} .. {fit['range'][1]:,.0f} ADC x ns, {fit['n']} "
+            f"muons; plot lyso_mip_fit): most probable s {adc(fit['mpv'], fit['mpv_err'])}, xi "
+            f"{adc(fit['xi'], fit['xi_err'])}, sigma {adc(fit['sigma'], fit['sigma_err'])} ADC x ns"
+            f"{limit_note(fit)}".replace("±", "+-").replace("ξ", "xi").replace("σ", "sigma"))
+    if E.ref is not None:
+        r = E.ref
+        say(f"  simulated muon peak: {r['mpv']:.4f} +- {r['mpv_err']:.4f} MeV ({short(r['path'])}, "
+            f"{r['events']} muons, {r['live_h']:.2f} h of cosmic muons, Geant4 {r['geant4']}, {r['script']})")
+    if E.ok:
+        say(f"  k = {E.k:.5g} +- {E.k_err:.2g} keV per ADC x ns (statistical; {1000 * E.k:.4f} keV per 1000 ADC x "
+            "ns), the same for every crystal (no crystal gains)")
+    else:
+        say(f"  no keV scale: {E.why}; the spectra stay in ADC x ns")
     say("")
     sel = np.where(S.prompt)[0]
     sel = sel[np.lexsort((T["event"][sel], T["run"][sel], ~S.four[sel]))]
     say(f"Stop candidates with a prompt LYSO event ({len(sel)}; four-corner events first):")
     say(f"  {'run':9s} {'event':>7s} {'t (s)':>8s} {'x blk':>6s} {'y blk':>6s} {'path':>5s} {'mid pk':>6s} "
         f"{'H':>1s} {'L':>1s} {'x lyso':>6s} {'y lyso':>6s} {'cross':>5s} {'dt ns':>6s} {'corners':>7s} "
-        f"{'s (ADC ns)':>11s} {'X':>6s} {'Y':>6s} {'crystal':>7s} {'row':>3s} {'col':>3s} {'xp cm':>6s} {'yp cm':>6s} "
+        f"{'s (ADC ns)':>11s} {'E keV':>7s} {'X':>6s} {'Y':>6s} {'crystal':>7s} {'row':>3s} {'col':>3s} {'xp cm':>6s} "
+        f"{'yp cm':>6s} "
         f"{'map':>8s}  note")
     hm = f"hmip_{mid}"
     for r in sel:
@@ -384,6 +614,7 @@ def report(out, path, T, info, S, names, made_crystals):
         q, xp, yp = T["lyso_q"][r], T["lyso_xp_cm"][r], T["lyso_yp_cm"][r]
         mip = T[hm][r] if hm in T else float("nan")
         cell = {"s": f"{q:,.0f}" if np.isfinite(q) else "-",
+                "E": f"{E.k * q:,.0f}" if E.ok and np.isfinite(q) else "-",
                 "xp": f"{xp:.2f}" if four and np.isfinite(xp) else "-",
                 "yp": f"{yp:.2f}" if four and np.isfinite(yp) else "-",
                 "map": MAP_TEXT.get(int(T["lyso_map"][r]), "?") if four else "-",
@@ -395,21 +626,25 @@ def report(out, path, T, info, S, names, made_crystals):
             f"{T['x_block'][r]:6.1f} {T['y_block'][r]:6.1f} {T['path_block_cm'][r]:5.1f} {mip:6.2f} "
             f"{'H' if T['heavy'][r] else '.'} {'L' if T['late'][r] else '.'} {T['x_lyso'][r]:6.1f} "
             f"{T['y_lyso'][r]:6.1f} {'yes' if T['crosses_lyso'][r] else 'no':>5s} {T['lyso_dt_ns'][r]:6.1f} "
-            f"{corners(T['lyso_mask'][r]):>7s} {cell['s']:>11s} {cell['X']:>6s} {cell['Y']:>6s} {crystal[0]:7d} "
+            f"{corners(T['lyso_mask'][r]):>7s} {cell['s']:>11s} {cell['E']:>7s} {cell['X']:>6s} {cell['Y']:>6s} "
+            f"{crystal[0]:7d} "
             f"{crystal[1]:3d} {crystal[2]:3d} "
             f"{cell['xp']:>6s} {cell['yp']:>6s} {cell['map']:>8s}  {cell['note']}")
     say(f"  (x/y blk: where the line meets the block's top face, cm; path: in the block, cm; mid pk: {mid}-layer "
         "signal in muon peaks; H heavy, L late (L2); x/y lyso: where the line crosses the panel's middle, cm, setup "
         "frame; cross: inside the panel; dt: t_LYSO - t_middle; corners: the corners with a pulse; s: the sum of "
-        "their charges; X/Y: the position from the corners' charges (pqrs_area.py's formula, a corner without a "
+        "their charges; E: k x s, keV (preliminary; too low, like s, without four clean corners); X/Y: the "
+        "position from the corners' charges (pqrs_area.py's formula, a corner without a "
         "charge counted as 0: rough without four clean corners; plot stop_crystals); xp/yp: the crystal's centre in "
         "the panel's own frame; map: where the crystal comes from "
         "(pqrs_area.py): the setup's ID map, the run's own crystal map or that of all the runs; flags: OR of the corners' pulse flags, pqrs_area.py's bits 1 short, "
         "2 no edge, 4 saturated, 8 clipped, 16 long record)")
     say("")
-    say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, plots/stop_spectrum.png, "
-        "plots/stop_spectrum_missing_corners.png" + (", plots/stop_crystals.png" if made_crystals else
-                                                      " (no prompt event with a charge: no stop_crystals.png)"))
+    say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, "
+        + ("plots/lyso_mip_fit.png, " if made_mip else "") + "plots/stop_spectrum.png, "
+        "plots/stop_spectrum_missing_corners.png, plots/stop_spectrum_all.png"
+        + (", plots/stop_crystals.png" if made_crystals else " (no prompt event with a charge: no stop_crystals.png)")
+        + ("" if made_mip else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -419,7 +654,8 @@ def report(out, path, T, info, S, names, made_crystals):
             ("four_corners", lambda r: int(S.four[r])), ("corners", lambda r: corners(T["lyso_mask"][r])),
             ("note", lambda r: "" if S.four[r] else why_partial(T, r)), ("kind", lambda r: S.kind[r]),
             ("X_corners", lambda r: f"{S.X[r]:.4f}" if np.isfinite(S.X[r]) else ""),
-            ("Y_corners", lambda r: f"{S.Y[r]:.4f}" if np.isfinite(S.Y[r]) else "")]
+            ("Y_corners", lambda r: f"{S.Y[r]:.4f}" if np.isfinite(S.Y[r]) else ""),
+            ("energy_kev", lambda r: f"{E.k * T['lyso_q'][r]:.1f}" if E.ok and np.isfinite(T["lyso_q"][r]) else "")]
     for k, spec in (("x_block", "{:.2f}"), ("y_block", "{:.2f}"), ("path_block_cm", "{:.2f}"),
                     ("theta_tm_deg", "{:.1f}"), (hm, "{:.3f}"), ("heavy", "{:d}"), ("late", "{:d}"),
                     ("x_lyso", "{:.2f}"), ("y_lyso", "{:.2f}"), ("crosses_lyso", "{:d}"), ("lyso_n", "{:d}"),
@@ -453,44 +689,50 @@ def main():
     T, info = load(path)
     names = {int(v): k for k, v in (info.get("run_index") or {}).items()}
     S = numbers(T, info)
+    E = energy_scale(T, info)
     label = mc.combined_name(info.get("runs") or [])
     foot = f"{label}  ·  L3 muonic_xray.py {VERSION}  ·  {datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
+    made_mip = plot_mip(ctx, T, E, info)
     n_stop, n_prompt = int(S.stop.sum()), int(S.prompt.sum())
     q4, qp = T["lyso_q"][S.four], T["lyso_q"][S.part_q]
-    bins, step = bins_for(np.concatenate([q4, qp]), S.through_median)
+    bins, step = bins_for(np.concatenate([q4, qp]), E)
     live = f"{100 * S.live:.1f} %" if np.isfinite(S.live) else "?"
     chance = f"{S.chance:.3f}" if np.isfinite(S.chance) else "?"
     base = (f"{n_stop} stop candidates (L2 muonic: one particle in the top and the middle layer, the line through "
             f"them into the Al block and onto the bottom layer, no bottom hit), {n_prompt} with a prompt LYSO event "
             f"(board 8 was live for {live} of the muons crossing the panel). Expected by chance (Lu-176): {chance} "
             "events.")
-    spectrum(ctx, q4, bins, step, S, "stop_spectrum", "LYSO spectrum of the stop candidates (muons that may stop in "
+    scale = " " + scale_text(E)
+    word, times = ("energy", "k × ") if E.ok else ("signal", "")
+    spectrum(ctx, q4, bins, step, E, "stop_spectrum", "LYSO spectrum of the stop candidates (muons that may stop in "
              "the Al block)",
-             "prompt LYSO events with all four corners: s = P + Q + R + S", f"four-corner events: {len(q4)}",
-             base + " s as measured (ADC × ns): no crystal gain correction, no keV calibration yet.")
+             f"prompt LYSO events with all four corners: {'E = k × (P + Q + R + S)' if E.ok else 's = P + Q + R + S'}",
+             f"four-corner events: {len(q4)}", base + scale)
     kinds = {}
     for r in np.where(S.part)[0]:
         kinds[why_partial(T, r)] = kinds.get(why_partial(T, r), 0) + 1
-    spectrum(ctx, qp, bins, step, S, "stop_spectrum_missing_corners",
-             "LYSO signal of the stop candidates, events without four clean corners",
-             "prompt events, a corner missing or bad: sum of the corners with a charge",
+    spectrum(ctx, qp, bins, step, E, "stop_spectrum_missing_corners",
+             f"LYSO {word} of the stop candidates, events without four clean corners",
+             f"prompt events, a corner missing or bad: {times}the sum of the corners with a charge",
              f"events: {len(qp)}",
              base + f" {int(S.part.sum())} prompt events lack a clean four-corner set ("
              + "; ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + "); "
              + (f"{int((S.part & ~S.part_q).sum())} have no charge at all and are not shown. " if
                 (S.part & ~S.part_q).any() else "")
-             + "Their sum is too low when a corner is missing, and they have no crystal (no flood-map position).")
-    spectrum(ctx, np.concatenate([q4, qp]), bins, step, S, "stop_spectrum_all",
-             "LYSO signal of the stop candidates, every prompt event",
-             "four corners or not: s = P + Q + R + S, or the sum of the corners with a charge",
+             + "Their sum is too low when a corner is missing, and they have no crystal (no flood-map position)."
+             + scale)
+    spectrum(ctx, np.concatenate([q4, qp]), bins, step, E, "stop_spectrum_all",
+             f"LYSO {word} of the stop candidates, every prompt event",
+             "four corners or not: " + ("k × (P + Q + R + S), or k × the sum" if E.ok else
+                                        "s = P + Q + R + S, or the sum") + " of the corners with a charge",
              f"all prompt events with a charge: {len(q4) + len(qp)}",
-             base + f" Points: all {len(q4) + len(qp)} prompt events with a charge; line: the {len(q4)} with all "
-             f"four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their sum is "
-             "too low (stop_spectrum_missing_corners). As measured (ADC × ns), no keV.",
-             part=(q4, f"of them four corners: {len(q4)}"))
+             base + f" Black line: all {len(q4) + len(qp)} prompt events with a charge; blue line: the {len(q4)} "
+             f"with all four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their "
+             "sum is too low (stop_spectrum_missing_corners)." + scale,
+             part=(q4, f"of them four corners: {len(q4)}"), line=True)
     made = plot_crystals(ctx, T, S, names, read_spots(info))
-    report(out, path, T, info, S, names, made)
+    report(out, path, T, info, S, E, names, made, made_mip)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
 

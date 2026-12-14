@@ -1460,6 +1460,111 @@ def moyal_fit(x, lo=None, hi=None):
             "n": len(sel), "n_all": len(x), "range": (lo, hi), "mode": mode}
 
 
+# ---- Landau x Gauss: the energy a muon leaves in a thin layer, seen with a resolution (2026-12-14) ----
+
+LANDAU_PEAK = -0.22278298       # where the standard Landau density (location 0, scale 1) is largest
+LANGAUS_FLOOR = 1e-6            # langaus_density: share of a uniform floor on lo .. hi (keeps the likelihood smooth)
+_LANDAU = None
+
+
+def landau_standard(lam):
+    """The standard Landau density phi(lambda) (ROOT::Math::landau_pdf, tabulated once in steps of 0.01 from -8 to
+    400 by a small compiled loop; 0 below -8, its 1 / lambda^2 tail above 400)."""
+    global _LANDAU
+    if _LANDAU is None:
+        if not hasattr(ROOT, "daqyy_landau_fill"):
+            ROOT.gInterpreter.Declare(
+                '#include "Math/PdfFuncMathCore.h"\n'
+                "void daqyy_landau_fill(const double* x, double* y, int n) "
+                "{ for (int i = 0; i < n; ++i) y[i] = ROOT::Math::landau_pdf(x[i]); }")
+        grid = np.arange(-8.0, 400.0 + 0.005, 0.01)
+        out = np.empty_like(grid)
+        ROOT.daqyy_landau_fill(grid, out, len(grid))
+        _LANDAU = (grid, out)
+    grid, out = _LANDAU
+    lam = np.asarray(lam, dtype=np.float64)
+    tail = out[-1] * (grid[-1] / np.maximum(lam, grid[-1])) ** 2
+    return np.where(lam > grid[-1], tail, np.interp(lam, grid, out, left=0.0))
+
+
+def langaus_density(lo, hi, mpv, xi, sigma):
+    """A Landau (most probable value mpv, width xi) convolved with a Gaussian (sigma), normalised to 1 on lo .. hi:
+    (grid, density) on a fixed grid over lo .. hi and half the range beyond each end (fixed for given lo, hi, so a
+    likelihood built on it changes smoothly with the parameters)."""
+    from scipy.signal import fftconvolve
+    step = (hi - lo) / 4000.0
+    u = lo + step * np.arange(-2000, 6001)
+    f = landau_standard((u - mpv) / xi + LANDAU_PEAK) / xi
+    sigma = abs(sigma)
+    if sigma > 2.0 * step:
+        k = step * np.arange(-math.ceil(6.0 * sigma / step), math.ceil(6.0 * sigma / step) + 1)
+        g = np.exp(-0.5 * (k / sigma) ** 2)
+        f = np.maximum(fftconvolve(f, g / g.sum(), mode="same"), 0.0)
+    cdf = np.concatenate([[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]) * step)])
+    norm = np.interp(hi, u, cdf) - np.interp(lo, u, cdf)
+    if not norm > 0:
+        return u, np.full_like(f, np.nan)
+    # plus a uniform share of LANGAUS_FLOOR: far in the tails the density is below double precision and the FFT
+    # leaves round-off there, so the likelihood would jump (and trap the fit) without it; too small to show
+    return u, (1.0 - LANGAUS_FLOOR) * f / norm + LANGAUS_FLOOR / (hi - lo)
+
+
+def langaus_fit(x, lo=None, hi=None):
+    """Unbinned maximum-likelihood fit of a Landau convolved with a Gaussian ('langaus') to the values x in lo .. hi
+    (default 0.5 to 2 x their most frequent value: the muon peak, without the low values of tracks that clip the
+    layer and below where saturation thins the high tail), normalised on that range. Returns the Landau's most
+    probable value (mpv) and width (xi), the Gaussian's sigma (the resolution, with the spread of the paths), each
+    with its error from the likelihood's curvature, 'peak', where the fitted curve is highest, and 'limits', the
+    parameters that ended at a limit of the fit (xi at 0.002 x the most frequent value, sigma at 0.3 x the range;
+    sigma at 0): those have no error, the others' errors are with them held there."""
+    from scipy.optimize import minimize
+    x = np.asarray(x, dtype=np.float64)
+    x = x[np.isfinite(x) & (x > 0)]
+    if len(x) < 20:
+        return None
+    mode = mode_estimate(x)
+    lo = 0.5 * mode if lo is None else lo
+    hi = 2.0 * mode if hi is None else hi
+    sel = x[(x >= lo) & (x <= hi)]
+    if len(sel) < 15 or hi <= lo:
+        return None
+
+    def nll(p):
+        mpv, xi, sigma = p
+        if xi <= 0.002 * mode or sigma < 0 or sigma > 0.3 * (hi - lo) or not lo < mpv < hi:
+            return 1e30
+        u, f = langaus_density(lo, hi, mpv, xi, sigma)
+        return -np.sum(np.log(np.maximum(np.interp(sel, u, f), 1e-300)))
+
+    best = None
+    for s0 in (0.02, 0.06):     # two starts for the Gaussian's share of the width
+        res = minimize(nll, [mode, 0.05 * mode, s0 * mode], method="Nelder-Mead",
+                       options={"xatol": 1e-6 * mode, "fatol": 1e-6, "maxiter": 20000})
+        if best is None or res.fun < best.fun:
+            best = res
+    if best.fun >= 1e29:
+        return None
+    scale = np.array([0.02, 0.01, 0.01]) * mode
+    err, _ = numerical_errors(nll, best.x, scale)
+    if not np.isfinite(err[0]):     # sigma at 0 (the Landau's width takes it all): errors with sigma held there
+        err2, _ = numerical_errors(lambda p: nll([p[0], p[1], best.x[2]]), best.x[:2], scale[:2])
+        err = [err2[0], err2[1], float("nan")]
+    err, limits = list(err), []
+    for i, name in ((1, "xi"), (2, "sigma")):    # at a limit of the fit: no error of its own (the others' errors
+        for sign in (-1.0, 1.0):                 # are those with it held there)
+            p = best.x.copy()
+            p[i] += sign * (scale[i] * 1e-3 + 1e-9)          # numerical_errors' step
+            if nll(p) >= 1e29:
+                err[i] = float("nan")
+                limits.append(f"{name} {'lower' if sign < 0 else 'upper'}")
+    u, f = langaus_density(lo, hi, *best.x)
+    inside = (u >= lo) & (u <= hi)
+    return {"mpv": float(best.x[0]), "xi": float(best.x[1]), "sigma": abs(float(best.x[2])),
+            "mpv_err": float(err[0]), "xi_err": float(err[1]), "sigma_err": float(err[2]),
+            "peak": float(u[inside][np.argmax(f[inside])]), "n": len(sel), "n_all": len(x), "range": (lo, hi),
+            "mode": mode, "nll": float(best.fun), "limits": limits}
+
+
 def expected_position(u_measured, half_length, sigma):
     """Mean true position along a paddle given the measured one, for muons spread
     evenly over -half_length..+half_length and a Gaussian resolution sigma: the mean

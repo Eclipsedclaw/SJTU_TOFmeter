@@ -126,3 +126,19 @@ python3 ../scripts/pqrs_area.py 109-134 --freeze --force   # replace it (the old
 The file may be edited by hand; the runs' `partial_events.npz` are then made again by themselves. The combined
 summary prints the share of complete events above `en_max`; outside 0.1–1.5 % it warns that the runs drifted from
 the frozen range (gain change, new threshold): freeze again for the new runs, or make a new setup file.
+
+## LYSO muon peak from simulation
+
+`simulation/<setup>_lyso_mip.toml` (e.g. [`simulation/three_layer_2026-12-10_lyso_mip.toml`](simulation/three_layer_2026-12-10_lyso_mip.toml))
+holds the most probable energy that straight through-going cosmic muons leave in the LYSO panel of that setup, from
+Geant4 (`[lyso_mip] mpv_mev`, with its error and the fit's other numbers). [`../L3/muonic_xray/muonic_xray.py`](../L3/muonic_xray/muonic_xray.py)
+sets the measured muon peak to it, with 0 at 0, for its preliminary keV scale (known muon values only from simulation).
+In the subfolder `simulation/` for the same reason as `frozen/`. Made by the script, not by hand:
+
+```bash
+cd /data/data/jiancheng/SJTU_TOFmeter-work                       # the simulation's build directory (./TOFmeter)
+sh <SJTU_TOFmeter>/simulation/scripts/lyso_mip_sim.sh 7 920000   # 7 jobs of 920 000 muons: 6.1 h of muons, ~21 min
+python3 <SJTU_TOFmeter>/DAQ_YY/L3/muonic_xray/lyso_mip_sim.py    # fit -> simulation/three_layer_2026-12-10_lyso_mip.toml
+```
+
+A setup without this file gets no keV scale: muonic_xray.py's spectra stay in ADC × ns and say why.

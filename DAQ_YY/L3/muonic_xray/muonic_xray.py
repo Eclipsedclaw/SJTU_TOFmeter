@@ -68,7 +68,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
@@ -261,12 +261,13 @@ def plot_crystals(ctx, T, S, names, spots):
     if spots is not None:
         ax.plot(spots["Y"], spots["X"], "o", ms=2.6, mew=0, color=MUTED, alpha=0.5, zorder=2,
                 label=f"crystal spots of the ID map: {len(spots['X'])}")
-        for key, other, dx, dy, ha, va in (("row", "Y", -0.035, 0.0, "right", "center"),     # rows left of their
-                                           ("col", "X", 0.0, -0.035, "center", "bottom")):   # first spot, columns above
-            for v in np.unique(spots[key]):
-                k = np.where(spots[key] == v)[0]
-                k = k[np.argmin(spots[other][k])]
-                ax.text(spots["Y"][k] + dx, spots["X"][k] + dy, str(v), ha=ha, va=va, fontsize=5.5, color=MUTED)
+        y0, x0 = float(np.min(spots["Y"])) - 0.05, float(np.min(spots["X"])) - 0.05     # like axis labels: rows in
+        for v in np.unique(spots["row"]):                     # one strip left of all the spots, columns in one strip
+            ax.text(y0, float(np.median(spots["X"][spots["row"] == v])), str(v), ha="right", va="center",  # above them
+                    fontsize=5.5, color=MUTED)                # (along the round edge they would mix)
+        for v in np.unique(spots["col"]):
+            ax.text(float(np.median(spots["Y"][spots["col"] == v])), x0, str(v), ha="center", va="bottom",
+                    fontsize=5.5, color=MUTED)
     many = len(rows) > LABEL_EVENTS     # many: labels would hide each other (the list is in the summary)
     for key, text, marker, color, filled in KINDS:
         k = rows[S.kind[rows] == key]

@@ -58,7 +58,14 @@ expectation for all / heavy / late tracks, the LYSO offset and live share, the d
 `candidates.csv` (every stop candidate), `muonic.root` (the stop candidates and the tracks with a prompt LYSO
 event, with the numbers above; the counts of all kept tracks in its `info`; `--all-rows`: every kept track) and one
 plot per file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`,
-`delayed_hits`, `lyso_time_offset`, `lyso_muon_signal`.
+`delayed_hits`, `lyso_time_offset`, `lyso_muon_signal`. `inv_beta_cache.json` keeps ⟨1/β⟩ from the lead scan
+(reading the scan takes ~13 s): it is used while the scan files (size, time), `--lead`, this script and
+`../muons/leadscan_compare.py` are unchanged, and made again otherwise (0.3.3).
+
+0.3.3 (2026-12-14): the LYSO live share (`core_live / core` in `muonic.root`'s info) counts only the runs that have
+LYSO events (before, a run without `lyso_events.root` lowered it); a run of another setup than the first run stops
+the combination before its partial is made with the first run's block and panel; `muonic.root` is written under a
+temporary name and renamed when complete.
 
 **Many runs (0.3.0, 2026-12-12).** The runs are taken one at a time, so the memory does not grow with every run's
 LYSO events and hits (31 runs: ~1.3 million LYSO events each). Each run is read once into

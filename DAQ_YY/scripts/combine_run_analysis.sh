@@ -16,7 +16,9 @@
 # Times for runs 109-111 (3 x 30 min, everything per run there): steps 4-8 took 0:03, 2:08, 0:53, 0:08 and 2:07
 # (~5 min); they grow about in proportion to the runs (109-118: ~17 min). Steps 5, 6 and 8 take the runs one at a
 # time and keep small partial files in each run (LYSO/pqrs/partial_*.npz, L2/muonic/partial.npz,
-# L2/muons/partial_tracks.npz; made once, used again by the next combination; after a code change: --force), so their memory does not grow with the runs: step 5 needs ~0.25 GiB per million LYSO
+# L2/muons/partial_tracks.npz; made once and used again while what they are made from is unchanged: their key holds
+# the input files and the script's PARTIAL_VERSION, so a code change that alters them needs PARTIAL_VERSION raised,
+# or the partial files deleted; --force does not make them again), so their memory does not grow with the runs: step 5 needs ~0.25 GiB per million LYSO
 # records of the biggest run (without the setup's crystal ID map: of all the runs together; the script estimates it
 # first). Step 5 sums the runs in the setup's frozen energy range (setups/frozen/<setup>.toml): if there is none
 # yet, the script freezes it first from the runs of this combination (pqrs_area.py --freeze; logged).
@@ -29,7 +31,8 @@
 #   sh combine_run_analysis.sh 109-118 --force       # make the combined results (steps 4-8) again
 #   sh combine_run_analysis.sh 109-118 --dry-run     # show what exists and what would run; start nothing
 #   sh combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs 135-140 to that combined folder
-#   sh combine_run_analysis.sh --add run00102-0XXXX --force    # the folder's own runs again (after a code change)
+#   sh combine_run_analysis.sh --add run00102-0XXXX --force    # the folder's own runs again (steps 4-8 from the
+#                                                              # runs' partial files, see above)
 # <runs> as for --multi: numbers, ranges (109-118), comma lists (109,111-113), run folders or anything inside them.
 # --add <folder>: a combined folder that keeps growing (a path, or a name in <data>/combined/; made if missing). Its
 # runs.txt lists the runs it holds; the runs given join them and steps 4-8 are made again for them all (the runs'
@@ -40,7 +43,8 @@
 # A run's L0, L1 and LYSO results are never made again once they are complete (to redo one: single_run_analysis.sh);
 # an L0 made without --keep-work (no L0/work/) gives no delayed hits in step 6 (a note says so). Steps 4-8 run when
 # their results are missing or older than one of their inputs (a run's L1 done again, ...), or with --force (after a
-# code change, which the file times do not show).
+# change of the combined code, which the file times do not show; the runs' partial files are used again).
+# Python: /usr/bin/python3 (or $PYTHON), one thread per step; step 3 reads the four LYSO corners in four threads.
 # The script waits while the DAQ still records or converts a run (at most 1 h), and while single_run_analysis.sh
 # works on a run (at most 2 h). Before each step the memory is checked: at 85 % or more in use (step 5: with its own
 # estimate added) it stops. A run whose step 1-3 fails, whose raw data are not ready, or that another analysis holds
@@ -49,7 +53,7 @@
 # combined steps read (4: L1; 5: raw data; 6: L0, L1, LYSO; 8: L0, L1) is left out the same way. A combined step that
 # fails stops it, with the command that goes on (what is finished is kept).
 # Log: combine_run_analysis.log in the combined folder (one line per step); the steps made for a run also get a line
-# in that run's single_run_analysis.log. Python: /usr/bin/python3 (or $PYTHON), one thread per step.
+# in that run's single_run_analysis.log.
 
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"          # started with sh (dash): go on in bash
 set -u
@@ -305,7 +309,10 @@ outputs_of() {
         4) OUT=("$COMB/L1/constants_by_run.txt")
            for r in "${RUNS[@]}"; do f=$(res "$r" L1/calibration.json) && INP+=("$f"); done ;;
         5) OUT=("$COMB/LYSO/pqrs/channel_spectra.png" "$COMB/LYSO/pqrs/summary.txt")
-           for r in "${RUNS[@]}"; do for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done; done
+           for r in "${RUNS[@]}"; do
+               for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done
+               f=$(res "$r" LYSO/pqrs/lyso_events.root) && INP+=("$f")     # a run's step 3 done again
+           done
            f=$(idmap_of); [ -n "$f" ] && INP+=("$f")
            f=$(frozen_of); [ -n "$f" ] && [ -f "$f" ] && INP+=("$f") ;;
         6) OUT=("$COMB/L2/muonic/muonic_summary.txt" "$COMB/L2/muonic/muonic.root")
@@ -313,12 +320,20 @@ outputs_of() {
                for p in L0/l0.root L0/work/events.root L1/l1.root LYSO/pqrs/lyso_events.root; do
                    f=$(res "$r" "$p") && INP+=("$f")
                done
-           done ;;
-        7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt"); INP=("$COMB/L2/muonic/muonic.root") ;;
+           done
+           f=$(setup_file_of); [ -n "$f" ] && [ -f "$f" ] && INP+=("$f") ;;
+        7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt"); INP=("$COMB/L2/muonic/muonic.root")
+           for r in "${RUNS[@]}"; do      # the panel's sum spectrum and the runs' own Lu-176 keV scales
+               for p in LYSO/pqrs/partial_events.npz L3/lyso_energy/lyso_calibration.json; do
+                   f=$(res "$r" "$p") && INP+=("$f")
+               done
+           done
+           for f in "$(mipsim_of)" "$COMB/L3/lyso_energy/lyso_calibration.json"; do [ -f "$f" ] && INP+=("$f"); done ;;
         8) OUT=("$COMB/L2/muons/track_sums.npz" "$COMB/L2/muons/muons_summary.txt")
            for r in "${RUNS[@]}"; do
                for p in L0/l0.root L1/l1.root L1/calibration.json; do f=$(res "$r" "$p") && INP+=("$f"); done
-           done ;;
+           done
+           f=$(setup_file_of); [ -n "$f" ] && [ -f "$f" ] && INP+=("$f") ;;
     esac
     [ -n "$ADD" ] && [ -f "$COMB/runs.txt" ] && INP+=("$COMB/runs.txt")   # --add: made again when the runs change
     return 0
@@ -359,6 +374,16 @@ frozen_of() {                   # the setup's frozen-range file, setups/frozen/<
     local idm
     idm=$(idmap_of)
     [ -n "$idm" ] && echo "$(dirname -- "$idm")/frozen/$(basename -- "$idm" _lyso_id_map.csv).toml"
+}
+setup_file_of() {               # the setup file, setups/<setup>.toml (beside its ID map; the partials' keys hold it)
+    local idm
+    idm=$(idmap_of)
+    [ -n "$idm" ] && echo "$(dirname -- "$idm")/$(basename -- "$idm" _lyso_id_map.csv).toml"
+}
+mipsim_of() {                   # the setup's simulated muon peak, setups/simulation/<setup>_lyso_mip.toml (step 7)
+    local idm
+    idm=$(idmap_of)
+    [ -n "$idm" ] && echo "$(dirname -- "$idm")/simulation/$(basename -- "$idm" _lyso_id_map.csv)_lyso_mip.toml"
 }
 state_text() {
     case $1 in
@@ -578,7 +603,11 @@ if [ "$FROM" -le 3 ]; then
         [ "$waited" -gt 0 ] && log "$name: waited $(hms "$waited") for the other analysis to finish"
         todo=$(missing "$r")                # what it still lacks now
         if [ -z "$todo" ]; then exec 8>&-; continue; fi
-        if [ "$mode" = -s ]; then exec 8>&-; exec 8>>"$lf" && flock -x 8 || die "cannot lock $lf"; fi
+        if [ "$mode" = -s ]; then
+            exec 8>&-; exec 8>>"$lf" && flock -w 7200 -x 8 || die "cannot lock $lf (held for 2 h)"
+            todo=$(missing "$r")            # made meanwhile by the other analysis?
+            if [ -z "$todo" ]; then exec 8>&-; continue; fi
+        fi
         if [[ " $todo " == *" 1 "* || " $todo " == *" 3 "* ]]; then   # L0 and LYSO read the raw data
             st=$(raw_state "$r") waited=0
             while [[ $st == converting* || $st == recording* ]]; do

@@ -124,7 +124,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -138,6 +138,7 @@ SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # dista
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
 PARTIAL = "partial.npz"    # each run's partial, in its own L2/muonic folder
 PARTIAL_VERSION = 3        # raise when what a partial holds changes: the older partials are then made again
+INV_BETA_CACHE = "inv_beta_cache.json"     # in the output folder: <1/beta> from the lead scan, and what it came from
 NEAR_COLS = ("t", "q", "complete", "mask", "X", "Y", "crystal", "row", "col", "xp_cm", "yp_cm", "crystal_map",
              "flags", "n_records", "qP", "qQ", "qR", "qS")   # what a partial keeps of the LYSO events near its tracks
 LYSO_COLS = ("lyso_n", "lyso_dt_ns", "lyso_q", "lyso_qP", "lyso_qQ", "lyso_qR", "lyso_qS", "lyso_complete",
@@ -389,17 +390,19 @@ def partial_path(run):
 
 
 def partial_key(run, args):
-    """What a partial is made from; it is made again when any of it changes. Also returns the calibration file."""
+    """What a partial is made from; it is made again when any of it changes. Also returns the calibration file and
+    the run's setup name."""
     l0, l1 = mc.l0_of(run), mc.l1_of(run)
     info1 = mc.read_info(os.path.join(l1, mc.L1_FILE))
     cal = mc.calibration_of(l1, info1)
+    setup = mc.setup_of(l0)
     key = {"partial_version": PARTIAL_VERSION, "tracking": tracking_id(),
            "l0": file_id(os.path.join(l0, mc.L0_FILE)),
            "work": file_id(os.path.join(l0, mc.WORK_DIR, mc.EVENTS_FILE)),
            "l1": file_id(os.path.join(l1, mc.L1_FILE)), "calibration": file_id(cal),
            "lyso": file_id(os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)),
-           "setup": file_id(mc.setup_of(l0).path), "delayed_us": float(args.delayed_us)}
-    return key, cal
+           "setup": file_id(setup.path), "delayed_us": float(args.delayed_us)}
+    return key, cal, setup.name
 
 
 def read_meta(path):
@@ -453,15 +456,19 @@ def make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near):
     return meta
 
 
-def ensure_partial(run, top, mid, bot, block, lyso_obj, args, near):
-    """The run's partial (path, record, made now?, calibration file), made first if missing or out of date."""
+def ensure_partial(run, top, mid, bot, block, lyso_obj, args, near, setup_name=None):
+    """The run's partial (path, record, made now?, calibration file), made first if missing or out of date; never
+    made for a run of another setup than setup_name (it would get that setup's block and panel)."""
     path = partial_path(run)
-    key, cal = partial_key(run, args)
+    key, cal, run_setup = partial_key(run, args)
     meta = read_meta(path)
     fresh = (meta is not None and not args.remake and meta.get("key") == key
              and meta["near_ns"][0] <= near[0] and meta["near_ns"][1] >= near[1])
     if fresh:
         return path, meta, False, cal
+    if setup_name is not None and run_setup != setup_name:
+        sys.exit(f"ERROR: {os.path.basename(os.path.normpath(run))} has setup {run_setup}, the first run has "
+                 f"{setup_name}: take runs of one setup")
     return path, make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near), True, cal
 
 
@@ -509,11 +516,18 @@ def derive(R, top, mid, bot, block, lyso_obj):
     T["into"] = (T["path_block_cm"] > 0).astype(np.int32)
 
 
-def expected_inv_beta(args):
+def file_sha1(path):
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def expected_inv_beta(args, out=None):
     """<1/beta> for dt's path term and how it was found: --inv-beta, else the weighted median of c x tof / s of the
     Geant4 lead scan's tracks with hits in the top and middle layers (EXPACS sea-level muons through --lead cm of
     lead; bars above half the simulated muon peak, the setup's event window). Not beta = 1 (no known muon value
-    in the processing); the threshold changes it by < 1e-4 (0.3 .. 0.7 muon peaks: 1.00123 .. 1.00116)."""
+    in the processing); the threshold changes it by < 1e-4 (0.3 .. 0.7 muon peaks: 1.00123 .. 1.00116).
+    Reading the scan takes ~13 s: the result is kept in out/INV_BETA_CACHE with what it came from (the scan files'
+    sizes and times, --lead, this code and leadscan_compare.py) and taken from there while all of that is the same."""
     if args.inv_beta is not None:
         return float(args.inv_beta), f"{args.inv_beta:g} (--inv-beta)"
     sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "muons")))
@@ -522,14 +536,28 @@ def expected_inv_beta(args):
     if not points:
         sys.exit(f"ERROR: no lead scan for {args.lead:g} cm in {args.scan} (leadscan_t{args.lead:g}_E*.root): "
                  "give --scan, or --inv-beta by hand")
+    key = {"lead": float(args.lead), "scan": os.path.abspath(args.scan),
+           "files": [[os.path.basename(q), os.stat(q).st_size, os.stat(q).st_mtime_ns] for q in points],
+           "code": [file_sha1(os.path.abspath(__file__)), file_sha1(lc.__file__)]}
+    cache = os.path.join(out, INV_BETA_CACHE) if out else None
+    try:
+        kept = mc.read_json(cache) if cache and os.path.isfile(cache) else None
+    except (OSError, ValueError):
+        kept = None
+    if kept and kept.get("key") == key:
+        return float(kept["value"]), kept["text"]
     peak = lc.sim_peak(lc.read_sim(points, args.lead, "Lead scan, muon peak", lc.PEAK_THR, 30.0, 3))
     sim = lc.read_sim(points, args.lead, "Lead scan, expected 1/beta", 0.5 * peak, 30.0, 3)
     tm = ((sim["layers"] & 3) == 3) & (sim["s"] > 0) & np.isfinite(sim["tof"])
     if not tm.any():
         sys.exit(f"ERROR: no simulated track in the top and middle layers in {args.scan}")
     k = lc.weighted_quantile(mc.C_CM_PER_NS * sim["tof"][tm] / sim["s"][tm], sim["w"][tm], 0.5)
-    return k, (f"{k:.5f}: median 1/beta of EXPACS muons through {args.lead:g} cm lead (Geant4 lead scan "
-               f"{args.scan}, {int(tm.sum())} tracks in the top and middle layers)")
+    text = (f"{k:.5f}: median 1/beta of EXPACS muons through {args.lead:g} cm lead (Geant4 lead scan "
+            f"{args.scan}, {int(tm.sum())} tracks in the top and middle layers)")
+    if cache:
+        mc.write_json(cache + ".tmp", {"key": key, "value": float(k), "text": text})
+        os.replace(cache + ".tmp", cache)
+    return k, text
 
 
 def flight_dt(tof, s, inv_beta):
@@ -841,8 +869,9 @@ class Sums:
                        "control": int((acc & ctl).sum()), "control_vetoed": int((acc & ctl & vet).sum())}
         self.poor_clean += int(((T["poor_time"] == 1) & clean).sum())
         core = clean & (T["lyso_core"] == 1)
-        self.core += int(core.sum())
-        self.core_live += int((core & (T["lyso_n"] > 0)).sum())
+        if R["lyso"] is not None:                   # the live share: only runs with LYSO events
+            self.core += int(core.sum())
+            self.core_live += int((core & (T["lyso_n"] > 0)).sum())
         # the stop test: per threshold group and sample, tracks per bin of distance to the bottom layer's edge
         gname = threshold_name(R, top, mid, bot)
         nb = len(SIGMA_BINS) - 1
@@ -1401,7 +1430,8 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
 def write_root(out, A, runs, sums, off, sigma, setup, args):
     keep = {k: v for k, v in A.items() if isinstance(v, np.ndarray) and v.dtype.kind in "iuf"}
     path = os.path.join(out, "muonic.root")
-    mc.write_tree(path, "tracks", keep)
+    tmp = f"{path}.{os.getpid()}.writing"           # tree and info first, then the name: never half a file
+    mc.write_tree(tmp, "tracks", keep)
     tot = totals(runs)
     info = {"step": "L2 muonic", "script": f"muonic_select.py {VERSION}", "created": mc.now_text(),
             "runs": [R["run"] for R in runs], "run_index": {R["name"]: R["index"] for R in runs},
@@ -1418,7 +1448,8 @@ def write_root(out, A, runs, sums, off, sigma, setup, args):
                        "stop": tot["into_vetoed"], "core": sums.core, "core_live": sums.core_live}}
     have = [R["lyso"] for R in runs if R["lyso"] is not None]          # for the chance coincidences of L3
     info["lyso_rate_hz"] = sum(L["n"] for L in have) / sum(L["span_s"] for L in have) if have else None
-    mc.write_info(path, info)
+    mc.write_info(tmp, info)
+    os.replace(tmp, path)
 
 
 # ---- main ----
@@ -1448,7 +1479,7 @@ def run(runs_paths, out, args):
     top, mid, bot = names
     block, lyso_obj = find_objects(first)
     near = near_range(args)
-    args.inv_beta_value, args.inv_beta_text = expected_inv_beta(args)
+    args.inv_beta_value, args.inv_beta_text = expected_inv_beta(args, out)
     print(f"<1/beta> in dt: {args.inv_beta_text}")
     # pass 1: each run's partial (made first where missing or out of date) and what is measured on all runs at once
     print(f"Pass 1 of 2: the runs' partials ({PARTIAL} in each run's L2/muonic) and what all runs measure together")
@@ -1456,7 +1487,7 @@ def run(runs_paths, out, args):
     n_off_tracks = made = 0
     for i, p in enumerate(runs_paths):
         t_start = time.time()
-        path, meta, new, cal = ensure_partial(p, top, mid, bot, block, lyso_obj, args, near)
+        path, meta, new, cal = ensure_partial(p, top, mid, bot, block, lyso_obj, args, near, first.name)
         if meta["setup"] != first.name:
             sys.exit(f"ERROR: {meta['name']} has setup {meta['setup']}, {os.path.basename(runs_paths[0])} has "
                      f"{first.name}: take runs of one setup")

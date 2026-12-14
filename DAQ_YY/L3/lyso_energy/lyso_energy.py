@@ -84,7 +84,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 NPIX = 20                       # crystals per side of the LYSO panel
 NCRYS = NPIX * NPIX
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")      # in the run's LYSO folder (pqrs_area.py)
@@ -132,7 +132,9 @@ def has_data(run):
 
 def default_combined(runs):
     """<data>/combined/runAAAAA-BBBBB[_<n>runs] of these runs by the rule of muon_common.combined_out, without
-    creating anything (the L2 muonic results are looked for there)."""
+    creating anything (the L2 muonic results are looked for there); $DAQYY_COMBINED when set (as combined_out)."""
+    if os.environ.get(mc.COMBINED_ENV):
+        return os.path.realpath(os.environ[mc.COMBINED_ENV])
     nums = [mc.run_number(r) for r in runs]
     first, last = min(nums), max(nums)
     name = f"run{first:05d}-{last:05d}" + ("" if len(set(nums)) == last - first + 1 else f"_{len(nums)}runs")
@@ -579,7 +581,7 @@ def per_run(D, R, sim, cal, args):
         out.append((k, k / math.sqrt(d2) if d2 > 0 else nan, int(mr.sum())))
     ok = [(k, e) for k, e, n in out if np.isfinite(k) and np.isfinite(e) and e > 0]
     if not ok:
-        return out, T_common
+        return [(nan, nan, n) for _, _, n in out], T_common
     w = np.array([1 / e ** 2 for k, e in ok])
     ref = float((w * np.array([k for k, e in ok])).sum() / w.sum())
     return [(k / ref - 1, e / ref, n) for k, e, n in out], T_common
@@ -974,6 +976,7 @@ def write_tables(out, R, D, sim, cal, runs_k, S, args):
         "k_vs_mean_by_run": {r.name: num(runs_k[i][0]) for i, r in enumerate(R)},
         "k_vs_mean_windows_threshold_adc": num(cal.T_common),
         "lu176_simulation": sim.path, "events_in_fit": cal.n_fit, "chi2": cal.chi2, "ndf": cal.ndf,
+        "crystal_map": sorted({r.crystal_map for r in R}),
         "crystal_factor": [float(x) for x in cal.f[1:]],
         "crystal_factor_err": [num(x) for x in cal.ferr[1:]],
         "crystal_factor_from": [str(x) for x in cal.how[1:]]})
@@ -1043,6 +1046,10 @@ def main():
         R.append(read_run(run))
         bar.update(note=R[-1].name)
     bar.close()
+    maps = sorted({r.crystal_map for r in R})
+    if len(maps) > 1:
+        print("WARNING: the runs' crystal numbers come from different maps (" + "; ".join(maps) + "): crystal N may "
+              "not be the same crystal in every run, so its factor mixes them (rerun pqrs_area.py on the odd runs)")
     D = assemble(R)
     if not len(D.s):
         sys.exit("ERROR: no four-corner LYSO events in these runs")

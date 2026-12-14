@@ -21,6 +21,9 @@ Steps (for each run, and for all the given runs together when there are several)
                 --gate t50 (before 2026-12-12): t50 - 20 .. t50 + 95 samples;
      time     = ttt x 2 ns + (t50 - trigger sample) x 2 ns.
      The trigger sample is 2 x pulse_pre from the run's .conf; pulses are positive or negative as its pulsePolarity.
+     Speed (1.5.1): the loop is compiled with optimisation (#pragma cling optimize(2)) and the four corners are
+     read side by side in READ_THREADS threads; the plots are drawn in PLOT_PROCS forked processes. A 30-min run:
+     85 s -> 32 s, the same numbers and plots.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
      The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
      corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
@@ -103,7 +106,11 @@ import hashlib
 import json
 import math
 import sys
+import threading
 import warnings
+import zipfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -117,11 +124,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
 CHUNK = 200_000            # tree entries per C++ call (one progress step)
+READ_THREADS = 4           # the four corners' trees are read side by side, one thread each (own TFile)
+PLOT_PROCS = 4             # the plots are drawn side by side in this many forked processes (make_plots)
 # waveforms, in samples (2 ns) from the trigger sample ref = 2 x pulse_pre
 BASE_END = -30             # baseline: samples 0 .. ref + BASE_END - 1
 PEAK_FROM, PEAK_TO = -10, 80
@@ -165,6 +174,7 @@ FLAGS = [
 ]
 
 CPP = r"""
+#pragma cling optimize(2)
 #include "TTree.h"
 #include "TLeaf.h"
 #include <vector>
@@ -207,7 +217,8 @@ Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int s
       for (int k = 0; k < nb; ++k) { s += buf[k]; s2 += double(buf[k]) * buf[k]; }
       const double bb = s / nb;
       b = bb;
-      rms = std::sqrt(std::max(0.0, s2 / nb - bb * bb));
+      const double bb2 = bb * bb;                      // own statement: no fused multiply-add, same bits at -O2
+      rms = std::sqrt(std::max(0.0, s2 / nb - bb2));
       d.resize(n);
       for (int k = 0; k < n; ++k) {
         d[k] = sign * (buf[k] - bb);
@@ -263,8 +274,10 @@ _declared = False
 def declare():
     global _declared
     if not _declared:
+        ROOT.EnableThreadSafety()                    # read_run measures the four corners in parallel threads
         if not ROOT.gInterpreter.Declare(CPP):
             sys.exit("ERROR: the C++ waveform reader did not compile")
+        ROOT.pqrs.measure.__release_gil__ = True     # the threads run the C++ loop at the same time
         _declared = True
 
 
@@ -316,6 +329,7 @@ def read_run(folder, args):
     declare()
     rf = mc.run_files(folder)
     mc.check_run_files(rf) if hasattr(mc, "check_run_files") else None
+    file_ids = [file_id(p) for p in rf.files]      # the key of partial_records: the files as they were when read
     conf = mc.read_conf(rf.first)
     if conf is None or conf.pulse_pre is None:
         sys.exit(f"ERROR: no .conf with pulse_pre for {rf.first}")
@@ -348,33 +362,44 @@ def read_run(folder, args):
                                 "flags", "file")} for c in chans}
     mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
     bar = Progress(f"Reading {name}", total)
-    for fi, (path, n) in enumerate(files):
+    lock = threading.Lock()
+    dt = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np.float32, "noise": np.float32,
+          "height": np.float32, "t50": np.float32, "charge": np.float64, "gend": np.int32, "flags": np.int32}
+
+    def measure(job):
+        """One channel of one file, in its own TFile (the threads share no ROOT object)."""
+        fi, path, c, sign, n_c = job
         f = ROOT.TFile.Open(path)
-        for c, sign in zip(chans, signs):
-            t = f.Get(f"ch{c}")
-            if not t or n[c] == 0:
-                continue
-            v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
-                 "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
-                 "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
-                 "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
-                 "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
-            for start in range(0, n[c], CHUNK):
-                stop = min(start + CHUNK, n[c])
-                ROOT.pqrs.measure(t, start, stop, ref, nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
-                                  v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
-                                  v["charge"], v["gend"], v["flags"])
+        t = f.Get(f"ch{c}")
+        v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
+             "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
+             "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
+             "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
+             "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
+        for start in range(0, n_c, CHUNK):
+            stop = min(start + CHUNK, n_c)
+            ROOT.pqrs.measure(t, start, stop, ref, nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
+                              v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
+                              v["charge"], v["gend"], v["flags"])
+            with lock:
                 bar.update(stop - start, note=f"ch{c} file {fi}")
-            dt = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np.float32, "noise": np.float32,
-                  "height": np.float32, "t50": np.float32, "charge": np.float64, "gend": np.int32, "flags": np.int32}
-            for k, vec in v.items():
-                cols[c][k].append(as_array(vec, dt[k]))
-            cols[c]["file"].append(np.full(int(v["ttt"].size()), fi, np.int16))
+        out = {k: as_array(vec, dt[k]) for k, vec in v.items()}
         f.Close()
+        return out
+
+    jobs = [(fi, path, c, sign, n[c]) for fi, (path, n) in enumerate(files) for c, sign in zip(chans, signs) if n[c]]
+    with ThreadPoolExecutor(max_workers=READ_THREADS) as pool:
+        done = list(pool.map(measure, jobs))         # in the order of the jobs: file by file, P Q R S
+    for (fi, _, c, _, _), out in zip(jobs, done):
+        for k, a in out.items():
+            cols[c][k].append(a)
+        cols[c]["file"].append(np.full(len(out["ttt"]), fi, np.int16))
     bar.close()
+    if not any(len(a) for c in chans for a in cols[c]["ttt"]):
+        sys.exit(f"ERROR: {name}: no record in the LYSO channels " + ", ".join(f"ch{c}" for c in chans))
     chan = {}
     for c in chans:
-        d = {k: (np.concatenate(a) if a else np.array([])) for k, a in cols[c].items()}
+        d = {k: (np.concatenate(a) if a else np.zeros(0, dt.get(k, np.int16))) for k, a in cols[c].items()}
         ttt = d["ttt"].astype(np.int64)
         if len(ttt) and np.any(np.diff(ttt) < 0):
             print(f"WARNING: ch{c}: ttt goes back {int((np.diff(ttt) < 0).sum())} time(s) inside the run "
@@ -391,7 +416,7 @@ def read_run(folder, args):
         busy[c] = float((tb[-1] - tb[0]) * mc.NS_PER_BUSY_TICK * 1e-9 / span_s) if len(tb) > 1 and span_s > 0 else 0.0
     return argparse.Namespace(name=name, folder=rf.folder, files=[p for p, _ in files], conf=conf, ref=ref, nb=nb,
                               chans=chans, chan_source=chan_source, signs=signs, chan=chan, span_s=span_s,
-                              ttt_first=first, busy=busy)
+                              ttt_first=first, busy=busy, file_ids=file_ids)
 
 
 # =====================================================================
@@ -410,8 +435,7 @@ def build_events(run, window):
     eid = np.cumsum(new) - 1
     n_ev = int(eid[-1]) + 1 if len(eid) else 0
     start = np.nonzero(new)[0]
-    counts = np.zeros((n_ev, 4), np.int32)
-    np.add.at(counts, (eid, k), 1)
+    counts = np.bincount(eid * 4 + k, minlength=4 * n_ev).reshape(n_ev, 4).astype(np.int32)
     key = eid.astype(np.int64) * 4 + k
     uniq, first_idx = np.unique(key, return_index=True)
     rec = np.full(n_ev * 4, -1, np.int64)
@@ -1316,6 +1340,9 @@ def event_sums(s, xx, yy, en, idm):
     the +-15 % window counts), and the sum spectra."""
     en_min, en_max, en_bin = en
     nbins = int(round(en_max / en_bin))
+    if not 10 <= nbins <= 100_000:
+        sys.exit(f"ERROR: en_max {en_max:g} in bins of en_bin {en_bin:g} ADC x ns gives {nbins:,} spectrum bins "
+                 "(10 .. 100,000 allowed): check --en-max / --en-bin or the setup's frozen file")
     nhi = int(math.ceil(nbins * (1 + ENWIN))) + 1
     inmap = np.isfinite(s) & (s > en_min) & (xx >= 0) & (yy >= 0) & (xx < MAP) & (yy < MAP)
     S = {"countmap": np.bincount(xx[inmap] * MAP + yy[inmap], minlength=MAP * MAP).reshape(MAP, MAP)}
@@ -1396,9 +1423,11 @@ def file_id(path):
     return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
 
 
-def records_key(folder, chans, args):
+def records_key(folder, chans, args, file_ids=None):
+    """file_ids: the raw files as read_run found them (a file converted meanwhile makes the partial out of date)."""
     return {"version": PARTIAL_VERSION, "gate": args.gate, "window": float(args.window), "channels": list(chans),
-            "max_records": args.max_records, "files": [file_id(p) for p in mc.run_files(folder).files]}
+            "max_records": args.max_records,
+            "files": file_ids if file_ids is not None else [file_id(p) for p in mc.run_files(folder).files]}
 
 
 def run_pqrs_dir(folder):
@@ -1421,7 +1450,7 @@ def load_partial(path):
             d = {k: z[k] for k in z.files}
         d["key"] = json.loads(str(d["key"]))
         return d
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
         print(f"  {path}: unreadable, made again")
         return None
 
@@ -1501,6 +1530,41 @@ def energy_of_runs(runs, args):
 # output
 # =====================================================================
 
+def make_plots(jobs):
+    """Draw the plots [(weight, function, args, kwargs)] in PLOT_PROCS forked processes, the heaviest first, each
+    process its share (every plot is its own file: the same files as one after the other, in a third of the time)."""
+    if PLOT_PROCS <= 1 or len(jobs) <= 1:
+        for _, fn, a, kw in jobs:
+            fn(*a, **kw)
+        return
+    load, share = [0.0] * PLOT_PROCS, [[] for _ in range(PLOT_PROCS)]
+    for job in sorted(jobs, key=lambda j: -j[0]):
+        w = load.index(min(load))
+        share[w].append(job)
+        load[w] += job[0]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pids = []
+    for part in (q for q in share if q):
+        pid = os.fork()
+        if pid == 0:                                 # the child: its plots, then out without ROOT's exit handlers
+            code = 0
+            try:
+                for _, fn, a, kw in part:
+                    fn(*a, **kw)
+            except BaseException:                    # noqa: BLE001 - printed; the parent stops
+                import traceback
+                traceback.print_exc()
+                code = 1
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+        pids.append(pid)
+    failed = sum(1 for pid in pids if os.waitpid(pid, 0)[1] != 0)
+    if failed:
+        sys.exit(f"ERROR: {failed} of the {len(pids)} plot processes failed (see above)")
+
+
 def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
     """Plots, crystals.csv and summary.txt of one run or of several. blocks: per run (summary lines, events,
     complete events); qh: per channel the charge histogram of charge_hists; extra: lines after the energy range."""
@@ -1511,26 +1575,31 @@ def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
         made.append(name)
         return os.path.join(out, name)
 
-    plot_channel_spectra(qh, chans, p("channel_spectra.png"), foot, args.gate)
-    plot_sum_spectrum(res, p("sum_spectrum.png"), foot)
-    plot_sum_spectrum(res, p("sum_spectrum_full.png"), foot, full=True)
-    plot_flood(res, p("flood_map.png"), foot)
+    jobs = []           # (weight = seconds measured on a 30-min run, plot, args, kwargs): drawn by make_plots
+
+    def plot(weight, fn, *a, **kw):
+        jobs.append((weight, fn, a, kw))
+
+    plot(1.8, plot_channel_spectra, qh, chans, p("channel_spectra.png"), foot, args.gate)
+    plot(0.9, plot_sum_spectrum, res, p("sum_spectrum.png"), foot)
+    plot(0.9, plot_sum_spectrum, res, p("sum_spectrum_full.png"), foot, full=True)
+    plot(0.7, plot_flood, res, p("flood_map.png"), foot)
     if res.crystals:
         warn = crystal_warning(res)
-        plot_spots(res, p("flood_spots.png"), foot, warn)
-        plot_grid(res, p("flood_grid.png"), foot, warn)
+        plot(1.7, plot_spots, res, p("flood_spots.png"), foot, warn)
+        plot(0.9, plot_grid, res, p("flood_grid.png"), foot, warn)
 
         def seen(v):                                # crystals without a spot (ID map): blank
             return np.where(res.has, np.asarray(v, dtype=np.float64).reshape(NPIX, NPIX), np.nan)
-        plot_crystal_map(seen(res.sc1), p("crystal_counts.png"), "Events per crystal (rough)",
+        plot(1.6, plot_crystal_map, seen(res.sc1), p("crystal_counts.png"), "Events per crystal (rough)",
                          f"all complete events with s > {res.en_min / 1000.0:.0f} × 1000 ADC × ns", "events",
                          lambda v: f"{v:.0f}", "Counts of the flood-map bins of each crystal.\n" + warn, foot)
-        plot_crystal_map(seen(res.sc2), p("crystal_counts_window.png"), "Events per crystal within ±15 % of its peak (rough)",
+        plot(1.6, plot_crystal_map, seen(res.sc2), p("crystal_counts_window.png"), "Events per crystal within ±15 % of its peak (rough)",
                          "", "events", lambda v: f"{v:.0f}",
                          "The window uses each crystal's own peak (PQRS_area.m takes the transposed crystal's)"
                          + ("; counted from the spectrum, the bins at the window's edges pro rata" if res.idm is not None
                             else "") + ".\n" + warn, foot)
-        plot_crystal_map(seen(res.peak * res.en_bin / 1000.0), p("crystal_peak.png"),
+        plot(1.6, plot_crystal_map, seen(res.peak * res.en_bin / 1000.0), p("crystal_peak.png"),
                          "Highest bin of each crystal's spectrum (rough)",
                          f"in 1000 ADC × ns; bins of {res.en_bin / 1000.0:.2f} × 1000", "peak (1000 ADC × ns)",
                          lambda v: f"{v:.0f}",
@@ -1539,7 +1608,8 @@ def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
         wide = res.en_res > 1.0                          # FWHM above the peak itself: the fit found no peak
         good = (res.en_res > 0) & ~wide
         med_res = float(np.median(res.en_res[good])) if good.any() else float("nan")
-        plot_crystal_map(np.where(wide, 0.0, res.en_res).reshape(NPIX, NPIX) * 100, p("crystal_resolution.png"),
+        plot(1.6, plot_crystal_map, np.where(wide, 0.0, res.en_res).reshape(NPIX, NPIX) * 100,
+             p("crystal_resolution.png"),
                          "Resolution of each crystal's peak, FWHM / peak (rough)",
                          f"median {med_res * 100:.1f} % over the {int(good.sum())} fits narrower than their peak",
                          "FWHM / peak (%)", lambda v: f"{v:.0f}",
@@ -1547,8 +1617,9 @@ def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
                          f"1.665 c. Empty: no fit" + (f", or a fit wider than its peak (FWHM / peak > 100 %: "
                          f"{int(wide.sum())} crystals, no peak found)" if wide.any()
                          else "") + ".\n" + warn, foot, mask_zero=True)
-        plot_fits(res, p("crystal_fits.png"), foot)
+        plot(6.1, plot_fits, res, p("crystal_fits.png"), foot)
         write_crystal_csv(res, p("crystals.csv"))
+    make_plots(jobs)
     head = [f"pqrs_area.py {VERSION} (port of PQRS_area.m), {mc.now_text() if hasattr(mc, 'now_text') else ''}",
             f"{label}", ""]
     lines = []
@@ -1610,9 +1681,11 @@ def analyse_run(folder, args, en_fixed, en_how, idm):
     pix = event_crystals(res.lut, s, xx, yy)
     pitch = crystal_pitch(args, run)
     path = os.path.join(out, "lyso_events.root")
-    mc.write_tree(path, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, 3, pitch))
-    mc.write_info(path, events_info(run, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
-    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args),
+    tmp = f"{path}.{os.getpid()}.writing"          # tree and info first, then the name: never half a file
+    mc.write_tree(tmp, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, 3, pitch))
+    mc.write_info(tmp, events_info(run, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
+    os.replace(tmp, path)
+    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args, run.file_ids),
                  records_arrays(block[0], block[1], block[2], qh, path))
     save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, path), S)
 

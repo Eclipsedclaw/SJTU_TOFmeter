@@ -98,7 +98,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -383,6 +383,10 @@ def numbers(T, info):
         S.n_core, S.n_core_live = int(cnt["core"]), int(cnt["core_live"])
         S.n_clean, S.n_accepted, S.n_into = int(cnt["kept"]), int(cnt["accepted"]), int(cnt["into"])
     S.live = S.n_core_live / S.n_core if S.n_core else float("nan")
+    through = S.clean & (T["crosses_lyso"] == 1) & (T["vetoed"] == 0) & (T["lyso_n"] > 0) & \
+        (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])        # for L3 lyso_energy's stop candidates
+    S.n_through = int(through.sum())
+    S.through_median = float(np.median(T["lyso_q"][through])) if S.n_through else float("nan")
     off = info.get("lyso_offset") or {}
     S.window = off.get("window")
     rate = info.get("lyso_rate_hz")

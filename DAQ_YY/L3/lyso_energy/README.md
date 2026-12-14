@@ -55,7 +55,9 @@ Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 
 **Outputs** (in `runNNNNN/L3/lyso_energy` or `combined/runAAAAA-BBBBB/L3/lyso_energy`):
 
 - `lyso_energy_summary.txt`: the steps, the runs, the scale, and every stop candidate in keV.
-- `lyso_calibration.json`: k, its errors, the resolution and the 400 crystal factors, with the formula.
+- `lyso_calibration.json`: k, its errors, the resolution and the 400 crystal factors, with the formula, and the
+  crystal map the runs' crystal numbers come from (`crystal_map`; 0.1.1: a warning when the runs used different
+  maps, since crystal N is then not the same crystal in every run).
 - `crystals.csv`: per crystal, its share, window, k_c and factor, and how the factor was found.
 - `stop_candidates_kev.csv`: the stop candidates' prompt LYSO events in keV.
 - `plots/`, one plot per file:

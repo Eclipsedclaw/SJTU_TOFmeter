@@ -42,7 +42,8 @@ Method (per run; the runs of --multi taken together):
               through have chance hits (the layer's hit rate x the window, printed) and the decays of muons that
               stopped below the bottom layer
     LYSO      the LYSO events of ../../scripts/pqrs_area.py (the run's LYSO/pqrs/lyso_events.root) on L0's time
-              axis (their absolute time minus L0's ttt_origin); the board-8 time offset is measured with all kept
+              axis (their absolute time minus L0's ttt_origin; an event's time is the earliest trigger stamp of its
+              corners, pqrs_area.py 1.5.0, one peak against the paddles); the board-8 time offset is measured with all kept
               tracks (the coincidences come from the tracks through the panel): the peak of t_LYSO - t_middle
               (Gaussian on a flat background); prompt = within --window-ns of the peak (default: 3 sigma, at least
               10 ns); delayed = after the window, up to --delayed-us. Only where the LYSO was live: board 8 was
@@ -122,7 +123,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -257,6 +258,9 @@ def read_lyso(run, origin_ns):
     have = {b.GetName() for b in f.Get("events").GetListOfBranches()}
     f.Close()
     newer = [c for c in ("row", "col", "xp_cm", "yp_cm", "crystal_map") if c in have]   # pqrs_area.py since 2026-12-11
+    if "time_t50_ns" not in have:            # pqrs_area.py before 1.5.0: time_ns = mean of the corners' t50
+        print(f"  {path}: LYSO event time = mean of the corners' t50 (pqrs_area.py before 1.5.0, two peaks): "
+              "rerun ../../scripts/pqrs_area.py for the earliest trigger stamp")
     L = mc.read_tree(path, "events", cols + newer)
     t = L["time_ns"] - origin_ns
     order = np.argsort(t, kind="stable")
@@ -1117,8 +1121,9 @@ def plot_offset(ctx, off):
     w = 0.5 * (off["window"][1] - off["window"][0])
     mc.caption(ax, f"Every LYSO event within ±{SEARCH_US:g} µs of each track, shown around the peak; dashed: the "
                    f"prompt window (±{w:.0f} ns = 3σ). Fit: unbinned (Poisson) likelihood of every pair in the "
-                   "range shown, as few pairs fall in each bin. The peak is the board-8 time offset (cables and the LYSO pulse "
-                   "shape against the paddles' 20 % edge time); the flat part is LYSO events by chance (Lu-176).")
+                   "range shown, as few pairs fall in each bin. LYSO event time: the earliest trigger stamp of its "
+                   "corners. The peak is the board-8 time offset (cables and the LYSO trigger against the paddles' "
+                   "20 % edge time); the flat part is LYSO events by chance (Lu-176).")
     ctx.save(fig, "lyso_time_offset")
 
 

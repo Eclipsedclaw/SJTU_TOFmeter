@@ -22,6 +22,9 @@ Steps (for each run, and for all the given runs together when there are several)
      time     = ttt x 2 ns + (t50 - trigger sample) x 2 ns.
      The trigger sample is 2 x pulse_pre from the run's .conf; pulses are positive or negative as its pulsePolarity.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
+     The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
+     corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
+     pulses' second bump 60-100 ns after the first.
      An event is complete when each of the four channels is in it exactly once with a clean record. Only complete
      events have a PQRS position.
   3. PQRS_area.m on the complete events, its steps in its order:
@@ -114,7 +117,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -146,7 +149,7 @@ FROZEN_DIR = "frozen"                  # setups/frozen/<setup>.toml: [lyso] en_m
                                        # a subfolder: every *.toml in setups/ itself is taken for a setup file
 PARTIAL_RECORDS = "partial_records.npz"   # the run's summary lines and channel charges (needs the raw records)
 PARTIAL_EVENTS = "partial_events.npz"     # flood map, crystal spectra, sum spectra (from lyso_events.root, quick)
-PARTIAL_VERSION = 1
+PARTIAL_VERSION = 2                    # 2: event time = earliest trigger stamp (1.5.0); older lyso_events.root made again
 Q_BIN = 10.0                           # channel charges of the partials: bins of 10 ADC x ns from 0
 FREEZE_LOG_BIN = 1e-4                  # percentile of s over many runs: log bins of 0.01 %
 DRIFT_LIMITS_PCT = (0.1, 1.5)          # % of the complete events above a frozen en_max outside this: drifted?
@@ -426,10 +429,18 @@ def build_events(run, window):
         ev[name] = out
     clean = (ev["flags"] == 0) & np.isfinite(ev["charge"])
     ev["complete"] = (counts == 1).all(axis=1) & clean.all(axis=1)
+    # the event's time: the earliest trigger stamp of its corners (since 1.5.0). The mean of the clean corners' t50
+    # (before) had two peaks against the paddles: big corners reach half height later, and a second bump 60-100 ns
+    # after the first moves a small corner's t50 40-80 ns late. Kept as time_t50 to compare.
+    stamp = np.full((n_ev, 4), np.inf)
+    for j, c in enumerate(chans):
+        has = rec[:, j] >= 0
+        stamp[has, j] = run.chan[c]["ttt"][rec[has, j]].astype(np.float64) * mc.NS_PER_TICK
+    ev["time"] = stamp.min(axis=1) if n_ev else np.zeros(0)
     with warnings.catch_warnings():                  # events without a clean record: the first record's time
         warnings.simplefilter("ignore", RuntimeWarning)
-        ev["time"] = np.where(clean.any(axis=1), np.nanmean(np.where(clean, ev["t"], np.nan), axis=1), ev["t_first"]) \
-            if n_ev else np.zeros(0)
+        ev["time_t50"] = np.where(clean.any(axis=1), np.nanmean(np.where(clean, ev["t"], np.nan), axis=1),
+                                  ev["t_first"]) if n_ev else np.zeros(0)
     return ev
 
 
@@ -1120,7 +1131,8 @@ def crystal_pitch(args, run):
 def lyso_tree(run, ev, s, X, Y, xx, yy, pix, kind, pitch):
     row = np.where(pix > 0, (pix - 1) // NPIX + 1, 0)
     col = np.where(pix > 0, (pix - 1) % NPIX + 1, 0)
-    cols = {"time_ns": ev["time"].astype(np.float64), "t_first_ns": ev["t_first"].astype(np.float64),
+    cols = {"time_ns": ev["time"].astype(np.float64), "time_t50_ns": ev["time_t50"].astype(np.float64),
+            "t_first_ns": ev["t_first"].astype(np.float64),
             "spread_ns": ev["spread"].astype(np.float64),
             "n_records": ev["counts"].sum(axis=1).astype(np.int32),
             "mask": ((ev["counts"] > 0) * (1 << np.arange(4))).sum(axis=1).astype(np.int32),
@@ -1565,8 +1577,9 @@ def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
             "trigger_sample": run.ref, "window_ns": args.window,
             "gate": gate_text(args.gate), "baseline_samples": [0, run.nb - 1],
             "gate_samples": [GATE_FROM, GATE_TO] if args.gate == "t50" else [RETURN_FROM, RETURN_AFTER],
-            "time": "time_ns = ttt x 2 ns + (t50 - trigger sample) x 2 ns, absolute "
-                    "(subtract L0's ttt_origin x 2 ns for L0 times)",
+            "time": "time_ns = the earliest trigger stamp (ttt x 2 ns) of the event's corners, absolute "
+                    "(subtract L0's ttt_origin x 2 ns for L0 times); time_t50_ns = the mean over its clean corners "
+                    "of ttt x 2 ns + (t50 - trigger sample) x 2 ns (the event time before 1.5.0)",
             "span_s": run.span_s, "busy_fraction": {str(c): run.busy[c] for c in run.chans},
             "energy_range": list(en), "crystal_analysis": bool(crystal_analysis),
             "crystal_map": map_text, "crystal_pitch_cm": pitch}

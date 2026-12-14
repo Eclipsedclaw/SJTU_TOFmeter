@@ -21,13 +21,16 @@ Selection, with L2 muonic's flags:
                       centre in the panel's own frame)
       missing corners the other prompt events: the sum of the corners that have a charge (too low when a corner is
                       missing; no crystal); shown apart
+    position          every prompt event with a charge, at X, Y of its corners' charges (pqrs_area.py's formula,
+                      the flood map's axes; a corner without a charge counted as 0, so rough for the events
+                      without four clean corners), on the crystal spots of the setup's ID map
 Expected by chance: L2's LYSO event rate x the prompt window x the stop candidates (Lu-176 in the crystals).
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 muonic_xray.py --multi 102-107
     python3 muonic_xray.py /data/data/jiancheng/DAQ_yy_data/raw/run00105
     python3 muonic_xray.py /data/data/jiancheng/DAQ_yy_data/combined/run00102-00107/L2/muonic
-Needs L2 muonic's results of the same runs, made by muonic_select.py 0.2.0 or later on LYSO events of
+Needs L2 muonic's results of the same runs, made by muonic_select.py 0.3.2 or later on LYSO events of
 pqrs_area.py 1.1.0 or later.
 Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/muonic_xray; one run: runNNNNN/L3/muonic_xray; an L2 muonic
 folder given: the L3/muonic_xray beside its L2; or --out):
@@ -38,7 +41,10 @@ folder given: the L3/muonic_xray beside its L2; or --out):
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
         stop_spectrum_all                every prompt LYSO event of the stop candidates with a charge, four
                                          corners or not (the four-corner ones also drawn on their own)
-        stop_crystals                    the crystals of the four-corner events on the 20 x 20 panel
+        stop_crystals                    where every prompt event with a charge hit the panel: X, Y of its
+                                         corners' charges, a marker for each kind (four clean corners in a
+                                         crystal or not, a bad corner, three, two, one corner), on the crystal
+                                         spots of setups/<setup>_lyso_id_map.csv
 """
 
 import os
@@ -62,9 +68,10 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 L2_FILE = "muonic.root"
-NPIX = 20                       # crystals per side of the LYSO panel
+ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
+MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
 K = 1000.0                      # spectra in 1000 ADC x ns
 STEPS_K = (10, 20, 25, 50, 100, 200, 250, 500)   # bin widths to choose from (1000 ADC x ns), <= MAX_BINS bins
 MAX_BINS = 80
@@ -72,8 +79,16 @@ LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
           "lyso_dt_ns", "lyso_q", "lyso_complete", "lyso_mask", "lyso_flags", "lyso_n_records", "lyso_crystal",
-          "lyso_row", "lyso_col", "lyso_xp_cm", "lyso_yp_cm", "lyso_map")
+          "lyso_row", "lyso_col", "lyso_xp_cm", "lyso_yp_cm", "lyso_map", "lyso_qP", "lyso_qQ", "lyso_qR", "lyso_qS")
 MAP_TEXT = {0: "-", 1: "own", 2: "all runs", 3: "ID map"}
+# stop_crystals: the kinds of prompt events (key, legend, marker, colour, filled); blue = four clean corners (the
+# flood map's own position), orange = rough (a corner without a charge counted as 0, or a bad corner)
+KINDS = (("crystal", "four clean corners, in a crystal", "s", CATEGORICAL[0], True),
+         ("edge", "four clean corners, outside every crystal cell", "D", CATEGORICAL[0], True),
+         ("bad", "four corners, not all clean", "o", CATEGORICAL[1], False),
+         ("three", "three corners", "^", CATEGORICAL[1], False),
+         ("two", "two corners", "v", CATEGORICAL[1], False),
+         ("one", "one corner", "x", CATEGORICAL[1], False))
 FLAG_WORDS = ((1, "short"), (2, "no-edge"), (4, "saturated"), (8, "clipped"), (16, "long"))   # pqrs_area.py's pulse flags
 
 
@@ -115,8 +130,25 @@ def load(path):
     missing = [c for c in NEEDED if c not in T]
     if missing:
         sys.exit(f"ERROR: {path} has no {', '.join(missing)} (made by {info.get('script', '?')}): rerun "
-                 "../../scripts/pqrs_area.py (1.1.0 or later), then ../../L2/muonic/muonic_select.py (0.2.0 or later)")
+                 "../../scripts/pqrs_area.py (1.1.0 or later), then ../../L2/muonic/muonic_select.py (0.3.2 or later)")
     return T, info
+
+
+def read_spots(info):
+    """The crystal spots of the setup's ID map (setups/<setup>_lyso_id_map.csv: row, col and the spot's centre xx, yy
+    in flood-map bins, 0-based) at their X, Y; None without one."""
+    path = os.path.join(mc.SETUPS, f"{info['setup']}{ID_MAP_SUFFIX}") if info.get("setup") else None
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        rows = list(csv.DictReader(ln for ln in f if ln.strip() and not ln.startswith("#")))
+    try:
+        v = {k: np.array([float(r[k]) for r in rows]) for k in ("row", "col", "xx", "yy")}
+    except (KeyError, TypeError, ValueError):
+        print(f"  {path}: no columns row, col, xx, yy: stop_crystals has no crystal spots")
+        return None
+    return {"X": (v["xx"] + 0.5) / MAP_HALF - 1.0, "Y": (v["yy"] + 0.5) / MAP_HALF - 1.0,   # bin centres
+            "row": v["row"].astype(int), "col": v["col"].astype(int), "path": path}
 
 
 # ---- the numbers ----
@@ -136,6 +168,16 @@ def why_partial(T, r):
     return " and ".join(bits) + " corner" if bits else "?"
 
 
+def corner_position(T):
+    """X, Y of every row from its corners' charges, pqrs_area.py's formula X = (P + Q - R - S) / s,
+    Y = (P + S - Q - R) / s, with a corner without a charge counted as 0; NaN without any charge."""
+    q = np.stack([T[f"lyso_q{c}"] for c in "PQRS"], axis=1)
+    P, Q, R, S = np.where(np.isfinite(q), q, 0.0).T
+    s = P + Q + R + S
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(s > 0, (P + Q - R - S) / s, np.nan), np.where(s > 0, (P + S - Q - R) / s, np.nan)
+
+
 def numbers(T, info):
     """The samples (boolean masks) and the reference numbers."""
     S = argparse.Namespace()
@@ -147,6 +189,14 @@ def numbers(T, info):
     S.four = S.prompt & (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])
     S.part = S.prompt & ~S.four
     S.part_q = S.part & np.isfinite(T["lyso_q"]) & (T["lyso_q"] > 0)
+    S.X, S.Y = corner_position(T)
+    n_corners = sum((T["lyso_mask"].astype(int) >> j) & 1 for j in range(4))
+    S.kind = np.full(len(n_corners), "", dtype=object)       # stop_crystals: every prompt event with a position
+    with_pos = S.prompt & np.isfinite(S.X) & np.isfinite(S.Y)
+    for key, sel in (("crystal", S.four & (T["lyso_row"] > 0)), ("edge", S.four & (T["lyso_row"] <= 0)),
+                     ("bad", S.part & (n_corners == 4)), ("three", S.part & (n_corners == 3)),
+                     ("two", S.part & (n_corners == 2)), ("one", S.part & (n_corners == 1))):
+        S.kind[with_pos & sel] = key
     core = S.clean & (T["lyso_core"] == 1)
     S.n_core, S.n_core_live = int(core.sum()), int((core & (T["lyso_n"] > 0)).sum())
     S.n_clean, S.n_accepted, S.n_into = int(S.clean.sum()), int(S.accepted.sum()), int(S.into.sum())
@@ -200,48 +250,77 @@ def spectrum(ctx, values, bins, step, S, name, title, sub, label, cap, part=None
     ctx.save(fig, name)
 
 
-def plot_crystals(ctx, T, S, names):
-    """The crystals of the four-corner events, drawn as pqrs_area.py's crystal maps (rows down, columns across)."""
-    rows = np.where(S.four)[0]
-    rows = rows[T["lyso_row"][rows] > 0]
+def plot_crystals(ctx, T, S, names, spots):
+    """Where the prompt LYSO events hit the panel: each at X, Y of its corners' charges (the flood map's axes, turned
+    as pqrs_area.py's crystal maps: X down, Y across), a marker for each kind, on the crystal spots of the ID map."""
+    rows = np.where(S.kind != "")[0]
     if not len(rows):
         return False
     fig, ax = mc.figure(6.0, 6.0)
-    for k in range(NPIX + 1):
-        ax.plot([0.5, NPIX + 0.5], [k + 0.5, k + 0.5], color=GRID, lw=0.5, zorder=1)
-        ax.plot([k + 0.5, k + 0.5], [0.5, NPIX + 0.5], color=GRID, lw=0.5, zorder=1)
-    many, per = len(rows) > LABEL_EVENTS, {}     # many: labels would hide each other (the list is in the summary)
+    ax.plot([-1, 1, 1, -1, -1], [-1, -1, 1, 1, -1], color=GRID, lw=0.8, zorder=1)     # all positions: |X|, |Y| <= 1
+    if spots is not None:
+        ax.plot(spots["Y"], spots["X"], "o", ms=2.6, mew=0, color=MUTED, alpha=0.5, zorder=2,
+                label=f"crystal spots of the ID map: {len(spots['X'])}")
+        for key, other, dx, dy, ha, va in (("row", "Y", -0.035, 0.0, "right", "center"),     # rows left of their
+                                           ("col", "X", 0.0, -0.035, "center", "bottom")):   # first spot, columns above
+            for v in np.unique(spots[key]):
+                k = np.where(spots[key] == v)[0]
+                k = k[np.argmin(spots[other][k])]
+                ax.text(spots["Y"][k] + dx, spots["X"][k] + dy, str(v), ha=ha, va=va, fontsize=5.5, color=MUTED)
+    many = len(rows) > LABEL_EVENTS     # many: labels would hide each other (the list is in the summary)
+    for key, text, marker, color, filled in KINDS:
+        k = rows[S.kind[rows] == key]
+        if not len(k):
+            continue
+        style = {"color": color, "mec": INK, "mew": 0.6} if filled else {"color": color, "mfc": "none", "mew": 1.2}
+        ax.plot(S.Y[k], S.X[k], marker, ls="none", ms=6 if marker == "D" else 7, zorder=4 if filled else 3,
+                label=f"{text}: {len(k)}", **style)
+    where = {}
     for r in rows:
-        c, w = int(T["lyso_col"][r]), int(T["lyso_row"][r])
-        per[(c, w)] = per.get((c, w), 0) + 1
-        ax.plot(c, w, "s", ms=7, color=CATEGORICAL[0], mec=INK, mew=0.6, zorder=3)
-        if not many:
+        where.setdefault((round(float(S.X[r]), 3), round(float(S.Y[r]), 3)), []).append(r)
+    for (x, y), same in where.items():
+        if len(same) > 1:
+            right = y > 0.9
+            ax.annotate(f"×{len(same)}", (y, x), xytext=(-6 if right else 6, 3), textcoords="offset points",
+                        ha="right" if right else "left", fontsize=7.5, color=INK, zorder=5)
+    if not many:
+        for r in rows:
             ax.annotate(f"{names.get(int(T['run'][r]), '?')} ev {int(T['event'][r])}\n{T['lyso_q'][r] / K:,.0f} k",
-                        (c, w), xytext=(6, 6), textcoords="offset points", fontsize=6.5, color=INK2, zorder=4)
-    for (c, w), k in per.items():
-        if many and k > 1:
-            ax.annotate(f"×{k}", (c, w), xytext=(5, 3), textcoords="offset points", fontsize=7.5, color=INK, zorder=4)
-    for (x, y), letter in (((0.5, 0.5), "R"), ((NPIX + 0.5, 0.5), "S"), ((0.5, NPIX + 0.5), "Q"),
-                           ((NPIX + 0.5, NPIX + 0.5), "P")):
-        ax.text(x + (-0.7 if x < 1 else 0.7), y + (-0.7 if y < 1 else 0.9), letter, ha="center", va="center",
-                fontsize=8, color=MUTED)
-    ax.set_xlim(-0.6, NPIX + 1.6)
-    ax.set_ylim(NPIX + 1.6, -0.6)
+                        (S.Y[r], S.X[r]), xytext=(6, -10), textcoords="offset points", fontsize=6.5, color=INK2,
+                        zorder=5)
+    for (x, y), letter in (((-1, -1), "R"), ((-1, 1), "S"), ((1, -1), "Q"), ((1, 1), "P")):
+        ax.text(1.07 * y, 1.07 * x, letter, ha="center", va="center", fontsize=8, color=MUTED)
+    lim = max(1.13, 1.05 * float(np.nanmax(np.abs(np.concatenate([S.X[rows], S.Y[rows]])))))
+    ax.set_xlim(-lim, lim)
+    ax.set_ylim(lim, -lim)
     ax.set_aspect("equal")
-    ticks = [1, 5, 10, 15, 20]
+    ticks = [-1, -0.5, 0, 0.5, 1]
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
-    ax.set_xlabel("crystal column (along yy, towards the P–S edge)")
-    ax.set_ylabel("crystal row (along xx, towards the P–Q edge)")
+    ax.set_xlabel("Y = (P + S − Q − R) / s   (across, towards the P–S edge)")
+    ax.set_ylabel("X = (P + Q − R − S) / s   (down, towards the P–Q edge)")
     ax.grid(False)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.03, 1.0), borderaxespad=0.0, fontsize=7, frameon=False)
+    n_noq = int((S.prompt & (S.kind == "")).sum())
     mc.title(ax, "Where the stop candidates' LYSO events hit the panel",
-             f"crystals of the {len(rows)} four-corner prompt event{'s' if len(rows) != 1 else ''}")
-    mc.caption(ax, "Crystals from the flood map (pqrs_area.py), drawn as its crystal maps; letters: the corners "
-                   "P, Q, R, S. " + ("×n: n events in that crystal. Run, event and s of each, and the" if many else
-                                      "Label: run, event and s (1000 ADC × ns). ")
-                   + ("" if many else "The") + " crystals' centres in the panel's own "
-                   "frame (xp, yp) are in the summary and stop_lyso_events.csv. How the panel is turned in the "
-                   "setup's x, y is not known, so the tracks are not drawn here.")
+             f"all {len(rows)} prompt event{'s' if len(rows) != 1 else ''} with a charge, at X, Y of the corners' "
+             "charges")
+    mc.caption(ax, "X, Y: pqrs_area.py's position (the flood map's axes) from the corners' charges, here for every "
+                   "event: a corner without a charge (no pulse recorded, or its record too short) counts as 0, which "
+                   "pulls the event towards the corners that have one (one corner: on it; two: on their edge). Blue: "
+                   "four clean corners, as on the flood map; a diamond lies outside every crystal cell of the ID map "
+                   "(the outer rings have no spots: there the far corner mostly stays below its threshold), so it "
+                   "has no crystal. Orange: rough, from fewer corners or with a bad one (a saturated or clipped "
+                   "corner's charge is too low). "
+                   + (f"Grey: the crystal spots of {os.path.basename(spots['path'])}, with their rows (left) and "
+                      "columns (top). " if spots is not None else
+                      "No crystal ID map for this setup (setups/<setup>" + ID_MAP_SUFFIX + "): no crystal spots. ")
+                   + ("×n: n events at the same place. " if any(len(v) > 1 for v in where.values()) else "")
+                   + ("" if many else "Label: run, event and s (1000 ADC × ns). ")
+                   + (f"{n_noq} prompt event{'s' if n_noq != 1 else ''} without any charge "
+                      f"{'are' if n_noq != 1 else 'is'} not drawn. " if n_noq else "")
+                   + "Run, event, s, corners and X, Y of each are in the summary and stop_lyso_events.csv. How the "
+                   "panel is turned in the setup's x, y is not known, so the tracks are not drawn here.")
     ctx.save(fig, "stop_crystals")
     return True
 
@@ -272,7 +351,10 @@ def report(out, path, T, info, S, names, made_crystals):
         say(f"  {text:78s} {n:7d}")
     n_noq = int((S.part & ~S.part_q).sum())
     if n_noq:
-        say(f"  {'            of them without any charge (not in the plot)':78s} {n_noq:7d}")
+        say(f"  {'            of them without any charge (not in the plots)':78s} {n_noq:7d}")
+    drawn = {key: int((S.kind == key).sum()) for key, *_ in KINDS}
+    say(f"  plot stop_crystals, every prompt event with a charge at X, Y of its corners: {sum(drawn.values())} ("
+        + "; ".join(f"{text}: {drawn[key]}" for key, text, *_ in KINDS if drawn[key]) + ")")
     say("")
     say("LYSO (from L2 muonic):")
     if S.window:
@@ -293,7 +375,8 @@ def report(out, path, T, info, S, names, made_crystals):
     say(f"Stop candidates with a prompt LYSO event ({len(sel)}; four-corner events first):")
     say(f"  {'run':9s} {'event':>7s} {'t (s)':>8s} {'x blk':>6s} {'y blk':>6s} {'path':>5s} {'mid pk':>6s} "
         f"{'H':>1s} {'L':>1s} {'x lyso':>6s} {'y lyso':>6s} {'cross':>5s} {'dt ns':>6s} {'corners':>7s} "
-        f"{'s (ADC ns)':>11s} {'crystal':>7s} {'row':>3s} {'col':>3s} {'xp cm':>6s} {'yp cm':>6s} {'map':>8s}  note")
+        f"{'s (ADC ns)':>11s} {'X':>6s} {'Y':>6s} {'crystal':>7s} {'row':>3s} {'col':>3s} {'xp cm':>6s} {'yp cm':>6s} "
+        f"{'map':>8s}  note")
     hm = f"hmip_{mid}"
     for r in sel:
         four = bool(S.four[r])
@@ -303,24 +386,29 @@ def report(out, path, T, info, S, names, made_crystals):
                 "xp": f"{xp:.2f}" if four and np.isfinite(xp) else "-",
                 "yp": f"{yp:.2f}" if four and np.isfinite(yp) else "-",
                 "map": MAP_TEXT.get(int(T["lyso_map"][r]), "?") if four else "-",
-                "note": "four corners" if four else why_partial(T, r)}
+                "note": "four corners" if four else why_partial(T, r),
+                "X": f"{S.X[r]:+.3f}" if np.isfinite(S.X[r]) else "-",
+                "Y": f"{S.Y[r]:+.3f}" if np.isfinite(S.Y[r]) else "-"}
         crystal = [int(T[k][r]) if four else 0 for k in ("lyso_crystal", "lyso_row", "lyso_col")]
         say(f"  {names.get(int(T['run'][r]), '?'):9s} {int(T['event'][r]):7d} {T['t_ns'][r] * 1e-9:8.2f} "
             f"{T['x_block'][r]:6.1f} {T['y_block'][r]:6.1f} {T['path_block_cm'][r]:5.1f} {mip:6.2f} "
             f"{'H' if T['heavy'][r] else '.'} {'L' if T['late'][r] else '.'} {T['x_lyso'][r]:6.1f} "
             f"{T['y_lyso'][r]:6.1f} {'yes' if T['crosses_lyso'][r] else 'no':>5s} {T['lyso_dt_ns'][r]:6.1f} "
-            f"{corners(T['lyso_mask'][r]):>7s} {cell['s']:>11s} {crystal[0]:7d} {crystal[1]:3d} {crystal[2]:3d} "
+            f"{corners(T['lyso_mask'][r]):>7s} {cell['s']:>11s} {cell['X']:>6s} {cell['Y']:>6s} {crystal[0]:7d} "
+            f"{crystal[1]:3d} {crystal[2]:3d} "
             f"{cell['xp']:>6s} {cell['yp']:>6s} {cell['map']:>8s}  {cell['note']}")
     say(f"  (x/y blk: where the line meets the block's top face, cm; path: in the block, cm; mid pk: {mid}-layer "
         "signal in muon peaks; H heavy, L late (L2); x/y lyso: where the line crosses the panel's middle, cm, setup "
         "frame; cross: inside the panel; dt: t_LYSO - t_middle; corners: the corners with a pulse; s: the sum of "
-        "their charges; xp/yp: the crystal's centre in the panel's own frame; map: where the crystal comes from "
+        "their charges; X/Y: the position from the corners' charges (pqrs_area.py's formula, a corner without a "
+        "charge counted as 0: rough without four clean corners; plot stop_crystals); xp/yp: the crystal's centre in "
+        "the panel's own frame; map: where the crystal comes from "
         "(pqrs_area.py): the setup's ID map, the run's own crystal map or that of all the runs; flags: OR of the corners' pulse flags, pqrs_area.py's bits 1 short, "
         "2 no edge, 4 saturated, 8 clipped, 16 long record)")
     say("")
     say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, plots/stop_spectrum.png, "
         "plots/stop_spectrum_missing_corners.png" + (", plots/stop_crystals.png" if made_crystals else
-                                                      " (no four-corner event with a crystal: no stop_crystals.png)"))
+                                                      " (no prompt event with a charge: no stop_crystals.png)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -328,11 +416,14 @@ def report(out, path, T, info, S, names, made_crystals):
     cols = [("run", lambda r: names.get(int(T["run"][r]), "")), ("event", lambda r: int(T["event"][r])),
             ("t_s", lambda r: f"{T['t_ns'][r] * 1e-9:.6f}"),
             ("four_corners", lambda r: int(S.four[r])), ("corners", lambda r: corners(T["lyso_mask"][r])),
-            ("note", lambda r: "" if S.four[r] else why_partial(T, r))]
+            ("note", lambda r: "" if S.four[r] else why_partial(T, r)), ("kind", lambda r: S.kind[r]),
+            ("X_corners", lambda r: f"{S.X[r]:.4f}" if np.isfinite(S.X[r]) else ""),
+            ("Y_corners", lambda r: f"{S.Y[r]:.4f}" if np.isfinite(S.Y[r]) else "")]
     for k, spec in (("x_block", "{:.2f}"), ("y_block", "{:.2f}"), ("path_block_cm", "{:.2f}"),
                     ("theta_tm_deg", "{:.1f}"), (hm, "{:.3f}"), ("heavy", "{:d}"), ("late", "{:d}"),
                     ("x_lyso", "{:.2f}"), ("y_lyso", "{:.2f}"), ("crosses_lyso", "{:d}"), ("lyso_n", "{:d}"),
-                    ("lyso_dt_ns", "{:.1f}"), ("lyso_q", "{:.0f}"), ("lyso_complete", "{:d}"), ("lyso_mask", "{:d}"),
+                    ("lyso_dt_ns", "{:.1f}"), ("lyso_q", "{:.0f}"), ("lyso_qP", "{:.0f}"), ("lyso_qQ", "{:.0f}"),
+                    ("lyso_qR", "{:.0f}"), ("lyso_qS", "{:.0f}"), ("lyso_complete", "{:d}"), ("lyso_mask", "{:d}"),
                     ("lyso_flags", "{:d}"), ("lyso_n_records", "{:d}"), ("lyso_crystal", "{:d}"),
                     ("lyso_row", "{:d}"), ("lyso_col", "{:d}"), ("lyso_xp_cm", "{:.2f}"), ("lyso_yp_cm", "{:.2f}"),
                     ("lyso_map", "{:d}")):
@@ -397,7 +488,7 @@ def main():
              f"four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their sum is "
              "too low (stop_spectrum_missing_corners). As measured (ADC × ns), no keV.",
              part=(q4, f"of them four corners: {len(q4)}"))
-    made = plot_crystals(ctx, T, S, names)
+    made = plot_crystals(ctx, T, S, names, read_spots(info))
     report(out, path, T, info, S, names, made)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")

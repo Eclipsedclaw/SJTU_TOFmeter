@@ -48,7 +48,8 @@ Method (per run; the runs of --multi taken together):
               (Gaussian on a flat background); prompt = within --window-ns of the peak (default: 3 sigma, at least
               10 ns); delayed = after the window, up to --delayed-us. Only where the LYSO was live: board 8 was
               busy 85-99 % of these runs, so most stops cannot have a LYSO event at all. The prompt event keeps
-              its signal (lyso_q: the sum of the corners present), corners (lyso_mask, lyso_complete, the OR of
+              its signal (lyso_q: the sum of the corners present), each corner's charge (lyso_qP .. lyso_qS: NaN
+              for a corner without a pulse or without a charge), corners (lyso_mask, lyso_complete, the OR of
               their flags lyso_flags) and its crystal on the flood map (lyso_crystal, lyso_row, lyso_col, its
               centre in the panel's own frame lyso_xp_cm, lyso_yp_cm, the map it came from lyso_map), for
               ../../L3/muonic_xray.
@@ -123,7 +124,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -136,10 +137,11 @@ DELAY_MIN_NS = 100.0       # delayed hits: from 100 ns after the track (L0 event
 SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # distance to the bottom layer's edge (sigma)
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
 PARTIAL = "partial.npz"    # each run's partial, in its own L2/muonic folder
-PARTIAL_VERSION = 2        # raise when what a partial holds changes: the older partials are then made again
+PARTIAL_VERSION = 3        # raise when what a partial holds changes: the older partials are then made again
 NEAR_COLS = ("t", "q", "complete", "mask", "X", "Y", "crystal", "row", "col", "xp_cm", "yp_cm", "crystal_map",
-             "flags", "n_records")   # what a partial keeps of the LYSO events near its tracks
-LYSO_COLS = ("lyso_n", "lyso_dt_ns", "lyso_q", "lyso_complete", "lyso_mask", "lyso_X", "lyso_Y", "lyso_crystal",
+             "flags", "n_records", "qP", "qQ", "qR", "qS")   # what a partial keeps of the LYSO events near its tracks
+LYSO_COLS = ("lyso_n", "lyso_dt_ns", "lyso_q", "lyso_qP", "lyso_qQ", "lyso_qR", "lyso_qS", "lyso_complete",
+             "lyso_mask", "lyso_X", "lyso_Y", "lyso_crystal",
              "lyso_row", "lyso_col", "lyso_xp_cm", "lyso_yp_cm", "lyso_map", "lyso_flags", "lyso_n_records",
              "lyso_delayed_n", "lyso_delayed_dt_ns", "lyso_delayed_q", "lyso_live")   # set by match_lyso
 VETO_BINS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.5])   # plot no_bottom_fraction (sigma)
@@ -683,6 +685,7 @@ def match_lyso(T, L, mid, off, args):
             "lyso_flags": np.zeros(n, np.int32), "lyso_n_records": np.zeros(n, np.int32),
             "lyso_delayed_n": np.zeros(n, np.int32), "lyso_delayed_dt_ns": np.full(n, np.nan),
             "lyso_delayed_q": np.full(n, np.nan), "lyso_live": np.full(n, -1, np.int32)}
+    cols.update({f"lyso_q{c}": np.full(n, np.nan) for c in "PQRS"})
     if L is not None and off["found"]:
         t0 = T[f"t_{mid}"]
         lo, hi = off["window"]
@@ -699,7 +702,8 @@ def match_lyso(T, L, mid, off, args):
             cols["lyso_crystal"][r] = L["crystal"][k]
             for c, key in (("lyso_row", "row"), ("lyso_col", "col"), ("lyso_xp_cm", "xp_cm"),
                            ("lyso_yp_cm", "yp_cm"), ("lyso_map", "crystal_map"), ("lyso_flags", "flags"),
-                           ("lyso_n_records", "n_records")):
+                           ("lyso_n_records", "n_records"), ("lyso_qP", "qP"), ("lyso_qQ", "qQ"),
+                           ("lyso_qR", "qR"), ("lyso_qS", "qS")):
                 cols[c][r] = L[key][k]
         d0 = np.searchsorted(L["t"], t0 + hi, "right")
         d1 = np.searchsorted(L["t"], t0 + off["offset"] + args.delayed_us * 1e3, "right")

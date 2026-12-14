@@ -19,7 +19,11 @@ everything:
 | energy | s = P + Q + R + S as measured (ADC × ns): no crystal gain correction and no keV calibration yet (the user's choice, 2026-12-11) | pqrs_area.py |
 
 Events with all four corners (each once, a clean pulse) go into the spectrum. Events with a corner missing or bad
-have no flood-map position and a sum that is too low; they are shown apart.
+have no flood-map position and a sum that is too low; they are shown apart. For the picture of where the events hit
+(`stop_crystals`), every event with a charge gets X, Y from its corners' charges by pqrs_area.py's formula, a corner
+without a charge counted as 0 (the user's choice, 2026-12-14): exact for four clean corners, rough for the others
+(one corner: on it; two: on their edge). This needs the corners' charges from L2 muonic (`lyso_qP` .. `lyso_qS`,
+muonic_select.py 0.3.2 or later).
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
@@ -36,9 +40,11 @@ The same stop candidates in keV, with the panel's own Lu-176 as the energy scale
 Outputs: `muonic_xray_summary.txt` (the selection step by step, the LYSO's live share, the chance expectation,
 every stop candidate with a prompt LYSO event), `stop_lyso_events.csv` (the same events, all columns) and one plot
 per file in `plots/`: `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all` (every
-prompt event with a charge, four corners or not; the four-corner ones also as a line), `stop_crystals` (where the
-four-corner events hit the 20 x 20 panel, each labelled with run, event and s up to 6 events, beyond that a count
-per crystal; the crystal map is rough, see `LYSO/pqrs/summary.txt`).
+prompt event with a charge, four corners or not; the four-corner ones also as a line), `stop_crystals` (where
+every prompt event with a charge hit the panel: X, Y of its corners' charges on the flood map's axes, X down and Y
+across as in the crystal maps, a marker for each kind (four clean corners in a crystal, four clean corners outside
+every crystal cell, a bad corner, three, two, one corner), on the crystal spots of the setup's ID map with their rows
+and columns; each event labelled with run, event and s up to 6 events, beyond that `×n` where several coincide).
 
 First result (runs 102–107, 42 min, 2026-12-11): 487 stop candidates, 7 with a prompt LYSO event (0.012 expected
 by chance), 1 with all four corners: run 105 event 18338, s = 1,287,853 ADC × ns in crystal 400 (the P corner). The

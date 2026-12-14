@@ -18,6 +18,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 
+# ROOT's Minuit2 here is built with MPI: at the first fit, MPI's hardware scan (hwloc) probes this machine's X
+# servers for graphics cards and prints "Invalid MIT-MAGIC-COOKIE-1 key" (harmless). Its gl plugin is not needed.
+os.environ.setdefault("HWLOC_COMPONENTS", "-gl")
+
 import ROOT
 
 ROOT.gROOT.SetBatch(True)

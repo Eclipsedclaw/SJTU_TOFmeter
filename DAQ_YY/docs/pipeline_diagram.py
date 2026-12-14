@@ -63,7 +63,7 @@ CARDS = {
         ("1c", "Layer, neighbour times", "quoted only, never applied", True),
         ("1d", "Physical hits", "x, y, z, t, signal: as measured"),
         ("1e", "Event tags", "single, adjacent, multi, partial"),
-        ("1f", "Paddle plots", "resolutions, hit and heat maps"),
+        ("1f", "Paddle plots", "resolutions, heat maps"),
         ("1g", "Constants run by run", "--multi: drifts between runs"),
     ]),
     "muons": ("L2", "Muons", "L2/muons/run_muons.py", "…/L2/muons", "one run or runs together", [
@@ -75,10 +75,10 @@ CARDS = {
     ]),
     "slow": ("L2", "Slow muons", "L2/slow_muons/slow_muon_…py", "…/L2/slow_muons", "one run or runs together", [
         ("2f", "Late minus early", "the fast muons' peak mirrored"),
-        ("2g", "Against Geant4", "EXPACS, Guan; concrete", True),
+        ("2g", "Against Geant4", "EXPACS, Guan; no concrete", True),
     ]),
     "trident": ("L2", "Trident search", "L2/trident/run_trident.py", "…/L2/trident", "one run or runs together", [
-        ("2h", "Classes", "pileup, single, dense, edge …"),
+        ("2h", "Classes", "late hit, single, dense, edge …"),
         ("2i", "Event pages", "kept groups, cut-flow examples"),
     ]),
     "L3": ("L3", "Physics", "L3/ (to come)", "physics results", "from L2's results", [

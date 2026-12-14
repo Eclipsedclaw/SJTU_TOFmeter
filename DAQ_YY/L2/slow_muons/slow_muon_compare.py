@@ -8,7 +8,8 @@ give an energy spectrum, but slow muons leave a mark: the measurement error spre
 both sides of the fast muons' peak, while slow muons can only arrive LATE. The late side minus the mirrored early
 side counts them. This script compares that count, window by window, with Geant4 simulations of the setup
 (SJTU_TOFmeter simulation, scripts/slow_muon_tof.sh: sea-level muons, EXPACS or Guan spectrum, the lead roof and
-walls, concrete above for the building), passed through the same selection and blurred with the measured resolution.
+walls; by default no concrete above, the building's effect being unknown), passed through the same selection and
+blurred with the measured resolution.
 
 Data (L1 results of ../../L1/run_l1.py, only read; the tracks fitted as L2 muons fits them,
 ../../common/tracking.py): the clean tracks (one paddle per layer, every hit within 3 sigma of its paddle) with
@@ -19,10 +20,10 @@ the middle layer, both crossed by the primary muon, and zenith < --theta-max; it
 going down at v <= c), blurred with the data's resolution in two ways: a Gaussian of the data's robust sigma, and
 the data's own early side mirrored (the resolution as measured, tails included). Each simulation is scaled to the
 number of data tracks, so only the SHAPE (the share of late arrivals) is compared; the absolute rates are printed
-apart (they also test the concrete above).
+apart.
 
 Usage:
-    python3 slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/run00073
+    python3 slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/raw/run00073
     python3 slow_muon_compare.py RUN --sim expacs_c60=/data/data/jiancheng/SJTU_TOFmeter-work/output/slow_muon_tof/expacs_c60
     python3 slow_muon_compare.py RUN --min-mip-middle 1.8    # only tracks with >= 1.8 MIP in the middle layer
     python3 slow_muon_compare.py --multi 73-76               # several runs as one data set (their L1 results)
@@ -58,7 +59,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 SIM_DIR = "/data/data/jiancheng/SJTU_TOFmeter-work/output/slow_muon_tof"
-DEFAULT_SIMS = ["expacs_c60", "guan_c60", "expacs_c0", "guan_c0"]
+DEFAULT_SIMS = ["expacs_c0", "guan_c0"]          # no concrete: its effect is unknown (2026-12-11); _c60 with --sim
 WINDOWS = [(1, 2), (2, 3), (3, 4), (4, 6)]      # in units of the data's robust sigma
 FIT_FROM = 1                                    # the fit of a uses WINDOWS[1:] (2-6 sigma), where the simulated slow
                                                 # muons are; 1-2 sigma is shown apart (the resolution's own skew)
@@ -84,7 +85,7 @@ def run_tracks(run):
     """The run's tracks as L2 muons fits them, from its L1 hits and calibration."""
     l1 = mc.l1_of(run)
     info1 = mc.read_info(os.path.join(l1, mc.L1_FILE))
-    calib = mc.read_json(info1.get("calibration") or os.path.join(l1, mc.CALIB_FILE))
+    calib = mc.read_json(mc.calibration_of(l1, info1))
     return tracking.run_tracks(l1, mc.setup_of(mc.l0_of(run)), calib, 0)[0]
 
 
@@ -232,6 +233,13 @@ def resolutions(sigma, early):
 def run(runs, out, sims, threshold, theta_max, center="pair", min_mip=0.0):
     """runs: one run folder, or several (--multi) taken as one data set."""
     runs = [runs] if isinstance(runs, str) else list(runs)
+    setups = [mc.setup_of(mc.l0_of(r)) for r in runs]
+    if len({st.name for st in setups}) > 1:
+        sys.exit("ERROR: the runs were analysed with different setups (" + ", ".join(sorted({st.name for st in setups}))
+                 + "): give runs of one setup")
+    if len(setups[0].layers) != 2:           # tof_ns runs from the highest to the lowest point; the simulation and the
+        sys.exit(f"ERROR: the slow-muon comparison is built for two layers (top -> middle times and the simulation's "
+                 f"top -> middle delays); the setup {setups[0].name} has {len(setups[0].layers)}")
     os.makedirs(os.path.join(out, "plots"), exist_ok=True)
     infos = [mc.read_info(os.path.join(mc.l0_of(r), mc.L0_FILE)) for r in runs]
     span = sum(i["span_ns"] for i in infos) * 1e-9

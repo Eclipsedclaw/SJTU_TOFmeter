@@ -124,7 +124,8 @@ def measure(W, nsamps, ref, sign, ps):
     if mhz > 0:
         W = lowpass(W, mhz, str(ps["lowpass_kind"]))
     base = W[:, :nb].mean(axis=1)
-    slope = W[:, nb - 30:nb].mean(axis=1) - W[:, :30].mean(axis=1)
+    m = min(30, nb // 2)                          # the last and the first 30 samples; halves of a shorter window
+    slope = W[:, nb - m:nb].mean(axis=1) - W[:, :m].mean(axis=1)
 
     y = sign * (W - base[:, None])
     y_time = y if (mhz <= 0 or ps["lowpass_timing"]) else sign * (raw - base[:, None])
@@ -176,7 +177,8 @@ def measure(W, nsamps, ref, sign, ps):
     e0 = np.where(np.isfinite(edge), np.floor(np.nan_to_num(edge)).astype(np.int64), ref)
     c0, c1 = int(ps["charge_window"][0]), int(ps["charge_window"][1])
     cmean, ccount = window_mean(e0 + c0, e0 + c1)
-    charge = np.where(np.isfinite(edge), cmean * ccount * mc.NS_PER_SAMPLE, np.nan)
+    # NaN when the record ends inside the window (short records of a small pulse_post): no part-window charge
+    charge = np.where(np.isfinite(edge) & (ccount >= c1 - c0), cmean * ccount * mc.NS_PER_SAMPLE, np.nan)
 
     with np.errstate(invalid="ignore"):       # -inf - -inf where a record has ended
         d4 = sm[:, 4:] - sm[:, :-4]
@@ -419,7 +421,7 @@ def main():
     ap.add_argument("--files", default=None,
                     help="Only these files of the run, by file number, e.g. 0 or 0-2 (default: all)")
     ap.add_argument("--out", default=None,
-                    help="L0 folder (default: runNNNNN/L0, or runNNNNN_L0 beside a run folder that cannot be "
+                    help="L0 folder (default: runNNNNN/L0, or runNNNNN_analysis/L0 beside a run folder that cannot be "
                          "written)")
     ap.add_argument("--setup", default=None,
                     help="Setup file (default: the one in ../setups valid for the run's date)")
@@ -470,9 +472,10 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             sys.exit(f"ERROR: no <run>.conf with pulse_pre next to {path}; give it with --pulse-pre")
         pulse_pre = conf.pulse_pre
     ref = 2 * pulse_pre
-    if ref + int(ps["baseline_end"]) < 40:
-        sys.exit(f"ERROR: pulse_pre {pulse_pre} leaves fewer than 40 samples before the trigger for the "
-                 f"baseline; take runs with pulse_pre >= 30")
+    n_base = ref + int(ps["baseline_end"])     # samples in the baseline window (0 .. trigger sample + baseline_end)
+    if n_base < 20:                            # 20 (40 ns) since 2026-12-10, for the runs with pulse_pre 20 (the user)
+        sys.exit(f"ERROR: pulse_pre {pulse_pre} leaves {max(n_base, 0)} samples (fewer than 20) before the trigger "
+                 f"for the baseline; take runs with pulse_pre >= 20")
     files = list(files) if files else [path]
     trees = mc.channel_chains(files)        # {channel: TChain of its tree through the run's files, in order}
     if not trees:
@@ -498,6 +501,9 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             report(f"WARNING     : trigmode {conf.trigmode}: this analysis was checked on self-trigger "
                    f"runs (trigmode 0) only; the trigger is assumed at sample 2 x pulse_pre")
     report(f"Trigger     : ttt refers to sample {ref} of each record (2 x pulse_pre {pulse_pre})")
+    if n_base < 40:
+        report(f"Note        : baseline from only {n_base} samples ({2 * n_base} ns; 40 or more before 2026-12-10): "
+               f"pulse_pre {pulse_pre}, a little more baseline noise in the heights and times")
     if float(ps["lowpass_mhz"]) > 0:
         report(f"Filter      : {ps['lowpass_kind']} low-pass at {float(ps['lowpass_mhz']):g} MHz, zero phase; pulse time "
                f"from the {'filtered' if ps['lowpass_timing'] else 'raw'} samples; baseline noise from the raw samples")
@@ -518,9 +524,15 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
     if missing:
         report(f"WARNING     : in the setup but not in the file: " +
                ", ".join(f"ch{c} ({setup.channel_label(c)})" for c in missing))
-    if unmapped:
-        report(f"Note        : in the file but not in the setup (measured, not used later): " +
-               ", ".join(f"ch{c}" for c in unmapped))
+    unmapped_records = {}
+    if unmapped:                        # e.g. the LYSO corners (setup [[detectors]]): counted, not measured here
+        det = {c: f"{name} {ro}" for name, m in getattr(setup, "detectors", {}).items() for ro, c in m.items()}
+        for c in unmapped:
+            t = trees.pop(c)
+            unmapped_records[c] = int(t.GetEntries())
+            t.Reset()
+        report(f"Note        : in the file but not a paddle end of the setup, so not measured (records): " +
+               ", ".join(f"ch{c}{' ' + det[c] if c in det else ''} ({unmapped_records[c]})" for c in unmapped))
     boards = sorted({mc.channel_board(c) for c in trees})
     if len(boards) > 1 and conf is not None and conf.ctrlmode != 3:
         report(f"WARNING     : {len(boards)} boards but ctrlmode {conf.ctrlmode}: their clocks did not start "
@@ -556,6 +568,11 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
     bar.close()
 
     data = {k: np.concatenate([c[k] for c in columns]) for k in columns[0]}
+    for chid in chids:                  # records of a channel come in time order; a step back = a ttt reset
+        back = int((np.diff(data["ttt"][data["channel"] == chid]) < 0).sum())
+        if back:
+            report(f"WARNING     : ch{chid}: ttt goes back {back} time(s) inside the run (a counter reset?): "
+                   "events across it would be built from records of different times")
     origin = int(data["ttt"].min()) if len(data["ttt"]) else 0
     offsets = np.array([setup.time_offset(int(c)) for c in data["channel"]])
     edge_rel = np.where(np.isfinite(data["edge"]), data["edge"] - ref, 0.0)
@@ -609,8 +626,8 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
     report()
     report(f"Run time    : {span_ns * 1e-9:.3f} s from the first to the last waveform "
            f"(daqruntime {conf.daqruntime if conf else '?'} s)")
-    head = (f"{'channel':<9}{'paddle':<10}{'thr':>5}{'records':>9}{'used':>7}{'rate Hz':>9}{'noise':>7}"
-            f"{'low':>5}{'short':>6}{'edge?':>6}{'sat':>5}{'pileup':>7}{'slope':>6}{'noisy':>6}{'nofit':>6}"
+    head = (f"{'channel':<9}{'paddle':<10}{'thr':>5}{'records':>10}{'used':>8}{'rate Hz':>9}{'noise':>8}"
+            f"{'low':>8}{'short':>8}{'edge?':>8}{'sat':>8}{'pileup':>8}{'slope':>8}{'noisy':>8}{'nofit':>8}"
             f"{'height':>8}{'rms':>6}{'dead %':>7}")
     report(head)
     report("-" * len(head))
@@ -633,10 +650,10 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             "median_baseline_rms": float(np.median(rms)) if len(rms) else None, "dead_percent": dead,
             "timing": per_channel[chid]["timing"],
         }
-        report(f"ch{chid:<7}{setup.channel_label(chid):<10}{thr if thr is not None else '-':>5}{sel.sum():>9}"
-               f"{used.sum():>7}{rate:>9.2f}{cnt(mc.FLAG_NOISE):>7}{cnt(mc.FLAG_LOW):>5}{cnt(mc.FLAG_SHORT):>6}"
-               f"{cnt(mc.FLAG_NO_EDGE):>6}{cnt(mc.FLAG_SATURATED):>5}{cnt(mc.FLAG_PILEUP):>7}"
-               f"{cnt(mc.FLAG_SLOPE):>6}{cnt(mc.FLAG_NOISY):>6}{cnt(mc.FLAG_NO_FIT):>6}"
+        report(f"ch{chid:<7}{setup.channel_label(chid):<10}{thr if thr is not None else '-':>5}{sel.sum():>10}"
+               f"{used.sum():>8}{rate:>9.2f}{cnt(mc.FLAG_NOISE):>8}{cnt(mc.FLAG_LOW):>8}{cnt(mc.FLAG_SHORT):>8}"
+               f"{cnt(mc.FLAG_NO_EDGE):>8}{cnt(mc.FLAG_SATURATED):>8}{cnt(mc.FLAG_PILEUP):>8}"
+               f"{cnt(mc.FLAG_SLOPE):>8}{cnt(mc.FLAG_NOISY):>8}{cnt(mc.FLAG_NO_FIT):>8}"
                f"{(np.median(h) if len(h) else float('nan')):>8.0f}{(np.median(rms) if len(rms) else float('nan')):>6.1f}"
                f"{dead:>7.2f}")
     report()
@@ -691,6 +708,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         "board_offsets_ns": setup.board_offsets, "channel_offsets_ns": setup.channel_offsets,
         "conf": conf.summary() if conf else None, "channels": summary,
         "missing_channels": missing, "unmapped_channels": unmapped,
+        "unmapped_records": {str(c): n for c, n in unmapped_records.items()},
     })
     mc.write_info(pulses_path, info)
     with open(os.path.join(out, "pulses_summary.txt"), "w", encoding="utf-8") as f:

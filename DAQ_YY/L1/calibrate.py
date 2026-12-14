@@ -134,7 +134,7 @@ def calibrate_paddle(p, hits, setup, shared=None):
             v_err = v * math.sqrt(var_w) / width if var_w > 0 else float("nan")
         off_err = (math.sqrt(cov[0, 0]) if shared is not None else
                    0.5 * math.sqrt(cov[0, 0] + cov[1, 1] + 2 * cov[0, 1])) if np.isfinite(cov).all() else float("nan")
-        ok = 5.0 <= v <= 30.0 and 0.02 <= fit["sigma"] < 0.5 * width
+        ok = 5.0 <= v <= 30.0 and 0.021 < fit["sigma"] < 0.5 * width     # sigma on box_fit's 0.02 ns limit: failed
         if ok:
             out.update({
                 "tdiff_status": how,
@@ -147,7 +147,7 @@ def calibrate_paddle(p, hits, setup, shared=None):
     if not ok:
         max_dt = r1
         why = (f"only {len(td)} two-end hits (min_hits {cs['min_hits']})" if len(td) < int(cs["min_hits"])
-               else "fit failed or gave an implausible speed")
+               else "fit failed, or gave an implausible speed or a sigma on the fit's 20 ps limit")
         out.update({
             "tdiff_status": f"default: {why}",
             "tdiff_offset_ns": float(np.median(td)) if len(td) else 0.0, "tdiff_offset_err_ns": float("nan"),
@@ -374,6 +374,27 @@ def tof_offsets(H, E, setup, cal):
     return out
 
 
+def timing_quality(cal, setup, pinfo):
+    """Mark the paddles whose times are not good enough for a time of flight: cal[name]['timing_poor'], with the
+    reasons in 'timing_note'. A channel with a slow rising edge (its template's 20 % point comes slow_edge_ns or
+    more later after the edge's start than the median channel's, from L0's pulse templates, no muon values: its
+    times come that much late), or a tA - tB box fit with sigma above poor_sigma_ns by more than twice its error
+    (a short run's noisy fit is not enough). The hits stay as measured;
+    L2 leaves tracks through such paddles out of the time of flight."""
+    st = {int(k): (v.get("timing") or {}).get("template_start_ns") for k, v in pinfo.get("channels", {}).items()}
+    st = {k: v for k, v in st.items() if v is not None and np.isfinite(v)}
+    med = float(np.median(list(st.values()))) if st else float("nan")
+    slow, poor = float(setup.calibration["slow_edge_ns"]), float(setup.calibration["poor_sigma_ns"])
+    for p in setup.paddles:
+        c = cal[p.name]
+        why = [f"slow edge {end} (+{med - st[ch]:.1f} ns)" for end, ch in sorted(p.channels.items())
+               if ch in st and med - st[ch] >= slow]
+        s, e = float(c.get("tdiff_sigma_ns") or 0.0), float(c.get("tdiff_sigma_err_ns") or 0.0)
+        if str(c.get("tdiff_status", "")).startswith("fitted") and s - 2.0 * (e if np.isfinite(e) else 0.0) > poor:
+            why.append(f"box fit sigma {s:.2f} ± {e:.2f} ns > {poor:g} ns")   # by more than 2 errors, not by noise
+        c["timing_poor"], c["timing_note"] = bool(why), "; ".join(why)
+
+
 def neighbour_times(H, setup, cal):
     """t(q) - t(p) of the two-end hits of one event in two paddles side by side (p before q in the setup).
     Both lie at the same height, so one particle crossing both (or a shower) gives the same time whatever
@@ -404,12 +425,21 @@ def neighbour_times(H, setup, cal):
                      "robust_sigma_ns": rsig,
                      "offsets_subtracted_ns": 0.5 * sum(setup.time_offset(c) for c in q.channels.values())
                      - 0.5 * sum(setup.time_offset(c) for c in p.channels.values())})
-    same = [r["median_ns"] for r in rows if not r["cross_board"] and r["n"] >= 5]
-    spread = float(np.std(same, ddof=1)) if len(same) > 2 else float("nan")
-    for r in rows:
-        if r["cross_board"]:
-            err = math.hypot(r["median_err_ns"], spread if np.isfinite(spread) else 0.0)
-            r["pull"] = r["median_ns"] / err if err > 0 else float("nan")
+    same = np.array([r["median_ns"] for r in rows if not r["cross_board"] and r["n"] >= 5])
+    # robust spread (1.4826 x MAD): a paddle with its own delay must not widen it
+    spread = float(1.4826 * np.median(np.abs(same - np.median(same)))) if len(same) > 2 else float("nan")
+    for r in rows:                                   # every pair is tested, on one board or two
+        err = math.hypot(r["median_err_ns"], spread if np.isfinite(spread) else 0.0)
+        r["pull"] = r["median_ns"] / err if err > 0 and r["n"] >= 5 else float("nan")
+    # an off pair is blamed on the later paddle when it is off against both neighbours or has poor timing
+    off = [r for r in rows if np.isfinite(r["pull"]) and abs(r["pull"]) >= 3]
+    late = [r["q"] if r["median_ns"] > 0 else r["p"] for r in off]
+    for r, name in zip(off, late):
+        other = r["p"] if name == r["q"] else r["q"]
+        if late.count(name) >= 2 or (cal.get(name) or {}).get("timing_poor"):
+            r["blame"] = f"{name} late"
+        elif (cal.get(other) or {}).get("timing_poor"):
+            r["blame"] = f"{other} early"
     return {"pairs": rows, "same_board_spread_ns": spread}
 
 
@@ -426,11 +456,18 @@ def report_neighbours(nb, report):
         report(f"  {r['p'] + '|' + r['q']:<12}{b:>8}{r['n']:>8}{r['median_ns']:>+11.3f}{r['median_err_ns']:>7.3f}"
                f"{mc.to_ps(r['robust_sigma_ns']):>13.0f}{r['offsets_subtracted_ns']:>+12.3f}")
     spread = nb["same_board_spread_ns"]
-    report(f"  spread of the same-board medians (the paddles' own delays): "
+    report(f"  spread of the same-board medians (the paddles' own delays; 1.4826 x their median absolute deviation): "
            + (f"{spread:.3f} ns" if np.isfinite(spread) else "too few pairs"))
     for r in nb["pairs"]:
-        if r["cross_board"] and np.isfinite(r.get("pull", float("nan"))):
-            verdict = "agrees" if abs(r["pull"]) < 3 else "WARNING: off, check the board offset"
+        pull = r.get("pull", float("nan"))
+        if np.isfinite(pull) and (r["cross_board"] or abs(pull) >= 3):
+            if abs(pull) < 3:
+                verdict = "agrees"
+            elif r.get("blame"):
+                verdict = f"WARNING: off: {r['blame']} (that paddle's own delay, not the board)"
+            else:
+                verdict = ("WARNING: off, check the board offset" if r["cross_board"]
+                           else "WARNING: off: one of the two paddles has its own delay")
             report(f"  {r['p']}|{r['q']} (boards {'+'.join(map(str, r['boards_p']))}|"
                    f"{'+'.join(map(str, r['boards_q']))}): {r['median_ns']:+.3f} ns = {r['pull']:+.1f} x (error and "
                    f"same-board spread): {verdict}")
@@ -550,6 +587,7 @@ def run(folder, l0, setup_path=None):
                 paddles[p.name]["tdiff_sigma_cfd_ns"] = fc["sigma"]
                 paddles[p.name]["tdiff_sigma_cfd_err_ns"] = float(fc["err"][2])
     bar.update(1, "second pass")
+    timing_quality(paddles, setup, pinfo)
     tof = tof_offsets(H, E, setup, paddles)
     neighbours = neighbour_times(H, setup, paddles)
     channels = muon_peaks(H, E, setup, paddles, thresholds, all_hits)
@@ -605,10 +643,16 @@ def run(folder, l0, setup_path=None):
         gain = c.get("gain_ratio_A_over_B")
         status = "; ".join(s for s in (c["tdiff_status"] if c["tdiff_status"] != "fitted" else "",
                                        c["attenuation_status"] if c["attenuation_status"] != "fitted" else "",
-                                       c["mip_status"] if c["mip_status"] != "fitted" else "") if s) or "all fitted"
+                                       c["mip_status"] if c["mip_status"] != "fitted" else "",
+                                       "poor timing: " + c["timing_note"] if c.get("timing_poor") else "") if s) \
+            or "all fitted"
         report(f"{p.name:<9}{c['n_hits']:>6}{c['tdiff_offset_ns']:>11.3f}{mc.to_ps(c['tdiff_sigma_ns']):>10.0f}"
                f"{v_txt:>14}{c['position_sigma_cm']:>8.2f}{(f'{lam:.0f}' if lam else '-'):>11}"
                f"{(f'{gain:.2f}' if gain else '-'):>7}{mip_txt:>13}  {status}")
+    poor = [f"{n} ({c['timing_note']})" for n, c in paddles.items() if c.get("timing_poor")]
+    if poor:
+        report("Poor timing (hits kept as measured; L2 leaves the tracks through these paddles out of the time of "
+               "flight): " + ", ".join(poor))
     report()
     report("Speed, offset, resolution and attenuation fitted on:")
     for p in setup.paddles:

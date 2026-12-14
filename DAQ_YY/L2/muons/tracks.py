@@ -73,6 +73,21 @@ AVERAGED = ("v_eff_cm_per_ns", "tdiff_offset_ns", "tdiff_sigma_ns", "position_si
             "mip_adc", "mip_width_adc", "attenuation_cm", "log_ratio_offset", "gain_ratio_A_over_B")
 
 
+def share_poor(calibs):
+    """Several runs: a paddle with poor timing (L1) in any of them is poor in all of them, so the data leave out the
+    same paddles as the toy, A_eff and the simulation (mean calibration); a short run may not measure it at all."""
+    poor = {}
+    for c in calibs:
+        for n, p in c["paddles"].items():
+            if (p or {}).get("timing_poor"):
+                poor.setdefault(n, p.get("timing_note", ""))
+    for c in calibs:
+        for n, note in poor.items():
+            p = c["paddles"].setdefault(n, {})
+            if not p.get("timing_poor"):
+                p.update(timing_poor=True, timing_note=note)
+
+
 def mean_calibration(calibs):
     """One calibration for several runs: every paddle's constants averaged over the runs, weighted by the run's
     two-end hits of that paddle (one run: its own calibration)."""
@@ -91,6 +106,8 @@ def mean_calibration(calibs):
             ok = np.isfinite(vals) & (w > 0)
             merged[key] = float(np.average(vals[ok], weights=w[ok])) if ok.any() else rows[0].get(key)
         merged["n_hits"] = int(w.sum())
+        merged["timing_poor"] = any(r.get("timing_poor") for r in rows)           # poor in any run: poor
+        merged["timing_note"] = next((r.get("timing_note") for r in rows if r.get("timing_poor")), "")
         out["paddles"][name] = merged
     for chid in calibs[0].get("channels", {}):
         rows = [c.get("channels", {}).get(chid, {}) for c in calibs]
@@ -134,7 +151,7 @@ def map_check(cols, toy, setup, calib):
         axis = axes.pop()
         coord = f"{axis}_{L.name}"
         for M in setup.layers:
-            if M is L or len(M.paddles) < 2:
+            if M is L or len(M.paddles) < 2 or {q.axis for q in M.paddles} == {axis}:   # parallel: M's order is not along L
                 continue
             for method in ("timing", "light"):
                 if method == "timing":
@@ -148,7 +165,7 @@ def map_check(cols, toy, setup, calib):
                 d_m, d_e, t_m, names = [], [], [], []
                 for q in M.paddles:
                     sel = ok & (cols[f"paddle_{M.name}"] == q.index) & np.isfinite(data)
-                    tsel = toy[f"paddle_{M.name}"] == q.index
+                    tsel = (toy[f"paddle_{M.name}"] == q.index) & (toy[f"paddle_{L.name}"] >= 0)   # toy muons that cross L
                     if sel.sum() < 5 or not tsel.any():
                         continue
                     m, e = weighted_mean(data[sel])
@@ -199,9 +216,10 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
         if info.get("setup", {}).get("name") != setup.name:
             sys.exit(f"ERROR: {l0} was analysed with setup {info.get('setup', {}).get('name')}, the first run with "
                      f"{setup.name}: give runs of one setup")
-    calib_paths = calib_paths or [i1.get("calibration") or os.path.join(l1, mc.CALIB_FILE)
-                                  for i1, l1 in zip(infos1, l1s)]
+    calib_paths = calib_paths or [mc.calibration_of(l1, i1) for i1, l1 in zip(infos1, l1s)]
     calibs = [mc.read_json(p) for p in calib_paths]
+    if len(calibs) > 1:
+        share_poor(calibs)
     spans = [i["span_ns"] * 1e-9 for i in infos0]
     span_s = float(sum(spans))
     nl = len(setup.layers)

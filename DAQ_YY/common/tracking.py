@@ -12,6 +12,7 @@ The straight-track reconstruction of the paddle muon analysis, from L1's physica
                    point, the line fit, angles, path, time of flight, speed
 """
 
+import itertools
 import math
 import os
 
@@ -43,8 +44,25 @@ def track_points(Hh, setup, calib):
     return out
 
 
-def layer_point(idx, H, T, setup):
-    """One point for the two-end hits `idx` of one layer in one event, and its flags."""
+def best_picks(lis, H, T, setup):
+    """{layer index: group} for the layers whose hits form groups apart (AMBIGUOUS): with three layers or more the
+    combination giving the smallest chi2 of the line fit; with two any line fits, so {} (the biggest group)."""
+    amb = {L.index: len(mc.neighbour_groups(li, H["paddle"], T["t"], T["hgeo"], setup)) for L, li in lis}
+    amb = {k: g for k, g in amb.items() if g > 1}
+    best, low = {}, np.inf
+    for combo in (itertools.islice(itertools.product(*[range(g) for g in amb.values()]), 256)
+                  if amb and len(lis) >= 3 else ()):
+        P = [layer_point(li, H, T, setup, dict(zip(amb, combo)).get(L.index))[0] for L, li in lis]
+        A = {k: np.array([[p[k] if np.isfinite(p[k]) else 1.0 for p in P]]) for k in ("x", "y", "z", "sx", "sy")}
+        chi2 = float(mc.fit_lines(A["x"], A["y"], A["z"], A["sx"], A["sy"])["chi2"][0])
+        if chi2 < low:
+            best, low = dict(zip(amb, combo)), chi2
+    return best
+
+
+def layer_point(idx, H, T, setup, pick=None):
+    """One point for the two-end hits `idx` of one layer in one event, and its flags; pick = the group to use
+    (default: the biggest)."""
     if len(idx) == 1:
         i = idx[0]
         return {k: T[k][i] for k in ("x", "y", "z", "sx", "sy", "u", "u_meas", "u_inside", "t", "uamp", "hgeo",
@@ -54,7 +72,7 @@ def layer_point(idx, H, T, setup):
     flags = mc.TRACK_ADJACENT if any(len(g) > 1 for g in groups) else 0
     if len(groups) > 1:
         flags |= mc.TRACK_AMBIGUOUS
-    best = max(groups, key=lambda g: sum(T["hgeo"][j] for j in g))
+    best = groups[pick] if pick is not None else max(groups, key=lambda g: sum(T["hgeo"][j] for j in g))
     w = np.array([T["hgeo"][j] for j in best])
     w = w / w.sum()
     pt = {k: float(np.sum(w * np.array([T[k][j] for j in best]))) for k in ("x", "y", "z", "u", "u_meas", "u_inside",
@@ -102,14 +120,17 @@ def run_tracks(l1, setup, calib, run_index):
             per_layer[f"{k}_{layer.name}"] = np.full(n, np.nan)
     pts = {k: [] for k in ("run", "event", "track", "layer", "paddle", "hit", "x", "y", "z", "u", "u_meas",
                            "u_inside", "hgeo", "used")}
+    poor = [bool((calib.get("paddles", {}).get(p.name) or {}).get("timing_poor")) for p in setup.paddles]
+    used_by = [dict() for _ in range(n)]
     bar = mc.Progress(f"Tracks ({os.path.basename(mc.run_folder_of(l1) or l1)})", max(n, 1))
     for row, e in enumerate(cols["event"]):
         idx = by_event.get(int(e), [])
-        for layer in setup.layers:
-            li = [i for i in idx if Hh["layer"][i] == layer.index]
-            if not li:
-                continue
-            pt, fl, used = layer_point(li, Hh, T, setup)
+        lis = [(L, [i for i in idx if Hh["layer"][i] == L.index]) for L in setup.layers]
+        lis = [(L, li) for L, li in lis if li]
+        picks = best_picks(lis, Hh, T, setup)
+        for layer, li in lis:
+            pt, fl, used = layer_point(li, Hh, T, setup, picks.get(layer.index))
+            used_by[row][layer.index] = used
             for i in li:      # every two-end hit of this layer, at its own paddle
                 for k, v in (("run", run_index), ("event", int(e)), ("track", row), ("layer", layer.index),
                              ("paddle", int(Hh["paddle"][i])), ("hit", int(Hh["hit"][i])), ("x", T["x"][i]),
@@ -141,8 +162,12 @@ def run_tracks(l1, setup, calib, run_index):
         dz = Z[r, hi] - Z[r, lo]
         s = dz * np.sqrt(1 + fit["bx"] ** 2 + fit["by"] ** 2)
         tof = Tt[r, lo] - Tt[r, hi]
-        beta = s / (mc.C_CM_PER_NS * tof)
-        inv_beta = mc.C_CM_PER_NS * tof / s
+        for row in range(n):    # the time of flight uses the highest and the lowest layer: a poor paddle there
+            if any(poor[int(Hh["paddle"][j])] for L in {int(hi[row]), int(lo[row])} for j in used_by[row].get(L, [])):
+                cols["flags"][row] |= mc.TRACK_POOR_TIME
+        bad = (cols["flags"] & mc.TRACK_POOR_TIME) != 0
+        beta = np.where(bad, np.nan, s / (mc.C_CM_PER_NS * tof))
+        inv_beta = np.where(bad, np.nan, mc.C_CM_PER_NS * tof / s)
     cols.update({"ax": fit["ax"], "ay": fit["ay"], "z0": fit["z0"], "bx": fit["bx"], "by": fit["by"],
                  "theta_deg": theta, "phi_deg": phi,
                  "sigma_theta_deg": sig_theta, "chi2": fit["chi2"], "ndf": fit["ndf"].astype(np.int32),

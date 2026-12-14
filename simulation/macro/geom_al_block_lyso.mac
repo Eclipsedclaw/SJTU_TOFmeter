@@ -1,0 +1,24 @@
+### The lab setup of 2026-12-10 (the user; DAQ_YY/setups/three_layer_2026-12-10.toml, sheet objects): an aluminium block
+### of 20 x 20 x 4 cm right under the Al plate that holds the middle TOF (Al2, its bottom face at z = 37.5 cm), i.e. at
+### z = 33.5 to 37.5 cm, and 2 cm below the block the LYSO panel of macro/panel_lyso.mac (20 x 20 pixels of
+### 6.25 x 6.25 x 3 mm on a 6.33 mm pitch, ESR between and over them, a 0.1 mm Al cover on top: 126.88 mm square,
+### 3.18 mm thick) with its Al face at z = 31.5 cm: the pixels at z = 31.182 to 31.482 cm (centre 31.332 cm). All centred
+### at x = y = 0. The rest is the default geometry: the 10 cm lead roof and walls, the steel plate, the Al plates and
+### corner beams, the three TOF stations; no Si/YSO stack. In the DAQ_YY frame (z = 0 at the middle TOF's centre plane,
+### z = 40.1 cm here) the block lies at -6.6 to -2.6 cm and the LYSO pixels at -8.918 to -8.618 cm.
+### The block is TOFmeter's target (volume "Target": muons that stop in it end there, end_vol), the panel is the pixel
+### panel (/tof/czt/..., volumes LYSOPixel in LYSOPanel in LYSOFrame; czt_* columns of the events ntuple).
+### Use: after the kernel is initialised (TOFmeter does that before the macro it is given),
+###   /control/execute macro/geom_al_block_lyso.mac
+### then the source and the run. The LYSO's own Lu-176 needs --preinit macro/preinit_lyso.mac and /tof/intrinsic/ (see
+### macro/muonic_xray_lyso.mac). Check: /tof/det/print (the table of placed volumes); the placements are checked for
+### overlaps when the geometry is built (fCheckOverlaps).
+
+/tof/det/stack false
+/tof/target/enable true
+/tof/target/material G4_Al
+/tof/target/size 20 20 4 cm
+/tof/target/position 0 0 35.5 cm
+/control/execute macro/panel_lyso.mac
+/tof/czt/position 0 0 31.332 cm
+/update

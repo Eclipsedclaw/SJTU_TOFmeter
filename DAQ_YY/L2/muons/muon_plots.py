@@ -4,7 +4,7 @@ muon_plots.py  -  L2 muons, step 2: the muon plots and summary
 
 Draws the plots of the muon reconstruction (one plot per file, in plots/) and
 writes muons_summary.txt (the main numbers, then tracks_summary.txt). Reads
-tracks.root (step 1), its mean calibration, and L1's hits of the runs.
+tracks.root (step 1) and its mean calibration.
 
 Usage:
     python3 muon_plots.py /path/to/run00073/L2/muons
@@ -12,14 +12,20 @@ Usage:
 
 Plots (plots/<name>.png):
     coincidences_<a>_<b>   tracks per paddle pair, measured and expected (toy)
-    track_tdiff            tA - tB of every paddle for the hits of single tracks, against the toy
     tracks_3d              every track in 3D: its fitted line and the hit points it went through, over the
-                           paddles (PNG at 300 dpi, and tracks_3d.gif: the view turning once around)
+                           paddles (PNG at 300 dpi)
     zenith, azimuth        track angles against the toy expectation
     tof_residual           measured time of flight minus s / c (no time offsets applied)
     beta                   beta of the tracks over its whole range, shaded where no particle going
-                           down can be, against the simulation of beta = 1 particles
-    energy_deposit         the tracks' signal per paddle as measured (ADC)
+                           down can be, against the Geant4 lead scan (EXPACS sea-level muons, tracks built like
+                           the data's, leadscan_compare.py) measured with the data's time resolution and scaled
+                           to the data's tracks
+    muon_energy            kinetic energy from each track's measured beta (as a muon, 0 < beta < 1), E dJ/dE in
+                           cm^-2 s^-1 (effective area from the toy) on log-log axes, against the Geant4 lead scan
+                           (leadscan_compare.py): its muons measured the same way, and its input (dashed: the
+                           EXPACS sea-level muons at the primary energy, above the lead roof)
+    muon_energy_dJdE       the same spectra as dJ/dE in cm^-2 s^-1 GeV^-1
+    energy_deposit_<layer> the tracks' signal per paddle as measured (ADC), one plot per layer
     energy_deposit_sim     simulation: the energy muons lose in the paddles (MeV, known values)
 """
 
@@ -44,11 +50,13 @@ from muon_common import (INK, INK2, MUTED, GRID, AXIS, SURFACE, CATEGORICAL, FIT
 import tracks as tk  # noqa: E402
 
 DATA_COLOR = INK
-MAX_3D_TRACKS = 40000      # tracks_3d draws at most this many (a random sample beyond: more only hide each other)
+MAX_3D_TRACKS = 2000       # tracks_3d draws at most this many (a random sample beyond: more only hide each other)
+PADDLE_COLORS = CATEGORICAL[:7] + ["#555555", "#8c564b"]   # nine distinct colours (CATEGORICAL 1 and 7 look alike)
+MUON_MASS = 105.658        # MeV (as in correction_model.py): muon_energy turns a measured speed into a kinetic energy
 
 
 class Context(mc.PlotContext):
-    """tracks.root of step 1, its mean calibration, and the runs' L1 hits of single tracks (track_tdiff)."""
+    """tracks.root of step 1 and its mean calibration."""
 
     def __init__(self, folder, setup_path=None):
         tp = mc.need_file(folder, mc.TRACKS_FILE, "tracks.py")
@@ -59,25 +67,9 @@ class Context(mc.PlotContext):
         self.toy = mc.read_tree(tp, "toy") if self.tinfo.get("expected") else None
         self.Pts = mc.read_tree(tp, "points")
         cal = os.path.join(folder, tk.MEAN_CALIB)
-        self.calib = mc.read_json(cal if os.path.isfile(cal) else self.tinfo["calibrations"][0])
+        self.calib = mc.read_json(cal if os.path.isfile(cal) else mc.current_path(self.tinfo["calibrations"][0]))
         self.einfo = {}
-        l1s = self.tinfo.get("l1_folders", [])
-        self.n_runs = len(l1s)
-        parts, n_single = [], 0
-        for l1 in l1s:
-            hp = os.path.join(l1, mc.L1_FILE)
-            h = mc.read_tree(hp, "hits", ["event", "paddle", "kind", "tdiff_ns"])
-            ev = mc.read_tree(hp, "events", ["event", "tag"])
-            single = ev["tag"] == mc.TAG_SINGLE
-            n_single += int(single.sum())
-            row = np.searchsorted(ev["event"], h["event"])
-            h["single"] = (h["kind"] == mc.HIT_AB) & single[row]
-            parts.append(h)
-        self.H = {k: np.concatenate([p[k] for p in parts]) for k in ("paddle", "kind", "tdiff_ns", "single")} \
-            if parts else {"paddle": np.zeros(0, int), "kind": np.zeros(0, int), "tdiff_ns": np.zeros(0),
-                           "single": np.zeros(0, bool)}
-        self.single_ab = self.H["single"]
-        self.n_single = n_single
+        self.n_runs = len(self.tinfo.get("l1_folders", []))
         self.run = self.tinfo["run"]
         self.short = mc.short_run(self.run)
         self.span_s = self.tinfo["span_ns"] * 1e-9
@@ -85,88 +77,6 @@ class Context(mc.PlotContext):
 
 
 # ---- track plots ----
-
-def plot_track_tdiff(c):
-    """tA - tB of every paddle for the hits of tracks with one paddle per layer (two layers: the events with
-    exactly two two-end hits, one in each layer). A plain histogram per paddle, one row per layer, no fit.
-    Tracks through two layers cross a paddle mostly where the layers overlap, so the distribution is not the
-    flat box of all hits; the simulation (toy muons through the same paddles, true positions turned into
-    tA - tB with this run's v, offset and resolution) shows the shape working timing should give."""
-    from scipy.special import ndtr
-    s, H = c.setup, c.H
-    sel = c.single_ab
-    layers = [L for L in s.layers if any(p.both_ends for p in L.paddles)]
-    if not layers or not sel.any():
-        return
-    ncol = min(max(sum(p.both_ends for p in L.paddles) for L in layers), 3)   # at most 3 paddles per row
-    rows_of = [math.ceil(sum(p.both_ends for p in L.paddles) / ncol) for L in layers]
-    nrow = sum(rows_of)
-    half = max(p.length / c.calib["paddles"].get(p.name, {}).get("v_eff_cm_per_ns", 15.0)
-               + abs(c.calib["paddles"].get(p.name, {}).get("tdiff_offset_ns", 0.0)) for L in layers for p in L.paddles)
-    half = math.ceil(half + 2.0)
-    width = 0.25
-    bins = np.arange(-half, half + width / 2, width)
-    fig_h = 2.9 * nrow + 1.5
-    fig, axes = plt.subplots(nrow, ncol, figsize=(4.6 * ncol + 0.8, fig_h), sharex=True, sharey=True,
-                             squeeze=False)
-    fig.subplots_adjust(top=1 - 1.25 / fig_h, hspace=0.32, wspace=0.08)
-    for r, L in enumerate(layers):
-        paddles = [p for p in L.paddles if p.both_ends]
-        r0 = sum(rows_of[:r])
-        for k in range(rows_of[r] * ncol):
-            row = r0 + k // ncol
-            ax = axes[row, k % ncol]
-            if k >= len(paddles):
-                ax.set_visible(False)
-                continue
-            p = paddles[k]
-            td = H["tdiff_ns"][sel & (H["paddle"] == p.index)]
-            cal = c.calib["paddles"].get(p.name, {})
-            text = f"{len(td)} hits"
-            if str(cal.get("tdiff_status", "")).startswith("fitted"):
-                for i, edge in enumerate((cal["tdiff_lo_ns"], cal["tdiff_hi_ns"])):
-                    ax.axvline(edge, color=MUTED, lw=0.9, ls="--",
-                               label="the paddle's ends (box edges of the calibration)" if i == 0 else None)
-                text += f", resolution σ {mc.to_ps(cal['tdiff_sigma_ns']):.0f} ps"
-                toy = c.toy
-                if toy is not None and f"u_true_{L.name}" in toy and len(td):
-                    tsel = (toy[f"paddle_{L.name}"] == p.index) & (toy["multi"] == 0)
-                    t0 = -2.0 * toy[f"u_true_{L.name}"][tsel] / cal["v_eff_cm_per_ns"] + cal["tdiff_offset_ns"]
-                    w = toy["weight_hz"][tsel]
-                    if w.sum() > 0:   # expected per bin: each toy muon's Gaussian of width sigma, integrated
-                        cdf = (w[:, None] * ndtr((bins[None, :] - t0[:, None]) / cal["tdiff_sigma_ns"])).sum(0)
-                        expect = np.diff(cdf) * len(td) / w.sum()
-                        ax.stairs(expect, bins, fill=True, color=mc.EXPECTED_COLOR, alpha=0.10, lw=0)
-                        ax.stairs(expect, bins, color=mc.EXPECTED_COLOR, lw=1.3,
-                                  label="simulation: cos²θ muons through both layers, 100 % efficient,\n"
-                                        + ("this run's v, offset and σ; scaled to the data" if c.n_runs == 1 else
-                                           "the runs' mean v, offset and σ; scaled to the data"))
-                        shift = np.mean(td) - np.average(t0, weights=w)
-                        err = np.std(td) / math.sqrt(len(td))
-                        text += (f"\nmean, data - simulation: {shift:+.2f} ± {err:.2f} ns"
-                                 f"\n  (= {-0.5 * cal['v_eff_cm_per_ns'] * shift:+.1f} cm along the paddle)")
-            points(ax, td, bins, label="data: the paddle's hits in these events")
-            out = int((np.abs(td) > half).sum())
-            if out:
-                text += f"\n{out} beyond ±{half:g} ns"
-            note(ax, text, loc="upper right", align="left")
-            ax.set_title(f"{p.name} ({L.name} layer)", loc="left", fontsize=8.5, color=INK2)
-            if row == nrow - 1:
-                ax.set_xlabel("tA - tB (ns)")
-            if k % ncol == 0:
-                ax.set_ylabel(f"hits per {width:g} ns")
-    axes[0, 0].set_ylim(0, None)
-    mc.headroom(axes[0, 0], 1.6)
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper right", bbox_to_anchor=(0.985, 1 - 0.3 / fig_h), fontsize=7)
-    fig.text(0.125, 1 - 0.12 / fig_h, f"Time difference of the two ends in the tracks' hits: {c.short}", ha="left",
-             va="top", fontsize=9.5, color=INK)
-    fig.text(0.125, 1 - 0.42 / fig_h, f"{c.n_single} events with one two-end hit in each layer (L1 tag single).\n"
-             "A track must cross both layers, which overlap only near the paddles'\n"
-             "centres, so the hits gather there (all hits: a flat box, tdiff_resolution_<paddle>)", ha="left", va="top",
-             fontsize=8, color=INK2)
-    c.save(fig, "track_tdiff")
-
 
 def plot_coincidences(c, la, lb):
     exp = (c.tinfo.get("expected") or {}).get("pairs", {}) if c.has_tracks else {}
@@ -183,13 +93,20 @@ def plot_coincidences(c, la, lb):
             if key in exp:
                 X[i, j] = exp[key]["expected_count"]
     fig, ax = figure(1.4 * len(cols) + 2.8, 0.95 * len(rows) + 1.9)
-    im = ax.imshow(M, cmap=mc.SEQUENTIAL, vmin=0, vmax=max(M.max(), 1), aspect="auto")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(X > 0, M / X, np.nan)
+    if np.isfinite(ratio).any():          # the pattern of measured / toy shows the efficiency
+        from matplotlib.colors import LinearSegmentedColormap
+        cmap = LinearSegmentedColormap.from_list("ratio", [CATEGORICAL[1], "#ececec", CATEGORICAL[0]])
+        im = ax.imshow(ratio, cmap=cmap, vmin=0, vmax=2, aspect="auto")
+    else:
+        im = ax.imshow(M, cmap=mc.SEQUENTIAL, vmin=0, vmax=max(M.max(), 1), aspect="auto")
     for i in range(len(rows)):
         for j in range(len(cols)):
-            dark = M[i, j] > 0.55 * max(M.max(), 1)
+            dark = (abs(ratio[i, j] - 1) > 0.6) if np.isfinite(ratio[i, j]) else M[i, j] > 0.55 * max(M.max(), 1)
             text = f"{M[i, j]:.0f}"
             if np.isfinite(X[i, j]):
-                text += f"\nsimulation {X[i, j]:.1f}" + (f"\nratio {M[i, j] / X[i, j]:.2f}" if X[i, j] > 0 else "")
+                text += f"\ntoy {X[i, j]:.1f}" + (f"\nratio {M[i, j] / X[i, j]:.2f}" if X[i, j] > 0 else "")
             ax.text(j, i, text, ha="center", va="center", fontsize=7.5, color="#ffffff" if dark else INK)
     ax.set_xticks(range(len(cols)), [p.name for p in cols])
     ax.set_yticks(range(len(rows)), [p.name for p in rows])
@@ -199,13 +116,16 @@ def plot_coincidences(c, la, lb):
     for s in ax.spines.values():
         s.set_visible(False)
     cb = fig.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
-    cb.set_label("tracks measured", color=INK2)
+    cb.set_label("measured / toy" if np.isfinite(ratio).any() else "tracks measured", color=INK2)
     cb.outline.set_visible(False)
     flux = c.setup.flux
-    mc.title(ax, f"Tracks per paddle pair: {c.short}",
-             (f"simulation (known values): muons with I = I0 cos{'²' if flux['cos_power'] == 2 else '^' + format(flux['cos_power'], 'g')}θ, I0 = "
-              f"{flux['vertical_intensity']:g} /(m² s sr) (sea level, PDG),\nstraight through the setup's paddles, every "
-              f"paddle fully efficient, x the run time; ratio = measured / simulation") if exp else None)
+    mc.title(ax, f"Tracks per paddle pair: {c.short}")
+    if exp:
+        cp = flux["cos_power"]
+        mc.caption(ax, f"Cell: tracks measured, toy expectation, ratio. Toy: muons with I = I0 cos{'²' if cp == 2 else '^' + format(cp, 'g')}θ, "
+                       f"I0 = {flux['vertical_intensity']:g} /(m² s sr) (sea level, PDG), straight through the "
+                       "paddles, every crossing counted (no threshold, no efficiency), × the run time. A track through "
+                       "three layers counts in each of its pairs.")
     c.save(fig, f"coincidences_{la.name}_{lb.name}")
 
 
@@ -217,14 +137,13 @@ def box_faces(cx, cy, cz, sx, sy, sz):
                                         (1, 3, 7, 5))]
 
 
-def plot_tracks_3d(c, frames=72, fps=12):
+def plot_tracks_3d(c):
     """Every track in 3D: its fitted straight line and the hit point of each layer it was fitted through
-    (the points the track fit used: as measured, as in the hit maps, unless the setup's [tracks] points =
+    (the points the track fit used: as measured, as in L1's heat maps, unless the setup's [tracks] points =
     "inside"), over the paddles and their readout ends. The tracks with a hit beyond a paddle's end (not
     possible for a real muon: the resolution put the hit there) are drawn lighter than the others, in a pale
     colour under them: visible where they run alone, never the eye-catcher.
-    tracks_3d.png (300 dpi, for slides) and tracks_3d.gif (the view turning once around the vertical)."""
-    from matplotlib import animation
+    tracks_3d.png (300 dpi, for slides)."""
     from matplotlib.colors import to_rgba
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MultipleLocator
@@ -267,8 +186,8 @@ def plot_tracks_3d(c, frames=72, fps=12):
                 for zz in (lo[k], hi[k])]
         return np.stack(ends, axis=1)
 
-    fig = plt.figure(figsize=(7.2, 6.6))
-    ax = fig.add_axes([0.0, 0.02, 1.0, 0.88], projection="3d", computed_zorder=False)
+    fig = plt.figure(figsize=(7.2, 7.4))
+    ax = fig.add_axes([0.0, 0.075, 1.0, 0.76], projection="3d", computed_zorder=False)   # legend band above it
     # light lines, the more transparent the more tracks: where many overlap the bundle darkens
     alpha = float(np.clip(5.0 / math.sqrt(n), 0.05, 0.5))
     lines = dict(colors=INK2, linewidths=0.4, alpha=alpha)
@@ -313,29 +232,28 @@ def plot_tracks_3d(c, frames=72, fps=12):
         axis.set_major_locator(MultipleLocator(10))
     ax.tick_params(labelsize=7, colors=INK2, pad=1)
     ax.view_init(elev=22, azim=-58)
-    fig.text(0.04, 0.975, f"All {n} tracks of {c.short}" if n == n_all else
+    fig.text(0.04, 0.978, f"All {n} tracks of {c.short}" if n == n_all else
              f"{n} of the {n_all} tracks of {c.short}, drawn at random", ha="left", va="top", fontsize=11, color=INK)
-    fig.text(0.04, 0.937, "each line: a track's straight-line fit through its hit points (dots), "
+    fig.text(0.04, 0.944, "each line: a track's straight-line fit through its hit points (dots), "
                           + ("the best estimate inside\nthe paddle along it, across it on the paddle's centre line"
                              if s.tracks["points"] == "inside" else
                              "as measured:\nalong the paddle from tA - tB (near an end some lie beyond it), "
                              "across it on the paddle's centre line"),
              ha="left", va="top", fontsize=7.5, color=INK2, linespacing=1.4)
     handles = [Line2D([], [], color=INK2, lw=0.9, alpha=0.8, label="fitted tracks")] + \
-        ([Line2D([], [], color=out_col, lw=1.4, label=f"tracks with a hit beyond a paddle end ({n_out})")]
+        ([Line2D([], [], color=out_col, lw=1.4,
+                 label=f"tracks with a measured position beyond a paddle end, by any amount ({n_out})")]
          if n_out else []) + \
         [Line2D([], [], ls="none", marker="o", ms=4, color=mc.layer_color(L.index), label=f"{L.name} layer hit points")
          for L in reversed(layers)] + \
         [Line2D([], [], ls="none", marker="s", ms=6, mfc=to_rgba(MUTED, 0.55), mec=INK2, mew=0.5, label="readout ends")]
-    fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(0.985, 0.875), fontsize=7.5, frameon=False)
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.03, 0.893), ncol=2, fontsize=7.5, frameon=False,
+               columnspacing=1.6, handletextpad=0.6)
     fig.text(0.01, 0.008, c.footer, ha="left", va="bottom", fontsize=6.5, color=MUTED)
-    png, gif = (os.path.join(c.plots, f"tracks_3d.{x}") for x in ("png", "gif"))
+    png = os.path.join(c.plots, "tracks_3d.png")
     fig.savefig(png, dpi=300, bbox_inches="tight")
-    anim = animation.FuncAnimation(fig, lambda k: ax.view_init(elev=22, azim=-58 + 360.0 * k / frames),
-                                   frames=frames, blit=False)
-    anim.save(gif, writer=animation.PillowWriter(fps=fps), dpi=150)
     plt.close(fig)
-    c.made += [png, gif]
+    c.made.append(png)
 
 
 def plot_angle(c, key, name, unit_range, step_small, step_large):
@@ -350,8 +268,8 @@ def plot_angle(c, key, name, unit_range, step_small, step_large):
         w = c.toy["weight_hz"]
         k, e = np.histogram(c.toy[key], bins=bins, weights=w)
         scale = len(vals) / k.sum() if k.sum() > 0 else 0
-        ax.stairs(k * scale, e, color=mc.EXPECTED_COLOR, lw=1.3, label="toy cosmic muons, scaled to the data")
-        ax.stairs(k * scale, e, fill=True, color=mc.EXPECTED_COLOR, alpha=0.10, lw=0)
+        ax.stairs(k * scale, e, color=mc.EXPECTED_COLOR, lw=1.3,
+                  label="toy (cos²θ, every crossing counted), scaled to the data")
     points(ax, vals, bins, label=f"{len(vals)} tracks")
     ax.set_xlim(*unit_range)
     ax.set_ylim(0, None)
@@ -368,9 +286,11 @@ def plot_zenith(c):
         fig, ax = out
         from matplotlib.ticker import MultipleLocator
         ax.xaxis.set_minor_locator(MultipleLocator(5))
-        mc.title(ax, f"Zenith angle of the tracks: {c.short}",
-                 "5° bins; the toy is reconstructed like the data\n"
-                 "(positions smeared, across a paddle at its centre)")
+        ax.set_xlim(0, 75)
+        mc.title(ax, f"Zenith angle of the tracks: {c.short}")
+        mc.caption(ax, "5° bins. The toy is reconstructed like the data (positions smeared, across a paddle at its "
+                       "centre line) but counts every crossing: thresholds near the muon peak favour inclined tracks "
+                       "(more plastic, more light), so the data can be wider.")
         c.save(fig, "zenith")
 
 
@@ -379,8 +299,10 @@ def plot_azimuth(c):
     if out:
         fig, ax = out
         ax.set_xticks(range(0, 361, 45))
-        mc.title(ax, f"Azimuth of the tracks: {c.short}",
-                 "5° bins; the setup's square acceptance favours the diagonals a little (see the simulation)")
+        mc.title(ax, f"Azimuth of the tracks: {c.short}")
+        mc.caption(ax, "5° bins. Spikes at 90° and 270°: two layers whose paddles run the same way give the position "
+                       "across them only as the paddle's centre line, so a track through paddles stacked right above "
+                       "each other has exactly no step across them.")
         c.save(fig, "azimuth")
 
 
@@ -392,7 +314,8 @@ def resolution_tof(c):
 
 
 def plot_tof(c):
-    ok = np.isfinite(c.Tr["tof_ns"]) & np.isfinite(c.Tr["s_cm"])
+    poor = (c.Tr["flags"] & mc.TRACK_POOR_TIME) != 0
+    ok = np.isfinite(c.Tr["tof_ns"]) & np.isfinite(c.Tr["s_cm"]) & ~poor
     d = (c.Tr["tof_ns"] - c.Tr["tof_expected_ns"])[ok]
     if not len(d):
         return
@@ -400,30 +323,63 @@ def plot_tof(c):
     lim = max(4.0, np.percentile(np.abs(d), 98) * 1.3)
     bw = 0.25 if len(d) >= 100 else 0.5
     bins = np.arange(-lim, lim + bw, bw)
-    points(ax, np.clip(d, -lim, lim - 1e-6), bins, label=f"{len(d)} tracks (measured)")
+    points(ax, d, bins, label=f"{len(d)} tracks (measured)")
     s_exp = resolution_tof(c)
-    if np.isfinite(s_exp):
+    if np.isfinite(s_exp):            # normalised to the tracks within 2 sigma (0.954 of a Gaussian)
         x = np.linspace(-lim, lim, 400)
-        ax.plot(x, len(d) * bw * np.exp(-0.5 * (x / s_exp) ** 2) / (s_exp * math.sqrt(2 * math.pi)),
+        core = (np.abs(d - np.median(d)) < 2 * s_exp).sum() / 0.9545
+        ax.plot(x, core * bw * np.exp(-0.5 * ((x - np.median(d)) / s_exp) ** 2) / (s_exp * math.sqrt(2 * math.pi)),
                 color=mc.EXPECTED_COLOR, lw=1.3,
-                label=f"simulation: β = 1, smeared by the measured resolution σ = {mc.to_ps(s_exp):.0f} ps")
+                label=f"expectation for β = 1: Gaussian, σ = {mc.to_ps(s_exp):.0f} ps (paddles' resolutions)")
     robust = 1.4826 * np.median(np.abs(d - np.median(d)))
-    note(ax, f"median {np.median(d):+.3f} ns\nrobust σ {mc.to_ps(robust):.0f} ps\n"
-             f"median s/c {np.median(c.Tr['tof_expected_ns'][ok]):.3f} ns",
-         loc="upper left")
     ax.set_xlabel("measured time of flight - s / c (ns); no layer time offsets applied")
     ax.set_ylabel(f"tracks per {bw:g} ns")
     ax.set_ylim(0, None)
     mc.headroom(ax)
     ax.legend(loc="upper right")
-    mc.title(ax, f"Time of flight between the layers: {c.short}",
-             "s = path between the two hit points; the paddles' cable delays are not known, so the median may be off 0")
+    mc.title(ax, f"Time of flight between the layers: {c.short}")
+    n_out = int((np.abs(d) >= lim).sum())
+    names = ", ".join(p.name for p in c.setup.paddles if (c.calib["paddles"].get(p.name) or {}).get("timing_poor"))
+    mc.caption(ax, f"Median {np.median(d):+.3f} ns, robust σ {mc.to_ps(robust):.0f} ps (1.4826 × the median absolute "
+                   f"deviation); median s/c {np.median(c.Tr['tof_expected_ns'][ok]):.3f} ns. s = path between the "
+                   "highest and the lowest hit point; the paddles' cable delays are not known, so the median may be "
+                   f"off 0. The curve is centred on the median and scaled to the tracks within ±2σ."
+                   + (f" {n_out} tracks beyond ±{lim:.1f} ns not shown." if n_out else "")
+                   + (f" {int((poor & np.isfinite(c.Tr['tof_ns'])).sum())} tracks through {names} (poor timing, "
+                      "L1) left out." if poor.any() else ""))
     c.save(fig, "tof_residual")
+
+
+def leadscan(c):
+    """The Geant4 lead scan of leadscan_compare.py (EXPACS sea-level muons through the lab's lead, tracks built like
+    the data's), read once for beta and muon_energy; None without a track at 0 < beta < 1, .sim None without it."""
+    if not hasattr(c, "lead_scan"):
+        import leadscan_compare as lc
+        c.lead_scan = lc.analyse(c.folder, c.setup, c.tinfo, c.calib, c.Tr["beta"], c.Tr["s_cm"])
+    return c.lead_scan
+
+
+def beta_fold(tof, s, w, edges, sigma):
+    """Tracks of true flight times tof (ns) on paths s (cm) measured with a Gaussian timing error sigma (ns): the
+    sums of w over the measured beta = s / (c T) per bin of edges, below the first edge and above the last, from
+    the probabilities of that error (no random draws; T < 0 gives beta < 0)."""
+    from scipy.special import ndtr
+    back = ndtr(-tof / sigma)                                        # P(T < 0)
+
+    def below(b):                                                    # sum of w x P(measured beta < b)
+        if b == 0:
+            return float((w * back).sum())
+        cut = ndtr((s / (mc.C_CM_PER_NS * b) - tof) / sigma)         # P(T < s / (c b))
+        return float((w * (back + 1.0 - cut if b > 0 else back - cut)).sum())
+
+    cdf = np.array([below(b) for b in edges])
+    return np.diff(cdf), cdf[0], float(w.sum()) - cdf[-1]
 
 
 def plot_beta(c):
     """beta = path / (c x time of flight) as measured, over its whole range: shaded where no
-    particle going down can be (beta > 1: faster than light; beta < 0: the lower layer first)."""
+    particle going down can be (beta > 1: faster than light; beta < 0: the lower layer first), against the Geant4
+    lead scan (EXPACS sea-level muons, tracks built like the data's) measured with the data's time resolution."""
     ok = np.isfinite(c.Tr["beta"]) & np.isfinite(c.Tr["s_cm"])
     b = c.Tr["beta"][ok]
     if not len(b):
@@ -452,16 +408,27 @@ def plot_beta(c):
     ax.errorbar(allx[m], allc[m], yerr=[down[m], up[m]], fmt="o", ms=3.6, color=DATA_COLOR, mec=SURFACE, mew=0.8,
                 elinewidth=0.8, capsize=0, label=f"{len(b)} tracks (measured, no layer time offsets)", zorder=4)
     s_exp = resolution_tof(c)
-    if np.isfinite(s_exp):   # simulation: beta = 1 particles on the same paths, measured with this resolution
-        rng = np.random.default_rng(3)
-        reps = int(max(1, min(400, 20_000_000 // len(s))))    # at most 2e7 samples (16 runs: ~11 GiB with 400)
-        ss = np.repeat(s, reps)
-        tof = ss / mc.C_CM_PER_NS + rng.normal(0, s_exp, len(ss))
-        si, su, so = counts(ss / (mc.C_CM_PER_NS * tof), np.full(len(ss), 1.0 / reps))
+    r = leadscan(c)
+    notes = ["no simulation: no lead scan, or no mean-time resolutions in the calibration"]
+    if r is not None and r.sim is not None:   # the simulated tracks' flight times with the data's timing error
+        sim = r.sim
+        scale = len(b) / r.rate                                   # simulated tracks per second -> the data's tracks
+        si, su, so = (x * scale for x in beta_fold(sim["tof"], sim["s"], sim["w"], edges, r.sigma))
         ax.stairs(si, edges, color=mc.EXPECTED_COLOR, lw=1.3,
-                  label=f"simulation: β = 1, measured with σ(tof) = {mc.to_ps(s_exp):.0f} ps")
+                  label=f"simulation: EXPACS sea-level muons, measured with σ(tof) = {mc.to_ps(r.sigma):.0f} ps")
         for x0, val in ((x_under, su), (x_over, so)):
             ax.plot([x0 - width / 2, x0 + width / 2], [val, val], color=mc.EXPECTED_COLOR, lw=1.3)
+        _, sim_back, sim_fast = beta_fold(sim["tof"], sim["s"], sim["w"], np.array([0.0, 1.0]), r.sigma)
+        notes = [f"simulation: Geant4 lead scan (leadscan_compare.py), EXPACS sea-level μ⁺ + μ⁻ through the "
+                 f"{r.lead:g} cm lead roof + walls, no building; {len(sim['w'])} tracks built like the data's (bars > "
+                 f"{r.thr:.2f} MeV, within {r.window:g} ns), each true flight time with a Gaussian error of "
+                 f"{mc.to_ps(r.sigma):.0f} ps (bin probabilities, no random draws)",
+                 f"scaled to the data's {len(b)} tracks: data / simulation rate = {len(b) / r.span / r.rate:.2f}; "
+                 f"β > 1: data {(b > 1).mean():.1%}, simulation {sim_fast / r.rate:.1%}; β < 0: data "
+                 f"{(b < 0).mean():.1%}, simulation {sim_back / r.rate:.1%}"]
+        if r.nst > 2:
+            notes.append("three layers: between the middle and bottom layers the lab has a 20 x 20 x 4 cm Al block "
+                         "(and the LYSO panel), the simulation a 1 cm Al target and a Si/YSO stack")
     ax.axvline(1, color=MUTED, lw=0.9)
     ax.axvline(0, color=MUTED, lw=0.9)
     ticks = [-0.5, 0, 0.5, 1, 1.5, 2, 2.5]
@@ -472,58 +439,114 @@ def plot_beta(c):
     ytop = ax.get_ylim()[1]
     ax.text(1 + 0.04, ytop * 0.97, "β > 1: faster than light,\nonly the time resolution", fontsize=7, color=INK2,
             va="top")
-    ax.text(lo - 3.6 * width, ytop * 0.97, "β < 0: lower layer first\n(upward, or resolution)", fontsize=7,
+    ax.text(lo - 3.6 * width, ytop * 0.97, "β < 0: the lower\nlayer first", fontsize=7,
             color=INK2, va="top")
     ax.set_xlabel(f"β = path / (c x time of flight); the outer bins hold the tracks below {lo:g} and above {hi:g}")
     ax.set_ylabel(f"tracks per {width:g}")
     ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.86))
     n_fast, n_neg = int((b > 1).sum()), int((b < 0).sum())
     mc.title(ax, f"Speed of the tracks: {c.short}",
-             f"{n_fast} of {len(b)} tracks ({n_fast / len(b):.0%}) measured at β > 1, {n_neg} below 0: the flight "
+             f"{n_fast} of {len(b)} tracks ({n_fast / len(b):.0%}) measured at β > 1, {n_neg} below 0:\nthe flight "
              f"({np.median(s) / mc.C_CM_PER_NS:.2f} ns) is only ~{(np.median(s) / mc.C_CM_PER_NS) / s_exp:.0f} x the "
              f"time resolution")
+    n_poor = int(((c.Tr["flags"] & mc.TRACK_POOR_TIME) != 0).sum())
+    if n_poor:
+        notes.append(f"{n_poor} tracks through paddles with poor timing (L1: "
+                     + ", ".join(p.name for p in c.setup.paddles
+                                 if (c.calib["paddles"].get(p.name) or {}).get("timing_poor"))
+                     + ") have no β and are not in the data; the simulation keeps every paddle (an ideal detector)")
+    mc.caption(ax, "\n".join(notes))
     c.save(fig, "beta")
 
 
-def plot_energy_deposit(c):
-    """The tracks' signal in each paddle, as measured (ADC): energy deposit x light yield x gain."""
-    fig, ax = figure()
-    vals = {}
-    for p in c.setup.paddles[:len(CATEGORICAL)]:
-        L = p.layer.name
-        sel = (c.Tr[f"paddle_{L}"] == p.index) & ((c.Tr["flags"] & (mc.TRACK_ADJACENT | mc.TRACK_AMBIGUOUS)) == 0)
-        v = c.Tr[f"hgeo_{L}"][sel]
-        vals[p.name] = v[np.isfinite(v)]
-    allv = np.concatenate(list(vals.values())) if vals else np.zeros(0)
-    if not len(allv):
-        plt.close(fig)
+def kinetic_energy(beta):
+    """Kinetic energy (MeV) of a muon at speed beta (0 < beta < 1): T = m (gamma - 1), gamma = 1 / sqrt(1 - beta^2)."""
+    return MUON_MASS * (1.0 / np.sqrt(1.0 - beta * beta) - 1.0)
+
+
+def effective_area(folder, setup, poor=()):
+    """Area x acceptance (cm^2) of the tracks: the toy's expected track rate (Hz, 100 % efficient paddles, tree 'toy'
+    of tracks.root) over the toy model's flux through a horizontal plane, I0 x 2 pi / (n + 2) for I0 cos^n(theta).
+    tracks / s / A_eff is then a flux through a horizontal surface; it assumes the cos^n angle shape (I0 cancels)
+    and corrects no efficiency. poor: paddle names whose tracks are left out of the time of flight (L1 poor
+    timing): toy tracks with their highest or lowest point in one of them are left out too. NaN without a toy."""
+    tp = os.path.join(folder, mc.TRACKS_FILE)
+    if not mc.read_info(tp).get("expected"):
+        return float("nan")
+    T = mc.read_tree(tp, "toy", ["weight_hz"] + [f"paddle_{L.name}" for L in setup.layers])
+    w = T["weight_hz"]
+    if len(poor):                   # the paddles at the track's highest and lowest point
+        P = np.stack([T[f"paddle_{L.name}"] for L in sorted(setup.layers, key=lambda L: -L.z)], axis=1)
+        has, r, idx = P >= 0, np.arange(len(P)), [p.index for p in setup.paddles if p.name in poor]
+        hi, lo = np.argmax(has, axis=1), P.shape[1] - 1 - np.argmax(has[:, ::-1], axis=1)
+        w = w[~(np.isin(P[r, hi], idx) | np.isin(P[r, lo], idx))]
+    rate = float(w.sum())
+    flux = float(setup.flux["vertical_intensity"]) * 1e-4 * 2 * math.pi / (float(setup.flux["cos_power"]) + 2)
+    return rate / flux if rate > 0 else float("nan")
+
+
+def plot_muon_energy(c):
+    """Energy spectrum from the measured speed against the Geant4 lead scan (leadscan_compare.py, default scan and
+    roof): E dJ/dE (cm^-2 s^-1) of the kinetic energy each track at 0 < beta < 1 has as a muon, as measured (no
+    time offsets, no efficiencies, nothing else corrected; effective area from the toy), against the simulated
+    muons measured the same way (absolute) and the simulation's input spectrum (dashed: EXPACS muons at the primary
+    energy); the notes under the plot. muon_energy_dJdE: the
+    same as dJ/dE (cm^-2 s^-1 GeV^-1)."""
+    import leadscan_compare as lc
+    r = leadscan(c)
+    if r is None:
         return
-    top = np.percentile(allv, 98) * 1.25
-    bins = np.linspace(0, top, 41 if len(allv) >= 400 else 21)
-    lines = []
-    for k, p in enumerate(c.setup.paddles[:len(CATEGORICAL)]):
-        v = vals[p.name]
-        if not len(v):
+    for per_gev, tag in ((False, ""), (True, "_dJdE")):
+        lc.plot(c, r, "muon_energy" + tag, f"Muon energy spectrum from the measured speed: {c.short}",
+                f"{r.slow} of {r.n_data} tracks ({r.slow / r.n_data:.0%}) measured slower than light get an energy; "
+                f"against the Geant4 lead scan ({r.lead:g} cm lead)", per_gev)
+
+
+def plot_energy_deposit(c):
+    """The tracks' signal in each paddle, as measured (ADC): energy deposit x light yield x gain. One plot per layer
+    (energy_deposit_<layer>) with every paddle of it; a 9th paddle takes the first colour again, dashed."""
+    for layer in c.setup.layers:
+        L = layer.name
+        vals = {}
+        for p in layer.paddles:
+            sel = (c.Tr[f"paddle_{L}"] == p.index) & ((c.Tr["flags"] & (mc.TRACK_ADJACENT | mc.TRACK_AMBIGUOUS)) == 0)
+            v = c.Tr[f"hgeo_{L}"][sel]
+            vals[p.name] = v[np.isfinite(v)]
+        allv = np.concatenate(list(vals.values())) if vals else np.zeros(0)
+        if not len(allv):
             continue
-        stairs(ax, np.clip(v, 0, top * 0.999), bins, CATEGORICAL[k], label=f"{p.name} ({len(v)} tracks)", wash=False)
-        mpv = c.calib["paddles"].get(p.name, {}).get("mip_adc")
-        if mpv:
-            lines.append(f"{p.name}: most probable {mpv:.0f} ADC")
-    sim = c.tinfo.get("energy_sim_mpv_mev") if c.has_tracks else None
-    if sim:
-        lines.append("simulation (known muon values): muons here lose")
-        lines.append("most probably " + ", ".join(f"{k} {v:.2f}" for k, v in sim.items()) + " MeV")
-        lines.append("(energy_deposit_sim.png); ADC to MeV needs an")
-        lines.append("energy calibration, e.g. a gamma source")
-    note(ax, "\n".join(lines), loc="upper right")
-    ax.set_xlabel("sqrt(hA x hB) of the track's hit, ADC (as measured, no angle correction)")
-    ax.set_ylabel("tracks per bin")
-    ax.set_ylim(0, None)
-    mc.headroom(ax, 1.5)
-    ax.legend(loc="upper left")
-    mc.title(ax, f"Energy deposit of the tracks, measured signal: {c.short}",
-             "signal = deposited energy x light yield x gain: each paddle has its own scale")
-    c.save(fig, "energy_deposit")
+        fig, ax = figure()
+        top = np.percentile(allv, 98) * 1.25
+        bins = np.linspace(0, top, 41 if len(allv) >= 400 else 21)
+        lines = []
+        for k, p in enumerate(layer.paddles):
+            v = vals[p.name]
+            if not len(v):
+                continue
+            counts, edges = np.histogram(np.clip(v, 0, top * 0.999), bins=bins)
+            ax.stairs(counts, edges, color=PADDLE_COLORS[k % len(PADDLE_COLORS)], lw=1.1,
+                      ls="-" if k < len(PADDLE_COLORS) else "--", label=f"{p.name} ({len(v)} tracks)")
+            mpv = c.calib["paddles"].get(p.name, {}).get("mip_adc")
+            if mpv:
+                lines.append(f"{p.name} {mpv:.0f}")
+        sim = c.tinfo.get("energy_sim_mpv_mev") if c.has_tracks else None
+        note_text = ("Most probable signal (calibration, ADC): " + ", ".join(lines) + "." if lines else "")
+        if sim:
+            note_text += (" Simulation (known muon values): muons here lose most probably "
+                          + ", ".join(f"{k} {v:.2f}" for k, v in sim.items()) + " MeV (energy_deposit_sim.png); "
+                          "ADC to MeV needs an energy calibration, e.g. a gamma source.")
+        ax.set_xlabel("√(hA × hB) of the track's hit, ADC (as measured, no angle correction)")
+        ax.set_ylabel(f"tracks per {bins[1] - bins[0]:.0f} ADC")
+        n_over = int((allv >= top).sum())
+        note_text += (f" hA, hB = the pulse heights at the paddle's two ends; signal = deposited energy × light yield"
+                      f" × gain, each paddle its own scale. Tracks with ADJACENT or AMBIGUOUS hits left out."
+                      + (f" The last bin holds the {n_over} tracks above {top:.0f} ADC." if n_over else ""))
+        ax.set_ylim(0, None)
+        mc.headroom(ax, 1.5)
+        ax.legend(loc="upper right", ncol=2 if len(layer.paddles) > 5 else 1)
+        mc.title(ax, f"Energy deposit of the tracks, {L} layer, measured signal: {c.short}")
+        mc.caption(ax, note_text.strip())
+        c.save(fig, f"energy_deposit_{L}")
 
 
 def energy_simulation(c, seed=4):
@@ -550,29 +573,30 @@ def plot_energy_sim(c):
     if not sim:
         return
     fig, ax = figure()
-    bins = np.linspace(0, 3.0, 61)
+    bins = np.linspace(0.5, 2.5, 41)
     mpvs = {}
     for layer in c.setup.layers:
         if layer.name not in sim:
             continue
         e, w = sim[layer.name]
-        k, _ = np.histogram(np.clip(e, 0, 2.999), bins=bins, weights=w)
+        k, _ = np.histogram(np.clip(e, 0.5, 2.499), bins=bins, weights=w)
         k = k / max(k.sum(), 1e-30)
-        ax.stairs(k, bins, color=mc.layer_color(layer.index), lw=1.3, label=f"{layer.name} layer")
+        ax.stairs(k, bins, color=mc.layer_color(layer.index), lw=1.3, ls=("-", "--", ":")[layer.index % 3],
+                  label=f"{layer.name} layer")
         j = int(np.argmax(k))
         mpvs[layer.name] = 0.5 * (bins[j] + bins[j + 1])
     t0 = c.setup.paddles[0].thickness
-    note(ax, f"SIMULATION with known muon values:\nminimum-ionising muons (βγ = 20), PDG Landau formula;\n"
-             f"a vertical muon in {t0:g} cm of plastic: most probable {mc.landau_mpv_mev(t0):.2f} MeV;\n"
-             f"paths = thickness / cos θ of the toy's tracks;\nno light yield, photo-statistics or noise",
-         loc="upper right")
     ax.set_xlabel("energy lost in the paddle (MeV)")
     ax.set_ylabel("fraction of the tracks per 0.05 MeV")
     ax.set_ylim(0, None)
     mc.headroom(ax, 1.5)
     ax.legend(loc="upper left")
-    mc.title(ax, f"Expected energy deposit of muon tracks (simulation): {c.short}",
-             "the toy's tracks through the setup; compare the shape, not the scale, with energy_deposit.png")
+    mc.title(ax, f"Expected energy deposit of muon tracks (simulation): {c.short}")
+    mc.caption(ax, f"The toy's tracks through the setup; compare the shape, not the scale, with "
+                   f"energy_deposit_<layer>.png; the outer bins hold the tracks beyond 0.5-2.5 MeV. "
+                   f"SIMULATION with known muon values: minimum-ionising muons (βγ = 20), PDG Landau formula; "
+                   f"a vertical muon in {t0:g} cm of plastic: most probable {mc.landau_mpv_mev(t0):.2f} MeV; "
+                   f"paths = thickness / cos θ of the toy's tracks; no light yield, photo-statistics or noise.")
     c.save(fig, "energy_deposit_sim")
 
 
@@ -606,16 +630,22 @@ def headline(c):
     if exp:
         lines.append(f"Expected  : {exp['total_hz'] * c.span_s:.1f} tracks for fully efficient paddles; "
                      f"measured / expected = {exp['ratio']:.2f} ± {exp['ratio_err']:.2f}")
-    good = np.isfinite(tr["tof_ns"])
+    good = np.isfinite(tr["tof_ns"]) & ((tr["flags"] & mc.TRACK_POOR_TIME) == 0)
+    n_poor = int(((tr["flags"] & mc.TRACK_POOR_TIME) != 0).sum())
+    if n_poor:
+        lines.append(f"Timing    : {n_poor} tracks through paddles with poor timing (L1: "
+                     + ", ".join(f"{p.name} {(c.calib['paddles'].get(p.name) or {}).get('timing_note', '')}"
+                                 for p in c.setup.paddles if (c.calib["paddles"].get(p.name) or {}).get("timing_poor"))
+                     + ") left out of TOF and β")
     if good.any():
         d = (tr["tof_ns"] - tr["tof_expected_ns"])[good]
         lines.append(f"TOF       : measured tof - s/c median {np.median(d):+.2f} ns, robust σ "
-                     f"{mc.to_ps(1.4826 * np.median(np.abs(d - np.median(d)))):.0f} ps (simulation of β = 1 with "
-                     f"the measured resolution: σ {mc.to_ps(resolution_tof(c)):.0f} ps) over a median path of "
+                     f"{mc.to_ps(1.4826 * np.median(np.abs(d - np.median(d)))):.0f} ps (expected for β = 1 from "
+                     f"the paddles' resolutions: σ {mc.to_ps(resolution_tof(c)):.0f} ps) over a median path of "
                      f"{np.median(tr['s_cm'][good]):.1f} cm; no layer time offsets applied")
         lines.append(f"β         : median {np.nanmedian(tr['beta'][good]):.2f}; "
                      f"{int((tr['beta'][good] >= 1).sum())} of {int(good.sum())} tracks measured at β ≥ 1, "
-                     f"{int((tr['beta'][good] < 0).sum())} below 0 (time resolution)")
+                     f"{int((tr['beta'][good] < 0).sum())} below 0 (the lower layer first)")
     for r in c.tinfo.get("map_check", []):
         lines.append(f"Map check : {r['layer']} layer {r['axis']} ({r['method']}) by {r['by_layer']} paddle: "
                      f"slope {r['slope']:+.2f} ± {r['slope_err']:.2f} (+1 expected), shift "
@@ -655,11 +685,11 @@ def run(folder, setup_path=None):
     for i, la in enumerate(s.layers):
         for lb in s.layers[i + 1:]:
             jobs.append((f"{la.name}-{lb.name} pairs", lambda la=la, lb=lb: plot_coincidences(c, la, lb)))
-    jobs.append(("track tA-tB", lambda: plot_track_tdiff(c)))
     if len(c.Tr["event"]):
         jobs += [("3D tracks", lambda: plot_tracks_3d(c)), ("zenith", lambda: plot_zenith(c)),
                  ("azimuth", lambda: plot_azimuth(c)), ("time of flight", lambda: plot_tof(c)),
-                 ("beta", lambda: plot_beta(c)), ("energy (simulation)", lambda: sim_mpv(c)),
+                 ("beta", lambda: plot_beta(c)), ("muon energy", lambda: plot_muon_energy(c)),
+                 ("energy (simulation)", lambda: sim_mpv(c)),
                  ("energy deposit", lambda: plot_energy_deposit(c)), ("energy simulation", lambda: plot_energy_sim(c))]
     bar = mc.Progress("Muon plots", len(jobs))
     for name, job in jobs:

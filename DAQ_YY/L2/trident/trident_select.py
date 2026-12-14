@@ -7,16 +7,17 @@ L0's run information) and writes trident.root and selection_summary.txt into the
 runNNNNN/L2/trident). The L0 and L1 files are only read.
 
 Usage:
-    python3 trident_select.py /data/data/jiancheng/DAQ_yy_data/run00073          # the run folder
-    python3 trident_select.py /data/data/jiancheng/DAQ_yy_data/run00073/L1       # or its L1 folder
+    python3 trident_select.py /data/data/jiancheng/DAQ_yy_data/raw/run00073          # the run folder
+    python3 trident_select.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/L1       # or its L1 folder
     python3 trident_select.py RUN --set edge_max_mip=1.8 --out /some/folder
 
 The events: the track events with a two-end hit in two layers or more. Each two-end hit is taken as the track
 fit takes it (../../common/tracking.py track_points): L1's crossing time (tA + tB)/2 - L/(2v), its position along
 the paddle from tA - tB, across it the paddle's centre line, its signal sqrt(hA hB) in units of the paddle's
 muon peak ("MIP": 1 = a typical muon of this run). The classes, in this order (trident_common.CLASSES):
-    pileup     the event's two-end hits, sorted by crossing time, have a gap > pileup_gap_ns (5): two or
-               more time groups, particles at unrelated times (rejected)
+    late_hit   the event's two-end hits, sorted by crossing time, have a gap > pileup_gap_ns (5): two or
+               more time groups; far more than chance, so mostly slow particles or a paddle with poor
+               timing (L1), seldom particles at unrelated times (rejected)
     single     one two-end hit in every layer with a hit (rejected), unless
     dense      ... its signal is >= dense_min_mip (2.5) in every layer: several particles in one paddle
                per layer, e.g. a trident whose three muons stay together (kept)
@@ -114,8 +115,7 @@ def select_run(run, st, setup_path=None):
     lp = mc.need_file(l0, mc.L0_FILE, "../../L0/run_l0.py")
     hp = mc.need_file(l1, mc.L1_FILE, "../../L1/run_l1.py")
     pinfo, info1 = mc.read_info(lp), mc.read_info(hp)
-    cal_path = info1.get("calibration") if info1.get("calibration") and os.path.isfile(info1["calibration"]) \
-        else mc.need_file(l1, mc.CALIB_FILE, "../../L1/run_l1.py")
+    cal_path = mc.calibration_of(l1, info1)
     calib = mc.read_json(cal_path)
     span_s = pinfo["span_ns"] * 1e-9
     layers = setup.layers
@@ -172,7 +172,7 @@ def select_run(run, st, setup_path=None):
     single = ~pileup & (n_ab.max(axis=1) <= 1)
     dense = single & np.all((n_ab == 0) | (sig_sum >= st["dense_min_mip"]), axis=1)
     multi = ~pileup & ~single
-    cls[pileup] = tc.CODE["pileup"]
+    cls[pileup] = tc.CODE["late_hit"]
     cls[single & ~dense] = tc.CODE["single"]
     cls[dense] = tc.CODE["dense"]
     start = np.searchsorted(ev, np.arange(n_ev), "left")
@@ -262,7 +262,9 @@ def run(runs, out=None, settings=None, setup_path=None):
     names = [L.name for L in layers]
     nl = len(layers)
     rows = np.cumsum([0] + [len(p["cls"]) for p in parts[:-1]])
-    cols = {k: np.concatenate([p["cols"][k] for p in parts]) for k in parts[0]["cols"]}
+    starts = np.cumsum([0.0] + [p["span_s"] for p in parts[:-1]])      # t_s: the runs one after the other
+    cols = {k: np.concatenate([p["cols"][k] + (t0 if k == "t_s" else 0) for p, t0 in zip(parts, starts)])
+            for k in parts[0]["cols"]}
     hits = {k: np.concatenate([p["hits"][k] + (r0 if k == "row" else 0) for p, r0 in zip(parts, rows)])
             for k in parts[0]["hits"]}
     if several:
@@ -297,9 +299,10 @@ def run(runs, out=None, settings=None, setup_path=None):
     window = float(setup.events["window_ns"])
     exp_pileup = n_track * sum(rate_ab.values()) * 2 * window * 1e-9
     single_all = cls == tc.CODE["single"]
-    ref = {nm: [float(x) for x in np.percentile(sig_sum[single_all, L], [50, 84, 95, 97.5])] if single_all.any()
+    with_hit = [single_all & (n_ab[:, L] > 0) for L in range(nl)]   # single muons with a hit in the layer (3 layers: not all)
+    ref = {nm: [float(x) for x in np.percentile(sig_sum[with_hit[L], L], [50, 84, 95, 97.5])] if with_hit[L].any()
            else [] for L, nm in enumerate(names)}
-    below = {nm: float(np.mean(sig_sum[single_all, L] <= st["edge_max_mip"])) if single_all.any() else float("nan")
+    below = {nm: float(np.mean(sig_sum[with_hit[L], L] <= st["edge_max_mip"])) if with_hit[L].any() else float("nan")
              for L, nm in enumerate(names)}
     per_h = 3600.0 / span_s
     report(f"Trident candidate selection (L2) of {run_name}")
@@ -316,7 +319,7 @@ def run(runs, out=None, settings=None, setup_path=None):
 
     report(f"  {'all events of the run' + ('s' if several else ''):<56}{n_events:>9}")
     row("track events (a two-end hit in two layers or more)", n_track)
-    row(f"pileup: separate time groups (gap > {st['pileup_gap_ns']:g} ns)", count["pileup"],
+    row(f"late hit: separate time groups (gap > {st['pileup_gap_ns']:g} ns)", count["late_hit"],
         f"rejected (chance: {exp_pileup:.2g})", 1)
     row("one two-end hit per layer", int(single.sum()), "", 1)
     row("single muon", count["single"], "rejected", 2)
@@ -331,7 +334,8 @@ def run(runs, out=None, settings=None, setup_path=None):
     report(f"Kept for the next level: {count['dense'] + count['candidate']} events ({count['dense']} dense, "
            f"{count['candidate']} candidates) = {(count['dense'] + count['candidate']) * per_h:.1f} per hour")
     report()
-    report(f"Pileup: measured {count['pileup']}, expected by chance {exp_pileup:.2g} (two-end hit rates "
+    report(f"Late hits: measured {count['late_hit']}, expected by chance (unrelated particles) {exp_pileup:.2g} "
+           "(two-end hit rates "
            + ", ".join(f"{nm} {rate_ab[L.index]:.1f} Hz" for L, nm in zip(layers, names))
            + f", x 2 x {window:g} ns per track event)")
     if topo.any():

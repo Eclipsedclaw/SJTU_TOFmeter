@@ -33,9 +33,8 @@
 #   floor   1-7    0.02 day of the inner region (U-238 1-2, Th-232 3-4, K-40 5-6, U-235 7) at K-40 400, U-238 40,
 #                  Th-232 30 Bq/kg (U-235 the natural share) and 2.3 g/cm3
 #   radon   1      0.25 day at 50 Bq/m3 in the castle's 0.7147 m3
-#   cosmiclow 1-570  7.3e6 muons of 0.4-1.3 GeV each, 0.458 day of them each (39603 s): 261 days (--lowe-jobs n); per
-#                  muon as fast as the whole spectrum (local test, 2026-12-04: 2.2 ms), so ~2.9 h per job on the cluster,
-#                  ~1650 core-hours; ~28 MB per job, ~16 GB
+#   cosmiclow 1-570  7.3e6 muons of 0.4-1.3 GeV each, 0.458 day of them each (39603 s): 261 days (--lowe-jobs n); on
+#                  the cluster (2026-12-04/05) 1.3-2.6 h per job, 992 core-hours in all, 17.6 h; ~25 MB per job, 14 GB
 # Speed (the local run without the block, 2026-12-01, Geant4 11.2.2, one core per job): 7.3e6 cosmic muons in 3.6-5.4 h,
 # 2e6 stops in 0.5 h, floor jobs 0.5-4 h, radon 1.6 h: about 1370 core-hours, a day on 60 cores. Output ~24 MB per
 # cosmic job, ~7.5 GB in all.

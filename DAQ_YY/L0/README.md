@@ -3,14 +3,14 @@
 The first level of the paddle muon analysis ([`../ANALYSIS.md`](../ANALYSIS.md), boxes 0a–0f). It does only what
 the raw data need, with no calibration: every waveform's baseline, pulse height and time (a fit of the rising
 edge), its trigger time tag; the event matching (a paddle's two ends paired into hits, hits within 30 ns into
-events); the run's information and event-quality plots. Then it keeps only the **track events**, about 3 % of the
-events, in one compact file, `l0.root`, which the next levels read. Most events are one end of one paddle (noise,
+events); the run's information and event-quality plots. Then it keeps only the **track events**, a few per cent of
+the events (5-9 % in runs 102-118), in one compact file, `l0.root`, which the next levels read. Most events are one end of one paddle (noise,
 radioactivity, single particles); L1 never needs them one by one, only in L0's counts.
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY/L0
 python3 run_l0.py                                          # asks for the run and the output folder
-python3 run_l0.py /data/data/jiancheng/DAQ_yy_data/run00075     # all files of the run -> run00075/L0
+python3 run_l0.py /data/data/jiancheng/DAQ_yy_data/raw/run00075     # all files of the run -> run00075/L0
 python3 run_l0.py /path/to/run00073_file0001_....root            # any file: still the whole run
 python3 run_l0.py /path/to/run.root --files 0                    # only file 0 (a quick look; 0-2, 0,3)
 python3 run_l0.py /path/to/run.root --out /path/to/folder
@@ -26,8 +26,8 @@ python3 run_l0.py --multi                                         # list the run
 makes one `.root` per `.dat`, and L0 reads them in file order as one run (the clock runs on from file to file).
 Give the run's folder (`runNNNNN/` with `dat/` and `root/`, as the DAQ app writes them from v1.0.28; output
 `runNNNNN/L0`) or any file of the run, also in the old flat folder where every run lies side by side (output
-`<first file>_L0` next to the files). A run folder that cannot be written (the DAQ's own runs in `raw/`) gets its
-L0 beside it, `runNNNNN_L0/`. Tab completes paths; Enter keeps the folder in brackets. A run whose `.dat` files are
+`<first file>_L0` next to the files). A run folder that cannot be written (a DAQ run in `raw/`) gets
+its results in one folder beside it, `runNNNNN_analysis/L0/`. Tab completes paths; Enter keeps the folder in brackets. A run whose `.dat` files are
 not all converted yet stops with a message.
 
 **Several runs (`--multi`).** Each run gets its own L0, exactly as if run alone, one after the other, each in a fresh
@@ -58,7 +58,7 @@ waveforms) takes ~12 minutes on one core and peaks at ~1.9 GiB (step 1).
 | `events` | track event: hits (either end) in two layers or more (`keep` bit 1: a particle crossed the setup; this also keeps the events where one layer fired at one end only, which the efficiency needs), or two-end hits in two paddles side by side of one layer (`keep` bit 2: L1's board-offsets check) | `event` (the number in the run's full list of events: the same in L0, L1 and L2), `t_ns`, `duration_ns`, `n_hits`, `n_ab_<layer>`, `n_one_<layer>` (two-end and one-end hits per layer), `layers_ab`, `paddles_ab`, `n_layers_ab`, `keep` |
 | `hits` | hit of those events | `paddle`, `layer`, `kind` (0 = both ends, 1 = A only, 2 = B only), `t_ns` ((tA + tB)/2, or the one end's time), `tA_ns`, `tB_ns`, `tdiff_ns`, `hA`, `hB`, `qA`, `qB`, `flagsA`, `flagsB`, `pulseA`, `pulseB` (rows of `pulses`), `chA`, `chB`, `event`, `hit` (the number in the run's full list of hits) |
 | `pulses` | pulse of those hits | every column of step 1: `channel`, `board`, `entry` (the raw record: the event pages read its waveform), `ttt` (trigger time tag), `tbusy`, `t_ns`, `edge`, `edge_cfd`, `fit_amp`, `fit_rms`, `baseline`, `baseline_rms`, `height`, `charge`, `rise_ns`, `flags`, ... |
-| `edges` | **every** two-end hit of the run | `paddle`, `tdiff_ns`, `hA`, `hB`, `flags` (both ends'), `tdiff_cfd_ns` (the same hit timed with the 20 % crossings): L1 fits the paddles' tA − tB edges on all muons crossing a paddle; the hits of tracks alone are ~10 × fewer and thin out near the paddle ends (the other layer is only 37.8 cm wide, 30 cm away) |
+| `edges` | **every** two-end hit of the run | `paddle`, `tdiff_ns`, `hA`, `hB`, `flags` (both ends'), `tdiff_cfd_ns` (the same hit timed with the 20 % crossings): L1 fits the paddles' tA − tB edges on all muons crossing a paddle; the hits of tracks alone are ~10 × fewer and thin out near the paddle ends (the other layer is only 37.6 cm wide, 30 cm away) |
 | `channels` | channel | records, pulses used, rate, DAQ threshold, baseline noise (median, 16 and 84 %), dead time, median height, fitted share, flagged waveforms per flag |
 | `paddles` | paddle | pulses at each end, two-end and one-end hits, two-end rate |
 | `templates`, `shapes` | channel × point | each channel's rising-edge template and mean pulse shape |
@@ -80,20 +80,20 @@ two-end hits; `l0.root` 33 MiB (before the levels, the run's L0 files were ~290 
 
 | Plot | Look for |
 |---|---|
-| `setup_top_view` | The setup as configured, seen from above (turned as `[display] top_up`): every paddle's name, its readout ends with the channel ids, the wall |
-| `baseline_noise` | Channels with a noisy baseline (the rejected pulses per channel: the table in `pulses_summary.txt`) |
-| `layer_delay_<a>_<b>` | One peak above a flat chance level (left, ±1000 ns) and its shape (right, ±10 ns): the event window holds the coincidences |
-| `event_types` | Events by the layers with a two-end hit |
-| `event_quality` | From the DAQ's records to the events: all events → a paddle at both ends → both ends in both layers; and the events `l0.root` keeps |
-| `rates_vs_time` | Hit rate per layer and coincidence rate over the run: steady, or a problem during the run |
+| `setup_top_view` | The setup as configured, seen from above (turned as `[display] top_up`): every paddle's name, its readout ends with the channel ids, the wall, the setup's objects (dashed outlines, e.g. the Al block and the LYSO); paddles right above each other get one label line each, the higher layer first (a layer right under another one is hidden by it) |
+| `setup_3d` | The same setup in 3D, true proportions: each layer apart at its height, its paddles' directions, the A ends (dark, names beside them) and B ends (light), the wall and the setup's objects (e.g. the Al2 plate, the Al block, the LYSO) |
+| `baseline_noise` | Channels with a noisy baseline: the rms of the raw baseline samples of the pulses used (rejected records such as noise bursts left out), and per channel the pulses used of all its records (the flags per channel: the table in `pulses_summary.txt`) |
+| `layer_delay_<a>_<b>` | One peak, far above the chance level (left, ±1000 ns; the expected number of chance pairs is in the caption, the few pairs far from the peak are partly later hits of the same particle) and its shape (right, ±10 ns): the event window holds the coincidences; side peaks come from channels with slow rising edges (named in the caption) |
+| `event_types` | Events by the layers with a two-end hit (one dot per kind; 'top' = two-end hits in the top layer only) |
+| `rates_vs_time` | Two-end hit rate per layer and coincidence rate over the run, with Poisson errors: steady, or a problem during the run |
 
 **DAQ triggers and events count different things.** In self-trigger mode every channel that crosses its threshold
 writes one record. The DAQ's trigger count is the number of distinct trigger times: records of one board in the same
 2 ns tick count once. Run 59: 497 002 records, 458 406 triggers (the DAQ's number). L0 then drops 14 640 records
 (noise bursts, too low) and keeps 482 362 pulses. It pairs a paddle's A and B pulses within L/v + 5 ns into two-end
 hits (156 656) and keeps the rest as one-end hits (169 050): 325 706 hits. Hits within 30 ns make one event:
-321 168. A muon through both layers is 4 records, up to 4 triggers, 2 hits and 1 event. The summary and
-`event_quality` show this chain for every run. The both-ends share (`events_summary.txt`) is the fraction of a
+321 168. A muon through both layers is 4 records, up to 4 triggers, 2 hits and 1 event. The summary
+(`l0_summary.txt`, "Event quality") shows this chain for every run. The both-ends share (`events_summary.txt`) is the fraction of a
 paddle's hits seen at both ends.
 
 ## The low-pass filter
@@ -184,8 +184,8 @@ To check the fit on a run:
   residual against the baseline noise; warnings if `fit_window` misses the edge.
 - L1's `calibration_summary.txt` and the *Timing* line of `l1_summary.txt`: σ(tA − tB) of the same
   hits with the fit and with the crossing (L0's edge table keeps both), in every run.
-- the event pages of L2 muons (`event_displays/`): in the zoom of the rising edges, the samples each fit
-  used and the fitted template.
+- the waveform pages of L2 muons (`event_displays/event_<n>_waveforms.png`, with `--waveforms`): in the
+  zoom of the rising edges, the samples each fit used and the fitted template.
 
 Settings in `[pulse]`: `timing` (`"fit"` or `"cfd"`), `fit_window`, `fit_max_shift`, `template_pulses`,
 `template_min_height`, `template_min_pulses`. To compare without the fit, use `--timing cfd` on

@@ -16,7 +16,11 @@ Its sheet "help" explains every column; in short:
       geo_side                    the end it reads, A or B (A = at the layer's A_end); empty: as side
       x_cm, y_cm, z_cm            optional: the paddle's measured centre, instead of the layer pattern
       time_offset_ns              optional: ns subtracted from this channel's times (a cable delay)
+      detector                    optional: "TOF SiPM" (a paddle end) or another detector, e.g. "LYSO": its rows
+                                  need only channel ID and side (the readout's name, e.g. P, Q, R, S)
     Rows without a paddle ID (unused channels) are skipped.
+  sheet "objects"   optional, one box per row that is not a paddle (support plate, block, another detector):
+                    name, kind, material, centre x_cm, y_cm, z_cm, full sizes dx_cm, dy_cm, dz_cm, note
   sheet "layers"    one row per layer, the top layer first: layer, z_cm, along (x or y), A_end (-x, +x,
                     -y or +y), pitch_cm, first_cm (centre of geo_paddle 1 across the layer), length_cm,
                     width_cm, thickness_cm
@@ -28,8 +32,8 @@ Its sheet "help" explains every column; in short:
 Writes setups/<name>.toml: geometry and channels from the spreadsheet, and the analysis settings ([pulse],
 [events], [calibration], [tracks], [flux], ...) copied word for word, comments included, from settings_from
 (empty: the file being replaced, else the newest setup file before valid_from). The new file is read back
-with the analysis's own reader before it replaces anything, and its TOP view is drawn next to it
-(setups/<name>_top_view.png). An existing file is replaced only with --force.
+with the analysis's own reader before it replaces anything, and its TOP view and 3D view are drawn next
+to it (setups/<name>_top_view.png, <name>_3d.png). An existing file is replaced only with --force.
 
 Usage:
     python3 setup_from_xlsx.py                                      # asks for the spreadsheet
@@ -59,7 +63,9 @@ ALIASES = {
     "channel": ("channel_id", "channel"), "paddle": ("paddle_id", "paddle"), "side": ("side",),
     "layer": ("geo_layer", "layer"), "geo_paddle": ("geo_paddle",), "geo_side": ("geo_side",),
     "x_cm": ("x_cm",), "y_cm": ("y_cm",), "z_cm": ("z_cm",), "time_offset_ns": ("time_offset_ns",),
+    "detector": ("detector",),
 }
+OBJECT_NUMBERS = ("x_cm", "y_cm", "z_cm", "dx_cm", "dy_cm", "dz_cm")
 LAYER_NUMBERS = ("z_cm", "pitch_cm", "first_cm", "length_cm", "width_cm", "thickness_cm")
 HEADER = re.compile(r"^\s*\[\[?([A-Za-z0-9_]+)\]\]?\s*(#.*)?$")
 
@@ -132,11 +138,24 @@ def paddle_name(v):
 
 
 def read_channels(ws):
-    out, board = [], None
+    """The paddles' channel rows, and the channels of other detectors (column detector not "TOF ...") as
+    {detector: {readout name (side): channel}}."""
+    out, others, board = [], {}, None
     for d in rows_of(ws):
         where = f"sheet {ws.title}, row {d['_row']}"
         if pick(d, "board") is not None:
             board = whole(pick(d, "board"), f"{where}: DAQ card ID")
+        det = str(pick(d, "detector") or "").strip()
+        if det and "TOF" not in det.upper():                   # another detector's channel, not a paddle end
+            if pick(d, "channel") is None or pick(d, "side") is None:
+                fail(f"{where}: a {det} channel needs a channel ID and a side (the readout's name, e.g. P)")
+            chid, side = whole(pick(d, "channel"), f"{where}: channel ID"), str(pick(d, "side")).strip()
+            if chid < 10010 or (board is not None and (chid - 10000) // 10 != board):
+                fail(f"{where}: channel {chid} is not a channel of board {board} (id = 10000 + 10 x board + channel)")
+            if side in others.setdefault(det, {}):
+                fail(f"{where}: {det} has two channels named {side}")
+            others[det][side] = chid
+            continue
         if pick(d, "paddle") is None:
             continue                                            # an unused channel
         if pick(d, "channel") is None or pick(d, "layer") is None:
@@ -156,6 +175,22 @@ def read_channels(ws):
         out.append(r)
     if not out:
         fail(f"sheet {ws.title}: no channel with a paddle ID")
+    return out, others
+
+
+def read_objects(ws):
+    """Sheet "objects": boxes that are not paddles, in the setup's frame (centre and full sizes in cm)."""
+    out = []
+    for d in rows_of(ws):
+        where = f"sheet {ws.title}, row {d['_row']}"
+        o = {k: str(d.get(k) or "").strip() for k in ("name", "kind", "material", "note")}
+        if not o["name"]:
+            fail(f"{where}: no name")
+        for k in OBJECT_NUMBERS:
+            o[k] = number(d.get(k), f"{where}: {k}")
+        if min(o["dx_cm"], o["dy_cm"], o["dz_cm"]) <= 0:
+            fail(f"{where}: {o['name']}: dx_cm, dy_cm and dz_cm must be positive")
+        out.append(o)
     return out
 
 
@@ -265,8 +300,9 @@ def default_settings(out_path, valid_from):
     older = []
     for path in glob.glob(os.path.join(mc.SETUPS, "*.toml")):
         s = mc.load_setup(path)
-        if s.valid_from is None or s.valid_from <= valid_from:
-            older.append((s.valid_from or datetime.date.min, path))
+        since = mc.setup_moment(s.valid_from)        # a date or a date and time (hand-written files)
+        if since is None or since <= mc.setup_moment(valid_from):
+            older.append((since or datetime.datetime.min, path))
     return max(older)[1] if older else None
 
 
@@ -275,14 +311,14 @@ def toml_number(v):
     return text if any(c in text for c in ".en") else text + ".0"
 
 
-def toml_text(setup, layers, paddles, channels, blocks, source):
+def toml_text(setup, layers, paddles, channels, blocks, source, others=None, objects=()):
     q = lambda s: json.dumps(str(s), ensure_ascii=False)                     # noqa: E731 (a TOML basic string)
     out = [f"# Setup {setup['name']}, made by setup_from_xlsx.py from {source['xlsx']}",
            f"#   (spreadsheet of {source['mtime']}, file written {source['now']}).",
            "# Geometry and channels come from the spreadsheet: change them there and run the script again.",
            f"# The analysis settings below come from {source['settings']}; edit them here if needed:",
-           "# the script keeps them when it replaces this file. Its TOP view: "
-           f"{setup['name']}_top_view.png."]
+           "# the script keeps them when it replaces this file. Its pictures: "
+           f"{setup['name']}_top_view.png, {setup['name']}_3d.png."]
     if not blank(setup.get("notes")):
         out.append("#")
         out += [f"# {line}".rstrip() for line in str(setup["notes"]).splitlines()]
@@ -306,6 +342,16 @@ def toml_text(setup, layers, paddles, channels, blocks, source):
         ends = ", ".join(f"{e} = {c}" for e, c in sorted(p["ends"].items()))
         cards = ", ".join(f"board {(c - 10000) // 10} ch{c % 10}" for _, c in sorted(p["ends"].items()))
         out.append(f"channels = {{ {ends} }}".ljust(37) + f"# {cards}")
+    for det, chans in (others or {}).items():           # channels of other detectors (sheet channels, detector)
+        ends = ", ".join(f"{s if re.fullmatch(r'[A-Za-z0-9_-]+', s) else q(s)} = {c}" for s, c in chans.items())
+        cards = ", ".join(f"board {(c - 10000) // 10} ch{c % 10}" for c in chans.values())
+        out += ["", "[[detectors]]", f"name = {q(det)}", f"channels = {{ {ends} }}  ".ljust(37) + f"# {cards}"]
+    for o in objects:                                    # boxes that are not paddles (sheet objects), cm
+        out += ["", "[[objects]]", f"name = {q(o['name'])}", f"kind = {q(o['kind'])}", f"material = {q(o['material'])}",
+                "centre_cm = [" + ", ".join(toml_number(o[k]) for k in OBJECT_NUMBERS[:3]) + "]",
+                "size_cm = [" + ", ".join(toml_number(o[k]) for k in OBJECT_NUMBERS[3:]) + "]"]
+        if o["note"]:
+            out.append(f"note = {q(o['note'])}")
     out += ["", "# ---- analysis settings ----", ""]
     out += [b + "\n" for b in blocks]
     wall = "" if blank(setup.get("wall")) else str(setup["wall"]).strip()
@@ -343,8 +389,14 @@ def main():
     wb = openpyxl.load_workbook(path, data_only=True)
     setup = read_setup(sheet(wb, "setup"))
     layers = read_layers(sheet(wb, "layers"))
-    channels = read_channels(sheet(wb, "channels", first=True))
+    channels, others = read_channels(sheet(wb, "channels", first=True))
+    objects = read_objects(sheet(wb, "objects")) if any(key(ws.title) == "objects" for ws in wb.worksheets) else []
     paddles, notes = build_paddles(channels, layers)
+    used = {r["channel"] for r in channels}
+    for det, chans in others.items():
+        for side, c in chans.items():
+            if c in used:
+                fail(f"ch{c} is both a paddle end and {det} {side}")
     out = os.path.abspath(os.path.expanduser(args.out)) if args.out else os.path.join(mc.SETUPS, f"{setup['name']}.toml")
     if os.path.exists(out) and not args.force:
         fail(f"{out} exists; --force replaces it (its analysis settings are kept)")
@@ -362,7 +414,7 @@ def main():
     source = {"xlsx": path, "settings": os.path.basename(settings) if settings else "nowhere (the defaults)",
               "mtime": datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M"),
               "now": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")}
-    text = toml_text(setup, layers, paddles, channels, blocks, source)
+    text = toml_text(setup, layers, paddles, channels, blocks, source, others, objects)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = out + ".new"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -373,10 +425,12 @@ def main():
         os.remove(tmp)
         raise
     os.replace(tmp, out)
-    picture = os.path.splitext(out)[0] + "_top_view.png"
-    fig = mc.draw_top_view(check)
-    mc.footer(fig, f"from {os.path.basename(path)} by setup_from_xlsx.py  ·  {source['now']}")
-    mc.save_figure(fig, picture)
+    pictures = []
+    for suffix, draw in (("_top_view.png", mc.draw_top_view), ("_3d.png", mc.draw_setup_3d)):
+        pictures.append(os.path.splitext(out)[0] + suffix)
+        fig = draw(check)
+        mc.footer(fig, f"from {os.path.basename(path)} by setup_from_xlsx.py  ·  {source['now']}")
+        mc.save_figure(fig, pictures[-1])
     boards = sorted({b for p in paddles for b in p["boards"]})
     print(f"Setup      : {setup['name']}, valid from {setup['valid_from']}")
     for L in layers.values():
@@ -384,10 +438,16 @@ def main():
         print(f"  layer {L['name']:<8} z = {L['z_cm']:g} cm, along {L['along']}, A ends at {L['a_end']}: "
               f"{len(names)} paddles {names[0]} ... {names[-1]}" if names else f"  layer {L['name']}: no paddles")
     print(f"Channels   : {len(channels)} on boards {', '.join(map(str, boards))}")
+    for det, chans in others.items():
+        print(f"Detector   : {det}: " + ", ".join(f"{s} = ch{c}" for s, c in chans.items()))
+    for o in objects:
+        print(f"Object     : {o['name']} ({o['kind'] or '-'}, {o['material'] or '-'}): centre "
+              f"({o['x_cm']:g}, {o['y_cm']:g}, {o['z_cm']:g}) cm, size {o['dx_cm']:g} x {o['dy_cm']:g} x {o['dz_cm']:g} cm")
     print(f"Settings   : {source['settings']}")
     for n in notes:
         print(f"Note       : {n}")
-    print(f"Wrote      : {out}\n             {picture} (look at it before analysing)")
+    print(f"Wrote      : {out}\n             {pictures[0]}\n             {pictures[1]} (look at them before "
+          "analysing)")
 
 
 if __name__ == "__main__":

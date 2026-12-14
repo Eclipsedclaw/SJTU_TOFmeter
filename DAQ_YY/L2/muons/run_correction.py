@@ -17,13 +17,13 @@ table, only read) and runs, in parallel:
     fixed rules per paddle: ECP (edge cell projection: the 8 cm around each paddle end mapped onto the last 4 cm
     inside) and ESC (edge square correction: each end's +- 3 sigma window ranked into a square edge, the map built
     from all the paddle's two-end hits, L0's edge table); ECP and ESC take 1/beta over the moved points' path
-  2 the same on Geant4 tracks with known truth (SJTU_TOFmeter slow_muon_tof, EXPACS + 60 cm concrete), blurred like
+  2 the same on Geant4 tracks with known truth (SJTU_TOFmeter slow_muon_tof, EXPACS, no concrete), blurred like
     the run with each split of the error and random cable constants: what each algorithm gets right and wrong
   3 corrected.root (every clean track, every algorithm), track_correction_summary.txt and plots/ (one per file)
 
 Usage (normally step 4 of run_muons.py):
-    python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/run00073/L2/muons
-    python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/run00073      # the run's L2/muons
+    python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/L2/muons
+    python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/raw/run00073      # the run's L2/muons
     python3 run_correction.py FOLDER --sim /data/data/jiancheng/SJTU_TOFmeter-work/output/slow_muon_tof/expacs_c60
     python3 run_correction.py FOLDER --no-sim                 # the data only
     python3 run_correction.py FOLDER --jobs 4                 # parallel processes (default 4, at most 90 % of the cores)
@@ -369,8 +369,9 @@ def run(folder, out=None, sim=cd.DEFAULT_SIM, no_sim=False, jobs=4, seed=DEFAULT
     jobs = max(1, min(jobs, max_jobs()))
     tinfo = mc.read_info(os.path.join(folder, mc.TRACKS_FILE))
     run_name = tinfo.get("run", os.path.basename(folder))
-    l0s = tinfo["l0_folders"]
+    l0s = [mc.current_path(p) for p in tinfo["l0_folders"]]
     out = os.path.realpath(os.path.expanduser(out)) if out else os.path.join(folder, cd.KIND)
+    cd.layer_names(mc.setup_of(folder))      # stops here for a setup without exactly two layers (no empty folders)
     os.makedirs(os.path.join(out, "plots"), exist_ok=True)
     t0 = time.monotonic()
     log = _stamp(t0, "")

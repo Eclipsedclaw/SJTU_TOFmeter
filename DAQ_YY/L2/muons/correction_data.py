@@ -26,7 +26,7 @@ import correction_model as cm  # noqa: E402
 
 KIND = "correction"                      # the correction's folder inside the L2 muons folder
 SIM_DIR = "/data/data/jiancheng/SJTU_TOFmeter-work/output/slow_muon_tof"
-DEFAULT_SIM = os.path.join(SIM_DIR, "expacs_c60")
+DEFAULT_SIM = os.path.join(SIM_DIR, "expacs_c0")      # no concrete above: its effect is unknown (2026-12-11)
 SIM_PITCH_CM = 4.0                       # the simulation's bars (real: 4.2 cm, 2 mm gaps)
 SIM_FIRST_CM = -16.0
 
@@ -201,7 +201,7 @@ def read_runs(folder):
     setup. Returns (TrackSet, Paddles, setup, calib of the first run)."""
     tp = os.path.join(folder, mc.TRACKS_FILE)
     info = mc.read_info(tp)
-    l0s, l1s, cals = info["l0_folders"], info["l1_folders"], info["calibrations"]
+    l0s, l1s, cals = ([mc.current_path(p) for p in info[k]] for k in ("l0_folders", "l1_folders", "calibrations"))
     t, m = layer_names(mc.setup_of(folder))
     cols = ["run", "event", "flags", "n_layers", "tof_ns", f"paddle_{t}", f"paddle_{m}", f"u_meas_{t}",
             f"u_meas_{m}", f"hit_{t}", f"hit_{m}", "theta_deg", "s_cm"]

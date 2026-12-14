@@ -5,8 +5,8 @@ trident_plots.py  -  step 2 of the trident candidate selection (L2): plots to lo
 Reads trident.root (trident_select.py) and draws one plot per file into plots/ of the trident folder.
 
 Usage:
-    python3 trident_plots.py /data/data/jiancheng/DAQ_yy_data/run00073/trident
-    python3 trident_plots.py /data/data/jiancheng/DAQ_yy_data/run00073          # the same: the run folder
+    python3 trident_plots.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/trident
+    python3 trident_plots.py /data/data/jiancheng/DAQ_yy_data/raw/run00073          # the same: the run folder
 
 Plots (plots/<name>.png):
     cut_flow               the selection steps and their events, kept and rejected
@@ -20,7 +20,7 @@ Plots (plots/<name>.png):
     paddle_pairs_<layer>   which paddles of a layer fire together in the candidates
     spread                 how far apart the hits of a layer lie, top against middle, in the candidates
     patterns               the kept events by pattern: hits side by side or apart
-    kept_vs_time           kept events per 10 minutes over the run, against the single muons
+    kept_vs_time           kept events over the run (at least 10 time bins), against the single muons
 Signals in MIP: sqrt(hA hB) / the paddle's muon peak (1 = a typical muon of the run).
 """
 
@@ -52,7 +52,8 @@ class Context:
         self.info = mc.read_info(path)
         self.E = mc.read_tree(path, "events")
         self.Hh = mc.read_tree(path, "hits")
-        self.setup = mc.setup_of(self.info["l0_folder"]) if os.path.isdir(self.info["l0_folder"]) \
+        l0 = mc.current_path(self.info["l0_folder"])
+        self.setup = mc.setup_of(l0) if os.path.isdir(l0) \
             else mc.load_setup(self.info["setup"]["path"])
         self.names = self.info["layers"]
         self.st = self.info["settings"]
@@ -63,6 +64,15 @@ class Context:
         self.plots = os.path.join(folder, tc.PLOTS_DIR)
         os.makedirs(self.plots, exist_ok=True)
         self.footer = f"{self.run}  ·  setup {self.setup.name}  ·  {self.span_s:.1f} s  ·  trident selection (L2)"
+        cal = self.info.get("calibration")                # the paddles with poor timing (L1), in any of the runs
+        paths = list(cal.values()) if isinstance(cal, dict) else cal if isinstance(cal, list) else [cal] if cal else []
+        poor = set()
+        for p in paths:
+            p = mc.current_path(p)
+            if p and os.path.isfile(p):
+                poor |= {n for n, v in (mc.read_json(p).get("paddles") or {}).items() if v.get("timing_poor")}
+        self.poor = [q.name for q in self.setup.paddles if q.name in poor]
+        self.poor_index = [q.index for q in self.setup.paddles if q.name in poor]
         self.made = []
 
     def save(self, fig, name):
@@ -103,7 +113,7 @@ def plot_cut_flow(c):
     n = {name: int(c.of(name).sum()) for _, name, _, _ in tc.CLASSES}
     total = len(c.E["event"])
     rows = [("track events: a two-end hit in two layers or more", total, None),
-            (f"pileup: separate time groups (gap > {c.st['pileup_gap_ns']:g} ns)", n["pileup"], "pileup"),
+            (f"late hit: separate time groups (gap > {c.st['pileup_gap_ns']:g} ns)", n["late_hit"], "late_hit"),
             ("single muon: one paddle per layer", n["single"], "single"),
             (f"dense: one paddle per layer, ≥ {c.st['dense_min_mip']:g} MIP in each", n["dense"], "dense"),
             ("edge double: one muon through two neighbours", n["edge"], "edge"),
@@ -140,15 +150,19 @@ def plot_multiplicity(c, A, B):
     count_grid(ax, grid, labels, labels, "track events")
     ax.set_xlabel(f"two-end hits in the {A} layer")
     ax.set_ylabel(f"two-end hits in the {B} layer")
-    mc.title(ax, f"Two-end hits per layer in the track events: {c.short}",
-             f"{len(na)} events; (1, 1): one paddle per layer (single muons, dense); all other cells: several "
-             f"hits in a layer")
+    other = [nm for nm in c.names if nm not in (A, B)]
+    mc.title(ax, f"Two-end hits per layer in the track events: {c.short}")
+    mc.caption(ax, f"{len(na)} track events. (1, 1): one paddle in each of these two layers (single muons, dense); "
+                   "0: no two-end hit in that layer; other cells: several hits in a layer."
+               + (f" The {', '.join(other)} layer is not shown here (any number of hits)." if other else ""))
     c.save(fig, f"multiplicity_{A}_{B}")
 
 
-def layer_pairs_dt(c):
-    """|t_i - t_j| (crossing times) of every pair of two-end hits in one layer of one event."""
-    Hh = c.Hh
+def layer_pairs_dt(c, skip=()):
+    """|t_i - t_j| (crossing times) of every pair of two-end hits in one layer of one event; hits of the paddles
+    in skip left out."""
+    keep = ~np.isin(c.Hh["paddle"], list(skip))
+    Hh = {k: v[keep] for k, v in c.Hh.items()}
     key = Hh["row"] * len(c.names) + Hh["layer"]
     order = np.lexsort((Hh["t_ns"], key))
     k, t = key[order], Hh["t_ns"][order]
@@ -160,15 +174,15 @@ def layer_pairs_dt(c):
 
 
 def plot_time_in_layer(c):
-    d = layer_pairs_dt(c)
+    d = layer_pairs_dt(c, c.poor_index)
+    n_poor = len(layer_pairs_dt(c)) - len(d)
     if not len(d):
         return
     window = float(c.info["window_ns"])
     width = 0.25
     bins = np.arange(0, window + width / 2, width)
     fig, ax = plt.subplots(figsize=(7.2, 4.4))
-    stairs(ax, np.clip(d, 0, window - 1e-9), bins, CATEGORICAL[0],
-           label=f"{len(d)} pairs of two-end hits in one layer (one event)")
+    mc.points(ax, d, bins, label=f"{len(d)} pairs of two-end hits in one layer (one event)")
     n_track = len(c.E["event"])
     chance = n_track * sum(c.info["rate_ab_hz"].values()) * 2 * width * 1e-9
     ax.axhline(chance, color=mc.FIT_COLOR, lw=1.2, ls="--",
@@ -177,18 +191,23 @@ def plot_time_in_layer(c):
     ax.axvline(gap, color=MUTED, lw=0.9, ls=":", label=f"pileup_gap_ns = {gap:g}: a larger gap starts a new time group")
     core = d[d < 2.0]
     far = int((d > gap).sum())
-    note(ax, f"one group (< 2 ns): {len(core)} pairs, robust σ {mc.to_ps(1.4826 * np.median(core)):.0f} ps\n"
-             f"beyond {gap:g} ns: {far} ({100 * far / len(d):.2f} %), chance {chance * (window - gap) / width:.2g}",
-         loc="upper right")
+    cap = (f"One group (< 2 ns): {len(core)} pairs, robust σ {mc.to_ps(1.4826 * np.median(core)):.0f} ps. "
+                   f"Beyond {gap:g} ns: {far} ({100 * far / len(d):.2f} %), by chance "
+                   f"{chance * (window - gap) / width:.2g}: the late pairs are not unrelated particles (slow "
+                   "particles, or timing)."
+               + (f" Hits of {', '.join(c.poor)} (poor timing, L1: late edges) left out: {n_poor} pairs."
+                  if n_poor else "")
+           + (f" {int((d >= window).sum())} pairs beyond {window:g} ns not shown." if (d >= window).any() else ""))
     ax.set_yscale("log")
     ax.set_ylim(min(chance, 0.5) * 0.3, None)
     mc.headroom(ax, log=True)
     ax.set_xlim(0, window)
     ax.set_xlabel("|t1 − t2| of two hits of one layer: their crossing times (ns)")
     ax.set_ylabel(f"pairs per {width:g} ns")
-    ax.legend(loc="center right", fontsize=7)
+    ax.legend(loc="upper right", fontsize=7)
     mc.title(ax, f"Time between two hits of one layer: {c.short}",
              "particles of one group cross within ~1 ns; unrelated hits would spread evenly over the event window")
+    mc.caption(ax, cap)
     c.save(fig, "time_in_layer")
 
 
@@ -199,7 +218,7 @@ def plot_edge_test(c):
         return
     edge = topo & c.of("edge")
     single = c.of("single")
-    ref = np.concatenate([E[f"sum_mip_{nm}"][single] for nm in c.names])
+    ref = np.concatenate([E[f"sum_mip_{nm}"][single & (E[f"n_ab_{nm}"] > 0)] for nm in c.names])  # layers with a hit
     fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.6))
     fig.subplots_adjust(wspace=0.26, top=0.8)
     # 1. summed signal
@@ -269,13 +288,15 @@ def plot_layer_signals(c):
     E = c.E
     fig, ax = plt.subplots(figsize=(7.0, 6.2))
     styles = [("single", 2, 0.25, "o"), ("candidate", 7, 0.7, "o"), ("edge", 9, 0.9, "s"),
-              ("dense", 12, 0.95, "o"), ("pileup", 16, 1.0, "D")]
+              ("dense", 12, 0.95, "o"), ("late_hit", 16, 1.0, "D")]
+    NOHIT = 0.06                                   # where an event without a two-end hit in the layer is drawn
     hi = 1.0
     for name, size, alpha, marker in styles:
         m = c.of(name)
         if not m.any():
             continue
-        x, y = np.clip(E[f"sum_mip_{A}"][m], 0.05, None), np.clip(E[f"sum_mip_{B}"][m], 0.05, None)
+        x = np.where(E[f"n_ab_{A}"][m] > 0, np.clip(E[f"sum_mip_{A}"][m], 0.1, None), NOHIT)
+        y = np.where(E[f"n_ab_{B}"][m] > 0, np.clip(E[f"sum_mip_{B}"][m], 0.1, None), NOHIT)
         hi = max(hi, np.nanmax(x), np.nanmax(y))
         ax.scatter(x, y, s=size, alpha=alpha, marker=marker, color=tc.CLASS_COLOR[name], lw=0,
                    label=f"{name}: {int(m.sum())}", rasterized=name == "single", zorder=2 if name == "single" else 3)
@@ -284,16 +305,25 @@ def plot_layer_signals(c):
     ax.axhline(d, color=MUTED, lw=0.8, ls="--")
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlim(0.1, hi * 1.6)
-    ax.set_ylim(0.1, hi * 1.6)
+    ax.set_xlim(0.045, hi * 1.6)
+    ax.set_ylim(0.045, hi * 1.6)
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_ticks([NOHIT, 0.1, 1, 10] + ([100] if hi * 1.6 > 100 else []),
+                       ["no hit", "0.1", "1", "10"] + (["100"] if hi * 1.6 > 100 else []))
+    ax.axvline(0.08, color=GRID, lw=0.8)
+    ax.axhline(0.08, color=GRID, lw=0.8)
+    no_a, no_b = int((E[f"n_ab_{A}"] == 0).sum()), int((E[f"n_ab_{B}"] == 0).sum())
     ax.set_xlabel(f"summed signal in the {A} layer (MIP)")
     ax.set_ylabel(f"summed signal in the {B} layer (MIP)")
     ax.legend(loc="lower right", fontsize=7, markerscale=1.6)
-    note(ax, f"dashed: dense_min_mip = {d:g}; dense = one paddle per layer,\nabove it in both layers (upper right)\n"
-             "simulation (10 cm lead, other geometry): detectable\ntridents leave ~3 MIP in each layer",
-         loc="upper left", align="left")
     mc.title(ax, f"Signal of each layer, by class: {c.short}",
-             "the two-end hits' sqrt(hA hB) / muon peak, summed over the layer; one dot per track event")
+             "the two-end hits' √(hA·hB) / muon peak, summed over the layer; one dot per track event")
+    other = [nm for nm in c.names if nm not in (A, B)]
+    mc.caption(ax, f"Dashed: dense_min_mip = {d:g}; dense = one paddle per layer, above it in every layer with a hit. "
+                   f"'no hit': no two-end hit in that layer ({no_a} events in the {A} layer, {no_b} in the {B} "
+                   "layer); below 0.1 MIP drawn at 0.1."
+                   + (f" The {', '.join(other)} layer is not shown (hit_signals)." if other else "")
+                   + " Simulation (10 cm lead, other geometry): detectable tridents leave ~3 MIP in each layer.")
     c.save(fig, "layer_signals")
 
 
@@ -302,7 +332,7 @@ def plot_hit_signals(c):
     cls_of_hit = E["cls"][Hh["row"]]
     fig, axes = plt.subplots(1, len(c.names), figsize=(6.2 * len(c.names), 4.4), sharey=True, squeeze=False)
     fig.subplots_adjust(wspace=0.08, top=0.8)
-    bins = np.arange(0, 8.0 + 0.05, 0.1)
+    fine, coarse = np.arange(0, 8.0 + 0.05, 0.1), np.arange(0, 8.0 + 0.25, 0.5)   # coarse: classes of < 2000 hits
     for L, (ax, nm) in enumerate(zip(axes[0], c.names)):
         for name, label in (("single", "single muons"), ("candidate", "hits of the candidates"),
                             ("dense", "hits of the dense events")):
@@ -310,8 +340,10 @@ def plot_hit_signals(c):
             if not m.any():
                 continue
             v = np.clip(Hh["hmip"][m], 0, 8 - 1e-9)
-            stairs(ax, v, bins, tc.CLASS_COLOR[name], weights=np.full(m.sum(), 1.0 / m.sum()), wash=False,
-                   label=f"{label}: {int(m.sum())} hits, median {np.median(Hh['hmip'][m]):.2f}", lw=1.3)
+            bins = coarse if m.sum() < 2000 else fine
+            stairs(ax, v, bins, tc.CLASS_COLOR[name], weights=np.full(m.sum(), 0.1 / (bins[1] - bins[0]) / m.sum()),
+                   wash=False, lw=1.3, label=f"{label}: {int(m.sum())} hits, median {np.median(Hh['hmip'][m]):.2f}"
+                   + (" (0.5 MIP bins)" if bins is coarse else ""))
         ax.set_yscale("log")
         ax.set_xlim(0, 8)
         ax.set_xlabel("signal of one hit, sqrt(hA hB) / muon peak (MIP)")
@@ -322,7 +354,8 @@ def plot_hit_signals(c):
     fig.text(0.125, 0.975, f"Signal of each hit: single muons against the kept events: {c.short}", ha="left",
              va="top", fontsize=10, color=INK)
     fig.text(0.125, 0.935, "each class normalised to its own hits; a penetrating particle leaves about 1 MIP "
-             "(Landau tail upwards), more where several particles share a paddle",
+             "(Landau tail upwards), more where several particles share a paddle;\nthe last bin holds the hits "
+             "above 8 MIP; a class of fewer than 2000 hits in 0.5 MIP bins (its fraction still per 0.1 MIP)",
              ha="left", va="top", fontsize=8, color=INK2)
     c.save(fig, "hit_signals")
 
@@ -369,7 +402,8 @@ def plot_spread(c):
     if len(c.names) < 2:
         return
     A, B = c.names[0], c.names[1]
-    m = c.of("candidate")
+    cand = c.of("candidate")
+    m = cand & (c.E[f"n_ab_{A}"] > 0) & (c.E[f"n_ab_{B}"] > 0)
     if not m.any():
         return
     pitch = {}
@@ -384,14 +418,17 @@ def plot_spread(c):
     np.add.at(grid, (kb, ka), 1)
     fig, ax = plt.subplots(figsize=(6.8, 5.8))
     count_grid(ax, grid, [str(k) for k in range(top + 1)], [str(k) for k in range(top + 1)], "candidate events")
-    ax.plot([-0.5, top + 0.5], [-0.5, top + 0.5], color=AXIS, lw=0.8, ls="--")
     ax.set_xlabel(f"{A} layer: outermost hits apart, in paddles ({pitch[A]:.1f} cm each)")
     ax.set_ylabel(f"{B} layer: outermost hits apart, in paddles ({pitch[B]:.1f} cm each)")
-    div, same, conv = int((kb > ka).sum()), int((kb == ka).sum()), int((kb < ka).sum())
-    mc.title(ax, f"How far apart the hits of a layer lie, in the candidates: {c.short}",
-             f"0 = one paddle; from a common point above the {A} layer particles spread wider in the {B} layer\n"
-             f"above the diagonal (wider in the {B} layer): {div}, on it: {same}, below it (wider in the {A} "
-             f"layer): {conv}")
+    axes = {nm: next(L for L in c.setup.layers if L.name == nm).paddles[0].axis for nm in (A, B)}
+    across = {nm: "y" if ax_ == "x" else "x" for nm, ax_ in axes.items()}
+    mc.title(ax, f"How far apart the hits of a layer lie, in the candidates: {c.short}")
+    mc.caption(ax, f"{int(m.sum())} candidates with two-end hits in both layers ({int((cand & ~m).sum())} without a "
+                   f"hit in one of them not shown). 0 = one paddle hit in that layer, 1 = neighbouring paddles. The "
+                   f"spread is measured across the paddles: along {across[A]} in the {A} layer, along {across[B]} "
+                   f"in the {B} layer"
+                   + (", so the two axes are different directions and the diagonal is no test of particles "
+                      "spreading out." if across[A] != across[B] else "."))
     c.save(fig, "spread")
 
 
@@ -434,7 +471,8 @@ def plot_kept_vs_time(c, bin_s=600.0):
     kept = c.kept()
     if not kept.any():
         return
-    nbin = max(int(round(c.span_s / bin_s)), 1)
+    nbin = max(int(round(c.span_s / bin_s)), 10)
+    bin_s = c.span_s / nbin
     bins = np.linspace(0, c.span_s, nbin + 1)
     k, _ = np.histogram(E["t_s"][kept], bins=bins)
     s, _ = np.histogram(E["t_s"][c.of("single")], bins=bins)
@@ -448,15 +486,15 @@ def plot_kept_vs_time(c, bin_s=600.0):
               label="single muons in the same bins, scaled to the kept total")
     with np.errstate(divide="ignore", invalid="ignore"):
         chi2 = float(np.nansum((k - expect) ** 2 / np.where(expect > 0, expect, np.nan)))
-    note(ax, f"constant ratio kept / single: χ² {chi2:.1f} for {nbin - 1} degrees of freedom", loc="lower right")
     ax.set_xlim(0, c.span_s / 60)
     ax.set_ylim(0, None)
     mc.headroom(ax, 1.4)
-    ax.set_xlabel("time into the run (min)")
-    ax.set_ylabel(f"events per {bin_s / 60:g} min")
+    ax.set_xlabel("time into the run (min); several runs: one after the other")
+    ax.set_ylabel(f"events per {bin_s / 60:.3g} min")
     ax.legend(loc="upper right", fontsize=7.5)
     mc.title(ax, f"Kept events over the run: {c.short}",
              "a burst or a drift that the muons do not show would point to noise or the environment")
+    mc.caption(ax, f"A constant ratio kept / single gives χ² {chi2:.1f} for {nbin - 1} degrees of freedom.")
     c.save(fig, "kept_vs_time")
 
 

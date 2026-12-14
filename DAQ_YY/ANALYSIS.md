@@ -7,8 +7,8 @@ level before wrote, and never changes it:
 |---|---|---|---|---|
 | **L0** | Only what the raw data need: baseline, pulse height, rising-edge fit (time), trigger time tags, event matching (a paddle's two ends paired into hits, hits into events), the run's information and event-quality plots. Keeps only the **track events** | each run | [`L0/`](L0/) `run_l0.py` | `runNNNNN/L0/l0.root` |
 | **L1** | Event reconstruction: the paddles' calibration from the run's own muons (signal speed, offsets, time resolution, attenuation, muon peak), every hit of the track events as a **physical hit** (position, time, signal, as measured), each event **tagged** (single hit per layer, several, ...); paddle plots, resolutions, hit maps, heat maps | each run | [`L1/`](L1/) `run_l1.py` | `runNNNNN/L1/l1.root`, `calibration.json` |
-| **L2** | Physics with detector corrections: muon reconstruction (tracks, angles, speed; the detector's effects taken out: ECP, ESC, Bayesian unfolding), the trident search (pileup and trident candidates), slow muons against the simulation; one folder per physics goal | one run, or several runs as one data set | [`L2/`](L2/) | `runNNNNN/L2/<analysis>/`, `combined/runAAAAA-BBBBB/L2/<analysis>/` |
-| **L3** | Pure physics: no detector characteristic left (to come) | L2's results | [`L3/`](L3/) | — |
+| **L2** | Physics with detector corrections: muon reconstruction (tracks, angles, speed; the detector's effects taken out: ECP, ESC, Bayesian unfolding), the trident search (late hits and trident candidates), slow muons against the simulation; one folder per physics goal | one run, or several runs as one data set | [`L2/`](L2/) | `runNNNNN/L2/<analysis>/`, `combined/runAAAAA-BBBBB/L2/<analysis>/` |
+| **L3** | Pure physics: no detector characteristic left. First analyses (2026-12-11): the LYSO spectrum of the muons that stop in the Al block, [`L3/muonic_xray`](L3/muonic_xray/); the LYSO's keV scale from its own Lu-176 and those events in keV, [`L3/lyso_energy`](L3/lyso_energy/) | L2's results (lyso_energy also the LYSO events) | [`L3/`](L3/) | `runNNNNN/L3/<analysis>/`, `combined/runAAAAA-BBBBB/L3/<analysis>/` |
 
 Detector effects are handled in L0–L2, so that L3 can work with physics quantities only.
 
@@ -22,11 +22,36 @@ correction of L2 muons uses two facts only: a muon crosses inside the paddles, n
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
-python3 L0/run_l0.py /data/data/jiancheng/DAQ_yy_data/run00073        # L0 of one run   (~12 min for 2 h of data)
-python3 L1/run_l1.py /data/data/jiancheng/DAQ_yy_data/run00073        # L1 of that run  (~4 min)
-python3 L2/muons/run_muons.py /data/data/jiancheng/DAQ_yy_data/run00073 --to 3   # muons (~10 min; step 4 ~1 h)
-python3 L2/trident/run_trident.py /data/data/jiancheng/DAQ_yy_data/run00073      # trident search (~10 min)
-python3 L2/slow_muons/slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/run00073   # slow muons (~2 min)
+python3 L0/run_l0.py /data/data/jiancheng/DAQ_yy_data/raw/run00073        # L0 of one run   (~12 min for 2 h of data)
+python3 L1/run_l1.py /data/data/jiancheng/DAQ_yy_data/raw/run00073        # L1 of that run  (~4 min)
+python3 L2/muons/run_muons.py /data/data/jiancheng/DAQ_yy_data/raw/run00073 --to 3   # muons (~10 min; step 4 ~1 h)
+python3 L2/trident/run_trident.py /data/data/jiancheng/DAQ_yy_data/raw/run00073      # trident search (~10 min)
+python3 L2/slow_muons/slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/raw/run00073   # slow muons (~2 min)
+```
+
+One run of the LYSO + TOF setup through every step of the muonic X-ray search (L0 with `--keep-work`, L1, LYSO,
+L2 muonic, L3 muonic_xray, then L2 muons), one step after the other (~8 min for a 30-min run like 109):
+
+```bash
+sh scripts/single_run_analysis.sh /data/data/jiancheng/DAQ_yy_data/raw/run00110   # --from N --to N, --dry-run
+```
+
+Several runs of this setup as one data set: each run's L0, L1 and LYSO are made only where missing (complete ones
+are kept), then all the runs together in `combined/runAAAAA-BBBBB/` (L1 constants by run, LYSO of all runs, L2
+muonic, L3 muonic_xray, L2 muons), each only when its results are missing or older than what they are made from.
+A run that fails (or has no usable raw data) is reported (`LEFT OUT`) and left out; the other runs go on, in the
+folder named after them, and the script ends with exit code 4:
+
+```bash
+sh scripts/combine_run_analysis.sh 109-118          # --from N --to N, --force, --dry-run (what exists, what would run)
+sh scripts/combine_run_analysis.sh 102-107 109-118  # runs that are not continuous: several words ...
+sh scripts/combine_run_analysis.sh 102,105,109-111  # ... or one comma list (no spaces); folder runAAAAA-BBBBB_<n>runs
+```
+
+The LYSO's keV scale from its own Lu-176, and the stop candidates in keV (after the steps above; ~2 min):
+
+```bash
+python3 L3/lyso_energy/lyso_energy.py --multi 109-118   # or one run folder
 ```
 
 Several runs: L0 and L1 analyse every run on its own (each in a fresh process, `--jobs N` at a time); the L2
@@ -58,9 +83,10 @@ Before the first run, check that Python finds ROOT: `python3 -c "import ROOT, nu
 | L2 trident | `runNNNNN/L2/trident/` | `combined/runAAAAA-BBBBB/L2/trident/` | `selection_summary.txt` |
 | L2 slow muons | `runNNNNN/L2/slow_muons/` | `combined/runAAAAA-BBBBB/L2/slow_muons/` | `slow_muons_summary.txt` |
 
-All under `/data/data/jiancheng/DAQ_yy_data/`. A run folder that cannot be written (the DAQ's own runs in `raw/`,
-written by another account) gets its results beside it: `raw/runNNNNN_L0/`, `raw/runNNNNN_L1/`, `raw/runNNNNN_L2/`
-(and `runNNNNN_L0.log` ...); every level finds them there. `combined/runAAAAA-BBBBB/runs.txt` lists the runs of a
+All under `/data/data/jiancheng/DAQ_yy_data/`. Every result of a run sits in its run folder, next to `dat/` and
+`root/`: `runNNNNN/L0/`, `L1/`, `L2/` (and `L0.log` ... of `--multi`). A run folder that cannot be written (a DAQ run
+in `raw/` that the DAQ account made read-only for others) gets one folder beside it instead, `raw/runNNNNN_analysis/`
+with `L0/`, `L1/`, `L2/` in it; every level finds them there. `combined/runAAAAA-BBBBB/runs.txt` lists the runs of a
 combined data set (a name ending in `_<n>runs` when not every run in between is in); the column `run` of its files is
 a run's line there, from 0. Event numbers are the run's own and stay the same in L0, L1 and L2.
 
@@ -91,7 +117,7 @@ flowchart TB
         l0c["0c event matching (build_events.py): A and B pulses<br/>of a paddle paired into hits, hits within 30 ns<br/>→ events, coincidences expected by chance"]
         l0d["0d the track events kept (l0_file.py): hits in two layers<br/>or more, or side-by-side two-end hits of one layer<br/>(3 % of the events), with their hits and pulses"]
         l0e["0e edge table: every two-end hit of the run<br/>(paddle, tA − tB, hA, hB, flags, tA − tB at 20 %)"]
-        l0f["0f run information and quality plots (l0_plots.py):<br/>records, triggers, rates, noise, thresholds,<br/>dead time; layer delay, event types and quality"]
+        l0f["0f run information and quality plots (l0_plots.py):<br/>records, triggers, rates, noise, thresholds,<br/>dead time; layer delay, event types<br/>(event quality: in the summary)"]
         l0a --> l0b --> l0c --> l0d --> l0f
         l0c --> l0e
     end
@@ -103,7 +129,7 @@ flowchart TB
         l1c["1c layer times (offsets β = 1 would need) and<br/>neighbouring paddles' delays (board check):<br/>quoted only, never applied"]
         l1d["1d physical hits, as measured (hits.py): u from tA − tB,<br/>x, y, z, crossing time, signal in ADC and in muon<br/>peaks, errors; one-end hits: time and height"]
         l1e["1e event tags: single, adjacent, multi,<br/>partial, one_layer"]
-        l1f["1f paddle plots (l1_plots.py): time resolution, position,<br/>light sharing, muon peak, resolutions,<br/>neighbours, tags, hit maps, heat maps"]
+        l1f["1f paddle plots (l1_plots.py): time resolution,<br/>muon peak, light sharing (all paddles),<br/>resolutions, neighbours, tags, heat maps"]
         l1g["1g --multi: every run calibrated on its own,<br/>then its constants run by run"]
         l1a --> l1b --> l1c
         l1b --> l1d --> l1e --> l1f --> l1g
@@ -125,12 +151,12 @@ flowchart TB
         subgraph S["L2/slow_muons · slow_muon_compare.py"]
             direction TB
             l2f["2f late minus early arrivals:<br/>the fast muons' peak mirrored"]
-            l2g["2g against Geant4 (EXPACS, Guan;<br/>with and without concrete)"]
+            l2g["2g against Geant4 (EXPACS, Guan;<br/>no concrete)"]
             l2f --> l2g
         end
         subgraph T["L2/trident · run_trident.py"]
             direction TB
-            l2h["2h classes: pileup, single, dense,<br/>edge double, candidate"]
+            l2h["2h classes: late hit, single, dense,<br/>edge double, candidate"]
             l2i["2i event pages: the kept groups,<br/>examples of each cut-flow line"]
             l2h --> l2i
         end
@@ -150,8 +176,8 @@ flowchart TB
     M --> L3
     S --> L3
     T --> L3
-    raw -.->|waveforms for the pages| l2e
-    raw -.->|waveforms for the pages| l2i
+    raw -.->|waveforms for the waveform pages| l2e
+    raw -.->|waveforms for the waveform pages| l2i
     conf -.->|polarity, thresholds| L0
     setup -.->|pulse, events sections; paddles| L0
     setup -.->|calibration section; geometry| L1
@@ -173,6 +199,8 @@ The levels' READMEs explain each box: [L0](L0/README.md), [L1](L1/README.md), [L
 | `L1/l1.root` | L1 | trees `hits` (every hit of the track events: L0's columns and the physical ones), `events` (tags, hits and groups per layer); `info` | L2 |
 | `L2/muons/tracks.root` | L2 muons | trees `tracks`, `points`, `toy`; `info` (the runs, their L0/L1 folders and calibrations) | L2 muons step 4, the event pages |
 | `L2/muons/correction/corrected.root` | L2 muons step 4 | every clean track corrected by each algorithm; the fitted model | L3 |
+| `LYSO/pqrs/lyso_events.root` | [`scripts/pqrs_area.py`](scripts/pqrs_area.py) | tree `events`: every LYSO event (P, Q, R, S charges, flood-map position, crystal from the setup's ID map `setups/<setup>_lyso_id_map.csv` (0 = no crystal): row, column, its centre in the panel's own frame); `info` | L2 muonic, L3 lyso_energy |
+| `L2/muonic/muonic.root` | L2 muonic | tree `tracks`: every top + middle track with the stop flags (accepted, into, vetoed, heavy, late) and its prompt and delayed LYSO events (signal, corners, crystal); `info` (runs, layers, LYSO offset and rate) | L3 muonic_xray, lyso_energy |
 
 The ROOT trees can be browsed directly, e.g. `root -l l1.root` then `hits->Draw("u_meas")`.
 
@@ -198,11 +226,11 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | Folder | Holds |
 |---|---|
 | [`common/`](common/) | `muon_common.py` (setup files, run folders, levels, ROOT trees, fits, the toy, the plot style, `--multi`), `tracking.py` (the track points and the track fit), `event_display.py` (event pages) |
-| [`setups/`](setups/) | the setup files (`*.toml`, one per hardware state, by date), their spreadsheets and `setup_from_xlsx.py` |
+| [`setups/`](setups/) | the setup files (`*.toml`, one per hardware state, by date), their spreadsheets, `setup_from_xlsx.py` and the LYSO crystal ID maps (`*_lyso_id_map.csv`) |
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |
-| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing) and `daqyy_common.py` (prompts, ROOT, plot style) |
+| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel), `lyso_id_map.py` (its crystal ID map), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
 
 ## Reference results
 
@@ -249,4 +277,4 @@ checked against the analysis before them (2026-12-03: every number the same):
 | L0 | 2 405 152 records, 2 218 683 triggers; 1 502 202 events, of which 46 815 kept (42 776 with hits in both layers, 4 039 with side-by-side two-end hits in one layer); edge table 792 047 two-end hits |
 | L1 | tags: single 34 908, adjacent 1 488, multi 2 336, partial 4 044, one_layer 4 039; 38 639 with two-end hits in both layers |
 | L2 muons | 38 639 tracks; clean (track flags 0) 34 864, the input of the correction |
-| L2 trident | 3 638 kept (93 dense, 3 545 candidates) = 1 819 per hour; pileup 11 |
+| L2 trident | 3 638 kept (93 dense, 3 545 candidates) = 1 819 per hour; pileup (now late_hit) 11 |

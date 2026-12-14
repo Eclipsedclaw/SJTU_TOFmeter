@@ -14,12 +14,12 @@ Usage:
 
 Plots (plots/<name>.png):
     setup_top_view         TOP view of the setup file: paddle names, readout ends with channel ids, the wall
-    baseline_noise         baseline noise per channel (median, 68 % and 95 % ranges)
-    event_types            events by the layers with a two-end hit
-    event_quality          from the DAQ's records to the events, and which events L0 keeps
+    setup_3d               3D view of the setup file: the layers apart at their heights, A/B ends, the wall
+    baseline_noise         baseline noise per channel of the pulses used (median, 68 % and 95 % ranges)
+    event_types            events by the layers with a two-end hit (one dot per kind, log scale)
     layer_delay_<a>_<b>    time between two-end hits of two layers, +-1000 ns and a zoom of +-10 ns: the
                            coincidence peak against the event window
-    rates_vs_time          hit rate per layer and coincidence rate over the run
+    rates_vs_time          two-end hit rate per layer and coincidence rate over the run
 """
 
 import os
@@ -51,14 +51,16 @@ class Context(mc.PlotContext):
         self.setup = mc.setup_of(folder, setup_path)
         self.info = mc.read_info(lp)
         self.pinfo = self.einfo = self.info              # l0.root's info holds what steps 1 and 2 recorded
-        self.P = mc.read_tree(pp, "pulses", ["channel", "baseline_rms"])
+        self.P = mc.read_tree(pp, "pulses", ["channel", "baseline_rms", "flags"])
         self.H = mc.read_tree(ep, "hits", ["layer", "kind", "t_ns"])
         self.E = mc.read_tree(ep, "events", ["t_ns", "n_layers_ab"]
                               + [f"n_ab_{layer.name}" for layer in self.setup.layers])
         self.run = self.info["run"]
         self.short = mc.short_run(self.run)
         self.span_s = self.info["span_ns"] * 1e-9
-        super().__init__(folder, f"{self.run}  ·  setup {self.setup.name}  ·  {self.span_s:.1f} s  ·  L0")
+        raw = self.info.get("raw_files") or []
+        more = f" + {len(raw) - 1} more file{'s' if len(raw) > 2 else ''}" if len(raw) > 1 else ""
+        super().__init__(folder, f"{self.run}{more}  ·  setup {self.setup.name}  ·  {self.span_s:.1f} s  ·  L0")
 
 
 # ---- pulse plots ----
@@ -67,32 +69,40 @@ def plot_baseline_noise(c):
     chans = sorted(int(k) for k in c.pinfo["channels"])
     fig, ax = figure(6.4, 0.32 * len(chans) + 1.3)
     y = np.arange(len(chans))[::-1]
+    used = (c.P["flags"] & mc.REJECT_MASK) == 0
     for yi, ch in zip(y, chans):
-        r = c.P["baseline_rms"][c.P["channel"] == ch]
+        mine = c.P["channel"] == ch
+        r = c.P["baseline_rms"][mine & used]
         if not len(r):
             continue
         q = np.percentile(r, [2.5, 16, 50, 84, 97.5])
         ax.plot([q[0], q[4]], [yi, yi], color=CATEGORICAL[0], lw=1.0, solid_capstyle="round")
         ax.plot([q[1], q[3]], [yi, yi], color=CATEGORICAL[0], lw=4.0, solid_capstyle="round", alpha=0.45)
         ax.plot(q[2], yi, "o", ms=5, color=CATEGORICAL[0], mec=SURFACE, mew=1.2)
-        ax.text(q[4], yi, f"  {q[2]:.1f}", va="center", fontsize=7, color=INK2)
+        ax.text(1.02, yi, f"{q[2]:5.1f} {len(r):>7} of {int(mine.sum()):>7}", transform=ax.get_yaxis_transform(),
+                va="center", fontsize=7, color=INK2, family="monospace")
+    ax.text(1.02, len(chans) - 0.3, "median    used of records", transform=ax.get_yaxis_transform(), va="bottom",
+            fontsize=7, color=INK2, family="monospace")
     limit = float(c.pinfo["pulse_settings"]["max_baseline_rms"])
     ax.axvline(limit, color=MUTED, lw=0.9, ls="--")
     ax.set_yticks(y, [f"ch{ch}  {c.setup.channel_label(ch)}" for ch in chans])
-    ax.set_xlabel("baseline noise (rms of the baseline samples, ADC)")
+    ax.set_xlabel("baseline noise of each pulse used (rms of its raw baseline samples, ADC)")
     ax.set_xlim(0, None)
+    ax.set_ylim(-0.7, len(chans) - 0.3)
     ax.grid(axis="y", visible=False)
-    mc.title(ax, f"Baseline noise per waveform: {c.short}",
-             f"dot = median, thick = 68 % of the waveforms, thin = 95 %; dashed: NOISY flag ({limit:g} ADC); "
-             f"the card alone gives ~2.2 ADC")
+    mc.title(ax, f"Baseline noise per channel: {c.short}")
+    mc.caption(ax, "Dot = median, thick line = 68 %, thin line = 95 % of the pulses used; rejected records (noise "
+                   "bursts, too low, no edge) are left out. Right: the median (ADC), then the pulses used of all the "
+                   f"channel's records. Dashed: the NOISY flag ({limit:g} ADC; such pulses are kept). Raw samples "
+                   "before the pulse, not filtered; the digitiser alone gives about 2.2 ADC (sync runs 39-50).")
     c.save(fig, "baseline_noise")
 
 
 # ---- event plots ----
 
 def event_quality(c):
-    """From the events to what L0 keeps, each with its count: [(label, count, kind)]; kind 'step' for the chain,
-    'kept' for the events l0.root keeps."""
+    """From the events to what L0 keeps, each with its count, for l0_summary.txt: [(label, count, kind)]; kind
+    'step' for the chain, 'kept' for the events l0.root keeps."""
     E, s = c.E, c.setup
     names = [layer.name for layer in s.layers]
     n_ab = sum(E[f"n_ab_{nm}"].astype(np.int64) for nm in names)
@@ -105,32 +115,6 @@ def event_quality(c):
             ("kept: hits (either end) in two layers or more", int(kept.get("events_layers", 0)), "kept"),
             ("kept: two-end hits side by side in one layer only", int(kept.get("events_neighbours_only", 0)), "kept")]
     return rows
-
-
-def plot_event_quality(c):
-    rows = event_quality(c)
-    n_all = max(rows[0][1], 1)
-    tot = c.info["totals"]
-    fig, ax = figure(7.2, 0.42 * len(rows) + 1.6)
-    y = np.arange(len(rows))[::-1]
-    colors = {"step": CATEGORICAL[0], "kept": CATEGORICAL[2]}
-    for yi, (label, n, kind) in zip(y, rows):
-        ax.barh(yi, max(n, 0.5), height=0.6, color=colors[kind], edgecolor=SURFACE, lw=1.0)
-        ax.text(max(n, 0.5), yi, f"  {n}  ({100 * n / n_all:.3g} %)", va="center", fontsize=7, color=INK2)
-    ax.set_yticks(y, [label for label, n, kind in rows])
-    ax.set_xscale("log")
-    ax.set_xlim(0.4, n_all * 12)
-    ax.set_xlabel("events (log scale); in brackets: % of all events")
-    ax.grid(axis="y", visible=False)
-    from matplotlib.patches import Patch
-    ax.legend(handles=[Patch(color=colors["step"], label="selection steps, each inside the one above"),
-                       Patch(color=colors["kept"], label="the track events l0.root keeps for L1")],
-              loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2, frameon=False)   # below: it hides no bar
-    mc.title(ax, f"Event quality: {c.short}",
-             f"DAQ: {tot['records']} records, {tot['triggers']} triggers (records in one 2 ns tick count once)\n"
-             f"→ {tot['pulses_used']} pulses used → {tot['hits']} hits → {n_all} events (hits within "
-             f"{c.setup.events['window_ns']:g} ns)\nmost events have one end of one paddle only")
-    c.save(fig, "event_quality")
 
 
 def plot_layer_delay(c, la, lb):
@@ -150,16 +134,14 @@ def plot_layer_delay(c, la, lb):
     ax, az = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
     width = 4.0
     bins = np.arange(-span, span + width, width)
-    stairs(ax, dts, bins, CATEGORICAL[0], label=f"{len(dts)} pairs of two-end hits")
+    mc.points(ax, dts, bins, label=f"{len(dts)} pairs of two-end hits")
     chance = len(t1) * len(t2) * width * 1e-9 / c.span_s
     if chance >= 0.05:
-        ax.axhline(chance, color=FIT_COLOR, lw=1.2, label=f"chance level: N1 N2 x bin / T = {chance:.2g} per bin")
-    else:
-        note(ax, f"chance level N1 N2 x bin / T = {chance:.1e} per bin:\nbelow the axis, no chance pairs expected",
-             loc="upper left")
+        ax.axhline(chance, color=FIT_COLOR, lw=1.2, label=f"chance level: {chance:.2g} pairs per bin")
     for w in (-window, window):
         ax.axvline(w, color=MUTED, lw=0.8, ls="--")
     ax.set_yscale("log")
+    ax.set_xlim(-span, span)
     ax.set_ylim(min(chance, 0.5) * 0.3 if chance >= 0.05 else 0.5, None)
     mc.headroom(ax, log=True)
     ax.set_xlabel(f"t({lb.name}) - t({la.name}) of two-end hits (ns)")
@@ -170,16 +152,7 @@ def plot_layer_delay(c, la, lb):
     near = dts[np.abs(dts) < 10]
     zw = 0.2 if len(near) >= 300 else 0.5
     zb = np.arange(-10, 10 + zw, zw)
-    stairs(az, near, zb, CATEGORICAL[0], label=f"{len(near)} pairs within ±10 ns")
-    if len(near):
-        med = np.median(near)
-        rob = 1.4826 * np.median(np.abs(near - med))
-        dz = abs(np.mean([p.z for p in la.paddles]) - np.mean([p.z for p in lb.paddles]))
-        az.axvline(dz / mc.C_CM_PER_NS, color=FIT_COLOR, lw=1.1, ls="--",
-                   label=f"light over the {dz:g} cm between the layers: {dz / mc.C_CM_PER_NS:.2f} ns")
-        note(az, f"median {med:+.2f} ns\nrobust σ {mc.to_ps(rob):.0f} ps\n"
-                 "(mean times (tA + tB)/2,\nno offsets, no path)",
-             loc="upper left")
+    mc.points(az, near, zb, label=f"{len(near)} pairs within ±10 ns")
     az.set_xlim(-10, 10)
     az.set_ylim(0, None)
     mc.headroom(az, 1.35)
@@ -187,6 +160,24 @@ def plot_layer_delay(c, la, lb):
     az.set_ylabel(f"pairs per {zw:g} ns")
     az.legend(loc="upper right")
     az.set_title("zoom: the peak of particles crossing both layers", loc="left", fontsize=8, color=INK2)
+    n_far = int((np.abs(dts) > 10).sum())
+    mc.caption(ax, f"Chance pairs: N1 × N2 × bin / T = {chance:.2g} per {width:g}-ns bin (N1, N2 two-end hits of the "
+                   f"layers, T the run time): {chance * 2 * span / width:.1f} expected over ±{span:g} ns, "
+                   f"{chance * 2 * window / width:.2g} inside the event window. Seen beyond ±10 ns: {n_far} pairs, "
+                   "some of them later hits of the same particle (e.g. the decay of a stopped muon).")
+    dz = abs(np.mean([p.z for p in la.paddles]) - np.mean([p.z for p in lb.paddles]))
+    text = (f"Mean times (tA + tB)/2 of all the paddle pairs together, no offsets, no path lengths: not a time "
+            f"resolution. Layers {dz:g} cm apart (setup file). An event with two hits in a layer gives two pairs.")
+    if len(near):
+        med = np.median(near)
+        rob = 1.4826 * np.median(np.abs(near - med))
+        text = (f"Median {med:+.2f} ns, robust σ {mc.to_ps(rob):.0f} ps (1.4826 × the median absolute deviation). "
+                + text)
+    slow = slow_edges(c, (la, lb))
+    if slow:
+        text += (f" Slow rising edges, so the 20 % time comes late (from the template start against the median "
+                 f"channel's): {slow}. They make side peaks.")
+    mc.caption(az, text)
     fig.text(0.125, 0.975, f"Time between the {la.name} and {lb.name} layers: {c.short}", ha="left", va="top",
              fontsize=9.5, color=INK)
     fig.text(0.125, 0.935, "every pair of two-end hits in the two layers; particles crossing both make the peak",
@@ -194,22 +185,37 @@ def plot_layer_delay(c, la, lb):
     c.save(fig, f"layer_delay_{la.name}_{lb.name}")
 
 
+def slow_edges(c, layers):
+    """The channels of these layers whose template starts >= 0.5 ns before the median channel's (a slower rising
+    edge, so the 20 % time comes later), as 'P22-A +1.9 ns, ...'."""
+    st = {int(k): (v.get("timing") or {}).get("template_start_ns") for k, v in c.info["channels"].items()}
+    st = {k: v for k, v in st.items() if v is not None and np.isfinite(v)}
+    med = np.median(list(st.values())) if st else 0.0
+    mine = {ch for L in layers for p in L.paddles for ch in p.channels.values()}
+    return ", ".join(f"{c.setup.channel_label(ch)} {med - v:+.1f} ns" for ch, v in sorted(st.items())
+                     if ch in mine and med - v >= 0.5)
+
+
 def plot_event_types(c):
     cats = c.einfo["categories"]
-    names = list(cats)
+    names = sorted(cats, key=lambda k: (-1 if k == "one-end hits only" else k.count("+"), list(cats).index(k)))
     counts = np.array([cats[k] for k in names])
     fig, ax = figure(6.4, 0.38 * len(names) + 1.3)
     y = np.arange(len(names))[::-1]
-    ax.barh(y, counts, height=0.6, color=CATEGORICAL[0])
+    ax.plot(counts, y, "o", ms=6, color=CATEGORICAL[0], mec=SURFACE, mew=1.2)
     for yi, k in zip(y, counts):
-        ax.text(k, yi, f"  {k}  ({k / c.span_s:.3g} Hz)", va="center", fontsize=7, color=INK2)
+        ax.text(k, yi, f"    {k}  ({k / c.span_s:.3g} Hz)", va="center", fontsize=7, color=INK2)
     ax.set_yticks(y, names)
     ax.set_xscale("log")
-    ax.set_xlim(0.8, counts.max() * 8 if len(counts) else 10)
+    pos = counts[counts > 0]
+    ax.set_xlim(pos.min() / 3 if len(pos) else 0.5, pos.max() * 8 if len(pos) else 10)
+    ax.set_ylim(-0.7, len(names) - 0.3)
     ax.set_xlabel("events")
     ax.grid(axis="y", visible=False)
-    mc.title(ax, f"Events by the layers with a two-end hit: {c.short}",
-             f"{c.einfo['n_events']} events; one-end hits only = no paddle fired at both ends")
+    mc.title(ax, f"Events by the layers with a two-end hit: {c.short}", f"{c.einfo['n_events']} events")
+    mc.caption(ax, "Each event counted once, by the layers where a paddle fired at both ends (a two-end hit): 'top' = "
+                   "two-end hits in the top layer only (the others may have one-end hits); 'one-end hits only' = no "
+                   "paddle fired at both ends. Statistical errors (√N) are smaller than the dots.")
     c.save(fig, "event_types")
 
 
@@ -219,11 +225,15 @@ def plot_rates_vs_time(c):
     edges = np.linspace(0, c.span_s, nb + 1)
     width = edges[1] - edges[0]
     fig, ax = figure()
+    top, w = 1.0, width
     for layer in c.setup.layers:
         t = c.H["t_ns"][ab & (c.H["layer"] == layer.index)] * 1e-9
         k, _ = np.histogram(t, bins=edges)
-        ax.stairs(k / width, edges, color=mc.layer_color(layer.index), lw=1.2,
-                  label=f"{layer.name} layer, two-end hits ({len(t) / c.span_s:.2f} Hz)")
+        down, up = mc.poisson_band(k)
+        ax.errorbar(0.5 * (edges[1:] + edges[:-1]), k / width, yerr=[down / width, up / width], fmt="o", ms=3,
+                    color=mc.layer_color(layer.index), mec=SURFACE, mew=0.6, elinewidth=0.8, capsize=0,
+                    label=f"{layer.name} layer, two-end hits ({len(t) / c.span_s:.2f} Hz)")
+        top = max(top, (k / width).max())
     multi = c.E["n_layers_ab"] >= 2
     tc = c.E["t_ns"][multi] * 1e-9
     if len(tc):
@@ -234,14 +244,16 @@ def plot_rates_vs_time(c):
         down, up = mc.poisson_band(k)
         ax.errorbar(0.5 * (ec[1:] + ec[:-1]), k / w, xerr=0.5 * w, yerr=[down / w, up / w], fmt="o", ms=4,
                     color=INK, mec=SURFACE, mew=1.0, elinewidth=0.9, capsize=0,
-                    label=f"coincidences of two layers or more ({len(tc) / c.span_s:.3f} Hz)")
-    ax.set_yscale("log")
+                    label=f"coincidences, two layers or more ({len(tc) / c.span_s:.2f} Hz)")
     ax.set_xlabel("time in the run (s)")
     ax.set_ylabel("rate (Hz)")
     ax.set_xlim(0, c.span_s)
-    mc.headroom(ax, log=True)
-    ax.legend(loc="center right")
+    ax.set_ylim(0, top * 1.55)
+    ax.legend(loc="upper center", ncol=2)
     mc.title(ax, f"Rates over the run: {c.short}")
+    mc.caption(ax, f"Bins of {width:.0f} s" + (f" ({w:.0f} s for the coincidences)" if abs(w - width) > 0.5 else "")
+                   + "; error bars: Poisson 68 %. Two-end hit = a paddle fired at both ends; coincidence = an event "
+                     "with two-end hits in two layers or more.")
     c.save(fig, "rates_vs_time")
 
 
@@ -301,7 +313,8 @@ def headline(c):
     lines.append("")
     for key, co in info.get("coincidences", {}).items():
         lines.append(f"Coincid.  : {key}: {co['events']} events = {co['rate_hz']:.3f} ± "
-                     f"{math.sqrt(co['events']) / c.span_s:.3f} Hz (by chance {co['chance_calculated']:.2g})")
+                     f"{math.sqrt(co['events']) / c.span_s:.3f} Hz ({co['chance_calculated']:.2g} events expected "
+                     f"by chance)")
     kept = info.get("kept", {})
     size = os.path.getsize(os.path.join(c.folder, mc.L0_FILE)) / 2 ** 20
     lines.append(f"l0.root   : {kept.get('events', 0)} events, {kept.get('hits', 0)} hits, {kept.get('pulses', 0)} "
@@ -339,12 +352,12 @@ def run(folder, setup_path=None):
     c = Context(folder, setup_path)
     s = c.setup
     jobs = [("TOP view", lambda: c.save(mc.draw_top_view(s), "setup_top_view")),
+            ("3D view", lambda: c.save(mc.draw_setup_3d(s), "setup_3d")),
             ("baseline noise", lambda: plot_baseline_noise(c))]
     for i, la in enumerate(s.layers):
         for lb in s.layers[i + 1:]:
             jobs.append((f"{la.name}-{lb.name} delay", lambda la=la, lb=lb: plot_layer_delay(c, la, lb)))
-    jobs += [("event types", lambda: plot_event_types(c)), ("event quality", lambda: plot_event_quality(c)),
-             ("rates", lambda: plot_rates_vs_time(c))]
+    jobs += [("event types", lambda: plot_event_types(c)), ("rates", lambda: plot_rates_vs_time(c))]
     bar = mc.Progress("L0 plots", len(jobs))
     for name, job in jobs:
         job()

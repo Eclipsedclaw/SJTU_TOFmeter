@@ -9,15 +9,15 @@ muons, so drifts between runs show.
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY/L1
-python3 run_l1.py /data/data/jiancheng/DAQ_yy_data/run00073            # run00073/L0 -> run00073/L1
-python3 run_l1.py 76 --calibration /data/data/jiancheng/DAQ_yy_data/run00075/L1/calibration.json
+python3 run_l1.py /data/data/jiancheng/DAQ_yy_data/raw/run00073            # run00073/L0 -> run00073/L1
+python3 run_l1.py 76 --calibration /data/data/jiancheng/DAQ_yy_data/raw/run00075/L1/calibration.json
                                     # a short run with a longer run's constants (skips step 1)
 python3 run_l1.py RUN --from 2      # the hits and plots again (after editing the calibration, e.g.)
 python3 run_l1.py --multi 73-76 78-90 --jobs 4
                                     # each run on its own (messages in its L1.log), then the constants run by run
 ```
 
-Every run needs its L0 (`../L0/run_l0.py`). Output in the run's L1 folder, `runNNNNN/L1` (`runNNNNN_L1` beside a run
+Every run needs its L0 (`../L0/run_l0.py`). Output in the run's L1 folder, `runNNNNN/L1` (`runNNNNN_analysis/L1` beside a run
 folder that cannot be written). With `--multi`, after the runs, `constants_by_run.txt` in
 `DAQ_yy_data/combined/runAAAAA-BBBBB/L1/`: every paddle's speed, offset, σ, position resolution, λ, gain ratio and
 muon peak, a column per run, with the spread over the runs and that spread over the fits' errors (≈ 1: only the
@@ -75,11 +75,12 @@ Tree `events`, one entry per track event: `event`, `t_ns`, `keep`, `n_layers_ab`
 | `single` (0) | one two-end hit in every layer | 34 908 |
 | `adjacent` (1) | several two-end hits in a layer, all side by side within 5 ns (one particle shared by neighbouring paddles); every layer one group | 1 488 |
 | `multi` (2) | two-end hits in a layer that are not side by side, or not at the same time | 2 336 |
-| `partial` (3) | a layer fired only at one end (no two-end hit there): what the efficiency needs | 4 044 |
+| `partial` (3) | a layer without a two-end hit (one end only, or no hit: with three layers mostly tracks through two of them) | 4 044 |
 | `one_layer` (4) | side-by-side two-end hits in one layer only (kept by L0 for the board check) | 4 039 |
 
-The muon candidates of L2 are the events with two-end hits in two layers or more (`n_layers_ab ≥ 2`: run 73 38 639,
-the single, adjacent and multi events).
+The muon candidates of L2 are the events with two-end hits in two layers or more (`n_layers_ab ≥ 2`): the single,
+adjacent and multi events, and with three layers also the partial events with two-end hits in the other two layers
+(run 73, two layers: 38 639).
 
 ## Outputs
 
@@ -93,14 +94,12 @@ the single, adjacent and multi events).
 | Plot | Look for |
 |---|---|
 | `tdiff_resolution_<paddle>` | How σ(tA − tB) is measured, step by step: the fit's parts, each edge zoomed (σ = the edge's width), the likelihood against σ |
-| `position_<paddle>` | Measured position along the paddle: how many lie beyond the ends, against the smearing alone |
-| `tdiff_vs_ratio_<paddle>` | The same check with no calibration: raw ln(hA/hB) against raw tA − tB, 2D, with their correlation |
-| `mip_<paddle>` | The signal peak of the single tracks (blue) against all two-end hits (grey, mostly not muons) |
-| `resolutions` | Every paddle's σ(tA − tB) in ps (rising-edge fit; hollow: the 20 % crossing on the same hits) and the muon peak's FWHM/MPV, against the energy-loss fluctuations alone (simulation: Landau, 0.22 for 6 mm) |
-| `neighbour_times` | Pairs of paddles side by side: their time difference in one event; pairs on two boards like the others (board offsets right) |
+| `tdiff_vs_ratio` | The same check with no calibration, all paddles together: raw ln(hA/hB) against raw tA − tB, 2D, with their correlation (each paddle's own: in `l1_summary.txt`) |
+| `mip_<paddle>` | The signal of the tracks' hits (points, as measured) against all two-end hits (grey line: also electrons, gammas, noise), with the Moyal fit; MPV, width, FWHM and the hits above the plot written below it |
+| `resolutions` | Every paddle's σ(tA − tB) in ps (rising-edge fit; hollow: the 20 % crossing on the same hits) and the muon peak's FWHM/MPV, against the energy-loss fluctuations alone (expected: Landau, PDG formula, 0.22 for 6 mm); the poor-timing paddles named below the plot |
+| `neighbour_times` | Pairs of paddles side by side: their time difference in one event; pairs on two boards like the others (board offsets right); dotted: the same-board median ± robust spread; a pair off by 3 or more is named, with the late paddle where one is late against both neighbours or has poor timing |
 | `event_tags` | Every event of the run by the layers with a two-end hit (L0), every track event by its L1 tag |
-| `hitmap_<layer>` | Where the track events cross the layer, each hit as measured: along its paddle from tA − tB alone (scattered by the resolution, so hits near an end can lie beyond it), across it on the centre line; strips alongside the outer paddles: the hits per cm along each paddle, tails beyond the ends included |
-| `heatmap_<layer>` | TOP view heat map of the same hits: one column of cells per paddle, cells about one position resolution long, colour = hits per cm², the count in each cell; hatched: the hits beyond an end |
+| `heatmap_<layer>` | Where the track events cross the layer, each hit as measured (along its paddle from tA − tB alone, across it on the centre line), as a TOP view heat map: one column of cells per paddle, cells about one position resolution long, colour = hits per cm², the count in each cell; hatched: the hits beyond an end |
 
 ## Reading the plots
 
@@ -120,11 +119,12 @@ the single, adjacent and multi events).
   from end A and L/2 + u from end B. The light reaching an end falls as exp(−distance/λ), so
   hA ∝ gA·exp(−(L/2 − u)/λ) and hB ∝ gB·exp(−(L/2 + u)/λ), and the energy deposit cancels in their ratio:
   ln(hA/hB) = 2u/λ + ln(gA/gB). The y axis is that log ratio (right axis: the ratio hA/hB itself), the x
-  axis the position from the timing. The slope of the straight line gives λ (λ ≈ 30 cm here: the light
+  axis the position from the timing (calibrate.py fits it; no plot since 2026-12-11). The slope of the straight line gives λ (λ ≈ 30 cm here: the light
   halves every λ ln 2 ≈ 21 cm), its value at u = 0 the gain ratio of the ends. λ does **not** come from the
   edges of the tA − tB box: those give only the signal speed v, which sets the position scale. The fitted
   line looks S-shaped because measured positions beyond the ends come from hits near the ends.
-  `tdiff_vs_ratio_<paddle>` makes the same comparison with nothing calibrated: the raw height ratio
+  `tdiff_vs_ratio` (all paddles together; each paddle's correlation in `l1_summary.txt`) makes the same
+  comparison with nothing calibrated: the raw height ratio
   against the raw time difference. A hit nearer end A gives A more light and gives it earlier, so the two
   must follow each other if the light fades along the paddle. Runs 56–58: rank correlation −0.89 to −0.95
   in every paddle (−0.93 in run 58), and the medians lie on a straight line that flattens only beyond the
@@ -148,11 +148,11 @@ the single, adjacent and multi events).
 A muon cannot cross outside a paddle, but its *measured* position can lie beyond the end: the position comes
 from tA − tB with a resolution of about 4 cm, so a muon 1 cm from the end is measured beyond it almost half
 the time. For muons spread evenly along a 40 cm paddle that puts 2σ/(√(2π) L) ≈ 8 % of the hits beyond the
-ends, and that is what the data show (`position_<paddle>.png`, run 58: 7.5–8.5 % measured, 7.5–8.0 % from
+ends, and that is what the data show (run 58, the per-paddle position plots made until 2026-12-11: 7.5–8.5 % measured, 7.5–8.0 % from
 the resolution). Far beyond (more than 3σ) Gaussian smearing gives 0.01 %; there were 0.2 % without the
 filter, small pulses whose edge time the ringing had pulled, and 0.06–0.13 % with it.
 
-L1 keeps every position as measured; the hit maps show them as they are. L2 muons decides what to do with them
+L1 keeps every position as measured; the heat maps show them as they are (hatched: beyond an end). L2 muons decides what to do with them
 (the setup's `[tracks] points`, and the correction of its step 4).
 
 ## Known limitations
@@ -164,6 +164,12 @@ L1 keeps every position as measured; the hit maps show them as they are. L2 muon
 - The box fit assumes muons evenly along the paddle. Low-energy hits (mostly near the centre) are removed by the cut
   on √(hA·hB) > 0.8 × the muon peak.
 - **No time offsets between the paddles.** Their cable delays are unknown; L1's times are as measured.
+- **Poor timing.** A paddle is marked `timing_poor` in `calibration.json` when one of its channels has a slow rising
+  edge (its template's 20 % point at least `slow_edge_ns` = 0.5 ns later than the median channel's) or its box fit
+  gives σ(tA − tB) above `poor_sigma_ns` = 1 ns by more than twice the fit's error (so a short run's noisy fit
+  does not count; the combined analysis takes a paddle poor in any run as poor). Runs 102–118: P22 (both ends, +1.9 and +2.7 ns; rise ~40 ns against
+  11.5 ns) and P11 (end B, +2.8 ns). Its hits stay as measured; L2 leaves the tracks through it out of the time of
+  flight, β and the muon energy. `neighbour_times` shows the same delays (P22 against P21 and P23, P11 against P10).
 - **Geometry not measured**: the setup file's positions are the design (or the mapping sheet); the points' x, y, z
   depend on them.
 - With two layers a track goes through both points, so nothing checks a single hit; a third layer would give a χ²

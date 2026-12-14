@@ -1,0 +1,1381 @@
+#!/usr/bin/env python3
+"""
+pqrs_area.py
+
+The LYSO pixel panel (20 x 20 crystals) is read out at its four corners P, Q, R, S (board 8, channels
+10080..10083). This script is a Python port of PQRS_area.m (the MATLAB analysis in this folder). It runs on the raw
+LYSO waveforms of DAQ_YY runs, to see the crystals in the flood map and the Lu-176 spectrum of every crystal.
+
+Steps (for each run, and for all the given runs together when there are several):
+  1. Waveforms. For every record of the four channels:
+     baseline = mean of samples 0 .. trigger sample - 31;
+     height   = highest sample (trigger -10 .. +80) - baseline;
+     t50      = where the rising edge crosses half the height (interpolated);
+     charge   = sum of (sample - baseline) x 2 ns (ADC x ns; no energy calibration yet) over the gate:
+                --gate return (default): trigger sample - 20 .. 20 samples after the pulse is back at its
+                baseline (the first sample after the peak whose 3-sample mean is <= 0); the LYSO pulses come back
+                ~150 samples after the trigger, then swing ~18 % of their height below the baseline, so the last
+                20 samples take a little off. No return inside the record: CLIPPED; back, but the record ends
+                within the 20 samples after: summed to its end (part of the dip missing, about 1 % of the charge
+                or less; counted per channel in the summary);
+                --gate t50 (before 2026-12-12): t50 - 20 .. t50 + 95 samples;
+     time     = ttt x 2 ns + (t50 - trigger sample) x 2 ns.
+     The trigger sample is 2 x pulse_pre from the run's .conf; pulses are positive or negative as its pulsePolarity.
+  2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
+     An event is complete when each of the four channels is in it exactly once with a clean record. Only complete
+     events have a PQRS position.
+  3. PQRS_area.m on the complete events, its steps in its order:
+     s = P + Q + R + S,  X = (P + Q - R - S) / s,  Y = (P + S - Q - R) / s;
+     xx = floor((X + 1) x 256), yy = floor((Y + 1) x 256): the 512 x 512 flood map (rows xx, columns yy) of
+       the events with s > en_min;
+     crystal IDs: from the reference ID map of the run's setup (setups/<setup>_lyso_id_map.csv, made once from
+       many runs by lyso_id_map.py, editable by hand): a map bin belongs to the nearest crystal spot closer than
+       0.75 x that spot's distance to its neighbours, else to no crystal. The corner crystals and the outer rings
+       have no spot (their far corner stays below the trigger threshold, so they are not complete events) and get
+       no events. Without such a file, or with --own-map, the crystals come from this map itself (PQRS_area.m):
+     crystal spots: the map divided by itself smoothed with sigma 160 bins (a flat field), then smoothed with
+       sigma 1 (15 x 15, then 5 x 5). 400 times: take the highest bin, then zero a 17 x 17 box around it;
+     order: the spot coordinates are scaled to 1..20 and matched one to one to the 20 x 20 grid, with the least
+       total squared distance (MATLAB matchpairs);
+     boundaries: midpoints between neighbouring spots, the crossing points of the lines through them, and the map
+       edges outside; each map bin belongs to the crystal whose quadrilateral holds its centre (MATLAB poly2mask);
+     spectra: each crystal's s in en_min..en_max (MATLAB: 2000..20000 in bins of 20);
+       peak = its highest bin; a Gaussian is fitted over +-12 bins around it; resolution = FWHM / peak;
+     counts per crystal: all events, and those within +-15 % of the crystal's peak.
+
+Energy range: MATLAB's 2000..20000 are the vendor's units. Here en_max is the 99.5th percentile of s over the
+complete events of all the runs given (rounded up to two digits). en_min = en_max / 10 and the bins are
+en_max / 1000, the same ratios as in the MATLAB. --en-max, --en-min and --en-bin set them by hand.
+
+Differences from PQRS_area.m (bugs there; the intended behaviour here):
+  * One bin convention throughout. The MATLAB's first flood map (used to find the spots) is filled at (xx, yy) as
+    1-based indices, but its crystal lookup uses (xx + 1, yy + 1): a one-bin shift (1/25 of a crystal).
+  * The Gaussian fits use each crystal's own spectrum (the MATLAB indexes its 3-D spectrum array with two indices
+    there), and the +-15 % window uses the crystal's own peak (the MATLAB takes the transposed crystal's peak).
+  * Map bins on a boundary or outside every quadrilateral go to the crystal with the nearest spot; the MATLAB would
+    stop with an index error. How many there are is in the summary.
+  * Where two boundary lines are parallel (MATLAB: an error), their crossing point is replaced by the mean of the
+    four midpoints.
+  * The 16 crystals of pixel_fits.png are drawn with a fixed seed, so the page is the same every time.
+
+Usage (ROOT's environment, /usr/bin/python3):
+    python3 pqrs_area.py 107
+    python3 pqrs_area.py 102-107                  # each run, then all six together
+    python3 pqrs_area.py 102-107 --combined-only
+    python3 pqrs_area.py 107 --own-map            # the run's own 400 spots (PQRS_area.m), not the ID map
+Runs are given as numbers, ranges (102-107), comma lists or run folders (as --multi of the levels).
+
+Output: one plot per file. For a run it goes to its LYSO/pqrs folder (runNNNNN/LYSO/pqrs, or
+runNNNNN_analysis/LYSO/pqrs beside a run folder that cannot be written); for several runs together to
+<data>/combined/runAAAAA-BBBBB/LYSO/pqrs (or --out).
+    summary.txt            the numbers
+    lyso_events.root       tree 'events': every event of the run, complete or not (for the muon analysis); per run only.
+                           Every complete event in a crystal's cell of the 512 x 512 map has a crystal (also below
+                           en_min, where the spots blur): crystal = (row - 1) x 20 + col, 0 = none; crystal_map 3 =
+                           the reference ID map, 1 = the run's own map, 2 = the map of all the runs given (a run with
+                           too few events for its own); without an ID map only. xp_cm, yp_cm:
+                           the crystal's centre in the panel's own frame, (row - 10.5) and (col - 10.5) x the pitch
+                           (the setup's LYSO size / 20); +xp towards the P-Q edge (X > 0), +yp towards the P-S edge
+                           (Y > 0). How the panel is turned in the setup's x, y is not known.
+    crystals.csv           per crystal: counts, peak, fit, resolution
+    channel_spectra.png    each channel's charge, all its clean records
+    sum_spectrum.png       s of the complete events, en_min..en_max (the MATLAB histogram(en, 1000))
+    sum_spectrum_full.png  s of the complete events, whole range (log scale)
+    flood_map.png          the flood map
+    flood_spots.png        the map with the crystal spots (ID map: its lattice, rows and columns numbered)
+    flood_grid.png         the map with the crystal boundaries (ID map: each crystal's cell)
+    crystal_counts.png, crystal_counts_window.png, crystal_peak.png, crystal_resolution.png   20 x 20 maps
+    crystal_fits.png       16 random crystals with their fits (the MATLAB's 4 x 4 figure)
+"""
+
+import os
+
+# One thread is plenty; keep numpy's BLAS from starting one per core.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import argparse
+import datetime
+import math
+import sys
+import warnings
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
+import muon_common as mc  # noqa: E402  (ROOT in batch mode, the plot style)
+from muon_common import ROOT, Progress, INK, INK2, MUTED, SURFACE, SEQUENTIAL  # noqa: E402
+
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.path import Path  # noqa: E402
+
+VERSION = "1.3.1"
+READOUTS = ("P", "Q", "R", "S")
+NPIX = 20                  # crystals per side (pixel = 20)
+MAP = 512                  # flood map bins per side
+CHUNK = 200_000            # tree entries per C++ call (one progress step)
+# waveforms, in samples (2 ns) from the trigger sample ref = 2 x pulse_pre
+BASE_END = -30             # baseline: samples 0 .. ref + BASE_END - 1
+PEAK_FROM, PEAK_TO = -10, 80
+GATE_FROM, GATE_TO = -20, 95       # --gate t50: charge gate around t50, both ends included
+RETURN_FROM, RETURN_AFTER = -20, 20  # --gate return: trigger sample - 20 .. back at the baseline + 20, both included
+LONG_RECORD = 1000         # a longer record: the channel stayed over its threshold (a pile-up train)
+WINDOW_NS = 100.0
+# PQRS_area.m
+FLAT_SIGMA, FLAT_RADIUS = 160.0, 320   # imgaussfilt(M, 160): 2 ceil(2 sigma) + 1 = 641 taps
+SMOOTH_SIGMA = 1.0
+SMOOTH1_RADIUS = 7                     # imgaussfilt(M_flat, 1, 'FilterSize', 15)
+SMOOTH2_RADIUS = 2                     # imgaussfilt(M_filtered, 1): 5 taps
+DD1 = 8                                # half-width of the zeroed box
+FIT_HALF = 12                          # tt
+ENWIN = 0.15                           # enwin
+N_EN_BINS = 1000                       # enmax2 / enbin
+EN_PERCENTILE = 99.5
+MIN_MAP_EVENTS = 16000                 # fewer complete events in the map: no crystal analysis (40 per crystal)
+FIT_SEED = 20261210
+CLOSE_BINS = 15                        # two spots closer than this (resolved spots lie ~26 bins apart): one spot twice
+ID_MAP_SUFFIX = "_lyso_id_map.csv"     # setups/<setup>_lyso_id_map.csv: the reference crystal ID map (lyso_id_map.py)
+ID_CELL = 0.75                         # a map bin belongs to its nearest spot closer than this x the spot's spacing
+
+FLAG_SHORT, FLAG_NO_EDGE, FLAG_SATURATED, FLAG_CLIPPED, FLAG_LONG = 1, 2, 4, 8, 16
+FLAGS = [
+    (FLAG_SHORT, "SHORT", "record too short for the baseline or the peak search"),
+    (FLAG_NO_EDGE, "NO_EDGE", "no pulse above the baseline, or no rising edge through half its height"),
+    (FLAG_SATURATED, "SATURATED", "a sample at the ADC limits (0 or 16383)"),
+    (FLAG_CLIPPED, "CLIPPED", "the charge gate runs past the end of the record (--gate return: the pulse is not "
+                              "back at its baseline inside it)"),
+    (FLAG_LONG, "LONG", f"record longer than {LONG_RECORD} samples (the channel stayed over its threshold)"),
+]
+
+CPP = r"""
+#include "TTree.h"
+#include "TLeaf.h"
+#include <vector>
+#include <cmath>
+#include <algorithm>
+namespace pqrs {
+// Measures the waveforms of entries [first, last) of a raw2root_new channel tree (positive pulses for sign +1).
+// mode 0: charge gate t50 + g0 .. t50 + g1; mode 1: ref + g0 .. g1 samples after the first sample past the peak whose
+// 3-sample mean is <= 0 (the pulse back at its baseline); if those g1 samples run past the record's end, the sum
+// stops there (not flagged). gend = the gate's planned last sample, maybe past the end (-1 without a charge).
+Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int sign, int p0, int p1, int mode,
+                 int g0, int g1, int longrec, std::vector<ULong64_t>& ttt, std::vector<ULong64_t>& tbusy,
+                 std::vector<Int_t>& nsamps, std::vector<Float_t>& base, std::vector<Float_t>& noise,
+                 std::vector<Float_t>& height, std::vector<Float_t>& t50, std::vector<Double_t>& charge,
+                 std::vector<Int_t>& gend, std::vector<Int_t>& flags)
+{
+  t->SetBranchStatus("*", 0);
+  const char* names[4] = {"ttt", "tbusy", "nsamps", "chdata"};
+  for (auto nm : names) t->SetBranchStatus(nm, 1);
+  ULong64_t tt = 0, tb = 0; UInt_t ns = 0;
+  Int_t maxn = 0;
+  if (TLeaf* lc = t->GetLeaf("nsamps")) maxn = lc->GetMaximum();
+  if (maxn < 1) maxn = 1 << 16;
+  std::vector<UShort_t> buf(maxn + 8);
+  std::vector<double> d;
+  t->SetBranchAddress("ttt", &tt);
+  t->SetBranchAddress("tbusy", &tb);
+  t->SetBranchAddress("nsamps", &ns);
+  t->SetBranchAddress("chdata", buf.data());
+  if (last > t->GetEntries()) last = t->GetEntries();
+  for (Long64_t i = first; i < last; ++i) {
+    t->GetEntry(i);
+    int n = std::min((int)ns, maxn), f = 0, ge = -1;
+    float b = NAN, rms = NAN, h = NAN, x = NAN;
+    double q = NAN;
+    if (n > longrec) f |= 16;
+    if (nb < 4 || n <= nb || n < ref + p1 / 2) f |= 1;
+    else {
+      double s = 0, s2 = 0;
+      for (int k = 0; k < nb; ++k) { s += buf[k]; s2 += double(buf[k]) * buf[k]; }
+      const double bb = s / nb;
+      b = bb;
+      rms = std::sqrt(std::max(0.0, s2 / nb - bb * bb));
+      d.resize(n);
+      for (int k = 0; k < n; ++k) {
+        d[k] = sign * (buf[k] - bb);
+        if (buf[k] >= 16383 || buf[k] == 0) f |= 4;
+      }
+      const int a0 = std::max(0, ref + p0), a1 = std::min(n, ref + p1 + 1);
+      int kp = a0;
+      for (int k = a0; k < a1; ++k) if (d[k] > d[kp]) kp = k;
+      h = d[kp];
+      if (!(d[kp] > 0)) f |= 2;
+      else {
+        const double half = 0.5 * d[kp];
+        int k = kp;
+        while (k > 0 && d[k] >= half) --k;
+        if (d[k] >= half) f |= 2;
+        else {
+          const double xx = k + (half - d[k]) / (d[k + 1] - d[k]);
+          x = xx;
+          int c0 = int(std::floor(xx)) + g0, c1 = int(std::floor(xx)) + g1;
+          if (mode == 1) {
+            int z = -1;
+            for (int j = kp + 1; j + 1 < n; ++j)
+              if (d[j - 1] + d[j] + d[j + 1] <= 0) { z = j; break; }
+            c0 = ref + g0;
+            if (z < 0) { c1 = n - 1; f |= 8; }         // not back at the baseline inside the record: CLIPPED
+            else c1 = z + g1;                          // back: the 20 samples after may run past the end (kept)
+            ge = (z < 0) ? -1 : c1;
+            if (c1 > n - 1) c1 = n - 1;
+          } else {
+            ge = c1;
+            if (c1 > n - 1) { c1 = n - 1; f |= 8; }
+          }
+          if (c0 < 0) c0 = 0;
+          double sum = 0;
+          for (int j = c0; j <= c1; ++j) sum += d[j];
+          q = 2.0 * sum;
+        }
+      }
+    }
+    ttt.push_back(tt); tbusy.push_back(tb); nsamps.push_back((Int_t)ns);
+    base.push_back(b); noise.push_back(rms); height.push_back(h); t50.push_back(x);
+    charge.push_back(q); gend.push_back(ge); flags.push_back(f);
+  }
+  t->ResetBranchAddresses();
+  t->SetBranchStatus("*", 1);
+  return last - first;
+}
+}
+"""
+_declared = False
+
+
+def declare():
+    global _declared
+    if not _declared:
+        if not ROOT.gInterpreter.Declare(CPP):
+            sys.exit("ERROR: the C++ waveform reader did not compile")
+        _declared = True
+
+
+def as_array(vec, dtype):
+    n = int(vec.size())
+    return np.array([], dtype=dtype) if n == 0 else np.array(np.asarray(vec), dtype=dtype, copy=True)
+
+
+def gate_text(gate, short=False):
+    """The charge gate in words (short: for an axis label)."""
+    if gate == "t50":
+        return (f"gate t50 − {-GATE_FROM * 2} ns … t50 + {GATE_TO * 2} ns" if short else
+                f"charge gate t50 {GATE_FROM:+d} .. t50 {GATE_TO:+d} samples ({(GATE_TO - GATE_FROM + 1) * 2} ns)")
+    return (f"gate trigger − {-RETURN_FROM * 2} ns … back at baseline + {RETURN_AFTER * 2} ns" if short else
+            f"charge gate from the trigger sample {RETURN_FROM:+d} to {RETURN_AFTER} samples after the pulse is back "
+            f"at its baseline (the first sample after the peak whose 3-sample mean is <= 0; summed to the record's end "
+            f"when it ends within those 20 samples)")
+
+
+def flag_text(bits):
+    names = [name for bit, name, _ in FLAGS if bits & bit]
+    return "+".join(names) if names else "ok"
+
+
+# =====================================================================
+# 1. waveforms
+# =====================================================================
+
+def lyso_channels(args, path):
+    """The P, Q, R, S channel IDs: --channels, else the LYSO detector of the run's setup file."""
+    if args.channels:
+        try:
+            chans = [int(c) for c in args.channels.split(",")]
+        except ValueError:
+            sys.exit(f"ERROR: --channels takes four channel IDs separated by commas, not {args.channels!r}")
+        if len(chans) != 4:
+            sys.exit("ERROR: --channels needs four channel IDs: P, Q, R, S")
+        return chans, "--channels"
+    setup = mc.choose_setup(args.setup, path)
+    det = getattr(setup, "detectors", {}).get("LYSO", {})
+    if any(k not in det for k in READOUTS):
+        sys.exit(f"ERROR: the setup {setup.path} has no LYSO detector with readouts P, Q, R, S; "
+                 "give the channels with --channels")
+    return [int(det[k]) for k in READOUTS], os.path.basename(setup.path)
+
+
+def read_run(folder, args):
+    """Every record of the four LYSO channels of one run, measured. Returns a namespace (see the end)."""
+    declare()
+    rf = mc.run_files(folder)
+    mc.check_run_files(rf) if hasattr(mc, "check_run_files") else None
+    conf = mc.read_conf(rf.first)
+    if conf is None or conf.pulse_pre is None:
+        sys.exit(f"ERROR: no .conf with pulse_pre for {rf.first}")
+    ref = 2 * conf.pulse_pre
+    nb = ref + BASE_END
+    if nb < 4:
+        sys.exit(f"ERROR: pulse_pre {conf.pulse_pre} leaves no baseline before the LYSO pulses")
+    chans, chan_source = lyso_channels(args, rf.first)
+    signs = []
+    for c in chans:
+        pos = conf.positive(c)
+        signs.append(-1 if pos is False else 1)
+    files = []
+    total = 0
+    for path in rf.files:
+        f = ROOT.TFile.Open(path)
+        if not f or f.IsZombie():
+            sys.exit(f"ERROR: cannot open {path}")
+        n = {}
+        for c in chans:
+            t = f.Get(f"ch{c}")
+            n[c] = int(t.GetEntries()) if t else 0
+            if args.max_records:
+                n[c] = min(n[c], args.max_records)
+        f.Close()
+        files.append((path, n))
+        total += sum(n.values())
+    name = os.path.basename(os.path.normpath(rf.folder))
+    cols = {c: {k: [] for k in ("ttt", "tbusy", "nsamps", "base", "noise", "height", "t50", "charge", "gend",
+                                "flags", "file")} for c in chans}
+    mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
+    bar = Progress(f"Reading {name}", total)
+    for fi, (path, n) in enumerate(files):
+        f = ROOT.TFile.Open(path)
+        for c, sign in zip(chans, signs):
+            t = f.Get(f"ch{c}")
+            if not t or n[c] == 0:
+                continue
+            v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
+                 "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
+                 "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
+                 "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
+                 "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
+            for start in range(0, n[c], CHUNK):
+                stop = min(start + CHUNK, n[c])
+                ROOT.pqrs.measure(t, start, stop, ref, nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
+                                  v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
+                                  v["charge"], v["gend"], v["flags"])
+                bar.update(stop - start, note=f"ch{c} file {fi}")
+            dt = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np.float32, "noise": np.float32,
+                  "height": np.float32, "t50": np.float32, "charge": np.float64, "gend": np.int32, "flags": np.int32}
+            for k, vec in v.items():
+                cols[c][k].append(as_array(vec, dt[k]))
+            cols[c]["file"].append(np.full(int(v["ttt"].size()), fi, np.int16))
+        f.Close()
+    bar.close()
+    chan = {}
+    for c in chans:
+        d = {k: (np.concatenate(a) if a else np.array([])) for k, a in cols[c].items()}
+        ttt = d["ttt"].astype(np.int64)
+        if len(ttt) and np.any(np.diff(ttt) < 0):
+            print(f"WARNING: ch{c}: ttt goes back {int((np.diff(ttt) < 0).sum())} time(s) inside the run "
+                  "(a counter reset?): the event building needs time-ordered records")
+        rel = np.where(np.isfinite(d["t50"]), d["t50"] - ref, 0.0)
+        d["t"] = ttt.astype(np.float64) * mc.NS_PER_TICK + rel.astype(np.float64) * mc.NS_PER_SAMPLE
+        chan[c] = d
+    first = min(int(chan[c]["ttt"].min()) for c in chans if len(chan[c]["ttt"]))
+    last = max(int(chan[c]["ttt"].max()) for c in chans if len(chan[c]["ttt"]))
+    span_s = (last - first) * mc.NS_PER_TICK * 1e-9
+    busy = {}
+    for c in chans:
+        tb = chan[c]["tbusy"].astype(np.int64)
+        busy[c] = float((tb[-1] - tb[0]) * mc.NS_PER_BUSY_TICK * 1e-9 / span_s) if len(tb) > 1 and span_s > 0 else 0.0
+    return argparse.Namespace(name=name, folder=rf.folder, files=[p for p, _ in files], conf=conf, ref=ref, nb=nb,
+                              chans=chans, chan_source=chan_source, signs=signs, chan=chan, span_s=span_s,
+                              ttt_first=first, busy=busy)
+
+
+# =====================================================================
+# 2. events
+# =====================================================================
+
+def build_events(run, window):
+    """The four channels' records grouped in time: a gap of more than `window` ns starts a new event."""
+    chans = run.chans
+    t = np.concatenate([run.chan[c]["t"] for c in chans])
+    k = np.concatenate([np.full(len(run.chan[c]["t"]), j, np.int8) for j, c in enumerate(chans)])
+    r = np.concatenate([np.arange(len(run.chan[c]["t"])) for c in chans])
+    order = np.lexsort((k, t))
+    t, k, r = t[order], k[order], r[order]
+    new = np.r_[True, np.diff(t) > window] if len(t) else np.zeros(0, bool)
+    eid = np.cumsum(new) - 1
+    n_ev = int(eid[-1]) + 1 if len(eid) else 0
+    start = np.nonzero(new)[0]
+    counts = np.zeros((n_ev, 4), np.int32)
+    np.add.at(counts, (eid, k), 1)
+    key = eid.astype(np.int64) * 4 + k
+    uniq, first_idx = np.unique(key, return_index=True)
+    rec = np.full(n_ev * 4, -1, np.int64)
+    rec[uniq] = r[first_idx]                         # the first record of each channel in the event
+    rec = rec.reshape(n_ev, 4)
+    ev = {"counts": counts, "rec": rec,
+          "t_first": t[start] if n_ev else np.zeros(0),
+          "spread": (np.maximum.reduceat(t, start) - t[start]) if n_ev else np.zeros(0)}
+    for name in ("charge", "height", "t", "flags"):
+        out = np.full((n_ev, 4), np.nan if name != "flags" else -1,
+                      dtype=np.float64 if name != "flags" else np.int32)
+        for j, c in enumerate(chans):
+            has = rec[:, j] >= 0
+            out[has, j] = run.chan[c][name][rec[has, j]]
+        ev[name] = out
+    clean = (ev["flags"] == 0) & np.isfinite(ev["charge"])
+    ev["complete"] = (counts == 1).all(axis=1) & clean.all(axis=1)
+    with warnings.catch_warnings():                  # events without a clean record: the first record's time
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ev["time"] = np.where(clean.any(axis=1), np.nanmean(np.where(clean, ev["t"], np.nan), axis=1), ev["t_first"]) \
+            if n_ev else np.zeros(0)
+    return ev
+
+
+def pqrs_position(ev):
+    """s, X, Y, xx, yy of the complete events (NaN / -1 for the others)."""
+    n = len(ev["complete"])
+    P, Q, R, S = (ev["charge"][:, j] for j in range(4))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = P + Q + R + S
+        X = (P + Q - R - S) / s
+        Y = (P + S - Q - R) / s
+    c = ev["complete"]
+    s = np.where(c, s, np.nan)
+    X = np.where(c, X, np.nan)
+    Y = np.where(c, Y, np.nan)
+    xx = np.full(n, -1, np.int64)
+    yy = np.full(n, -1, np.int64)
+    ok = c & np.isfinite(X) & np.isfinite(Y)
+    xx[ok] = np.floor((X[ok] + 1) * 256).astype(np.int64)
+    yy[ok] = np.floor((Y[ok] + 1) * 256).astype(np.int64)
+    return s, X, Y, xx, yy
+
+
+# =====================================================================
+# 3. PQRS_area.m
+# =====================================================================
+
+def mround(v):
+    """MATLAB round (halves away from zero)."""
+    return np.sign(v) * np.floor(np.abs(v) + 0.5)
+
+
+def imgaussfilt(img, sigma, radius):
+    """MATLAB imgaussfilt(img, sigma[, 'FilterSize', 2 radius + 1]): a normalised Gaussian of 2 radius + 1 taps,
+    'replicate' padding, applied along rows and columns."""
+    x = np.arange(-radius, radius + 1, dtype=np.float64)
+    k = np.exp(-x ** 2 / (2.0 * sigma ** 2))
+    k /= k.sum()
+    pad = np.pad(np.asarray(img, dtype=np.float64), radius, mode="edge")
+    rows = np.empty((pad.shape[0], img.shape[1]))
+    for i in range(pad.shape[0]):
+        rows[i] = np.convolve(pad[i], k, mode="valid")
+    out = np.empty(img.shape)
+    for j in range(img.shape[1]):
+        out[:, j] = np.convolve(rows[:, j], k, mode="valid")
+    return out
+
+
+def find_spots(countmap, n=NPIX * NPIX):
+    """The crystal spots of PQRS_area.m: peakX (column) and peakY (row), MATLAB 1-based, in the order found."""
+    M = countmap.astype(np.float64)
+    M_smooth = imgaussfilt(M, FLAT_SIGMA, FLAT_RADIUS)
+    M_flat = M / np.maximum(M_smooth, 1e-6)
+    M_filtered = imgaussfilt(M_flat, SMOOTH_SIGMA, SMOOTH1_RADIUS)
+    smooth = imgaussfilt(M_filtered, SMOOTH_SIGMA, SMOOTH2_RADIUS)
+    temp = np.asfortranarray(smooth.copy())
+    flat = temp.ravel(order="F")                      # a view: max(tempMap(:)) runs down the columns
+    px, py = np.zeros(n), np.zeros(n)
+    found = 0
+    for i in range(n):
+        lin = int(np.argmax(flat))
+        if flat[lin] <= 0:
+            break
+        row, col = lin % MAP + 1, lin // MAP + 1
+        dd = DD1 * 1.01 if (row - 256) ** 2 + (col - 256) ** 2 > 150 * 150 else DD1
+        px[i], py[i] = col, row
+        r0, r1 = int(mround(max(1, row - dd))), int(mround(min(MAP, row + dd)))
+        c0, c1 = int(mround(max(1, col - dd))), int(mround(min(MAP, col + dd)))
+        temp[r0 - 1:r1, c0 - 1:c1] = 0
+        found += 1
+    return px[:found], py[:found], smooth
+
+
+def assignment(cost):
+    """Least-cost one-to-one assignment of a square cost matrix (what MATLAB matchpairs returns when no pair is left
+    unmatched): returns col[i], the column of row i. Shortest augmenting paths with potentials (Hungarian method)."""
+    n = cost.shape[0]
+    C = np.zeros((n + 1, n + 1))
+    C[1:, 1:] = cost
+    u, v = np.zeros(n + 1), np.zeros(n + 1)
+    p = np.zeros(n + 1, dtype=np.int64)              # p[j]: the row matched to column j (0: none)
+    way = np.zeros(n + 1, dtype=np.int64)
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = np.full(n + 1, np.inf)
+        used = np.zeros(n + 1, dtype=bool)
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            cur = C[i0, 1:] - u[i0] - v[1:]
+            free = ~used[1:]
+            better = free & (cur < minv[1:])
+            minv[1:][better] = cur[better]
+            way[1:][better] = j0
+            cand = np.where(free, minv[1:], np.inf)
+            j1 = int(np.argmin(cand)) + 1
+            delta = cand[j1 - 1]
+            on = np.nonzero(used)[0]
+            u[p[on]] += delta
+            v[on] -= delta
+            minv[1:][free] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while j0:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+    col = np.zeros(n, dtype=np.int64)
+    col[p[1:] - 1] = np.arange(n)
+    return col
+
+
+def sort_spots(px, py, N=NPIX):
+    """BPET_area_sorting_Npixel: indexMatrix (N x N) of 1-based spot numbers, row = Y order, column = X order."""
+    sx = (px - px.min()) / (px.max() - px.min()) * (N - 1) + 1
+    sy = (py - py.min()) / (py.max() - py.min()) * (N - 1) + 1
+    grid_r = np.tile(np.arange(1, N + 1), N)          # allGrid(:, 1) = gridR(:)
+    grid_c = np.repeat(np.arange(1, N + 1), N)        # allGrid(:, 2) = gridC(:)
+    cost = (sx[:, None] - grid_r[None, :]) ** 2 + (sy[:, None] - grid_c[None, :]) ** 2
+    col = assignment(cost)
+    final_row, final_col = grid_r[col], grid_c[col]
+    index = np.zeros((N, N), dtype=np.int64)
+    index[final_col - 1, final_row - 1] = np.arange(1, N * N + 1)
+    return index, float(cost[np.arange(N * N), col].sum())
+
+
+def get_node(A1, B1, A2, B2):
+    """get_node of PQRS_area.m: where the line A1-B1 crosses the line A2-B2 (its branches kept, MATLAB's inf/NaN
+    arithmetic included). None for parallel lines."""
+    a1x, a1y, b1x, b1y = map(np.float64, (A1[0], A1[1], B1[0], B1[1]))
+    a2x, a2y, b2x, b2y = map(np.float64, (A2[0], A2[1], B2[0], B2[1]))
+    X = Y = None
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if a1x == b1x:
+            X = a1x
+            k2 = (b2y - a2y) / (b2x - a2x)
+            Y = k2 * X + (a2y - k2 * a2x)
+        if a2x == b2x:
+            X = a2x
+            k1 = (b1y - a1y) / (b1x - a1x)
+            Y = k1 * X + (a1y - k1 * a1x)
+        if a1x != b1x:
+            k1 = (b1y - a1y) / (b1x - a1x)
+            k2 = (b2y - a2y) / (b2x - a2x)
+            c1, c2 = a1y - k1 * a1x, a2y - k2 * a2x
+            if k1 == k2:
+                X = Y = None
+            else:
+                X = (c2 - c1) / (k1 - k2)
+                Y = k1 * X + c1
+    return X, Y
+
+
+def boundaries(xc, yc, N=NPIX):
+    """xpoint, ypoint ((N+1) x (N+1)): the corners of every crystal's quadrilateral, MATLAB image coordinates
+    (x = column, y = row, 1-based, the map edges at 0.5 and 512). Also the number of crossing points replaced."""
+    xmid1 = xc[:, :-1] / 2 + xc[:, 1:] / 2
+    ymid1 = yc[:, :-1] / 2 + yc[:, 1:] / 2
+    xmid2 = xc[:-1, :] / 2 + xc[1:, :] / 2
+    ymid2 = yc[:-1, :] / 2 + yc[1:, :] / 2
+    xnode, ynode = np.zeros((N - 1, N - 1)), np.zeros((N - 1, N - 1))
+    replaced = 0
+    for i in range(N - 1):
+        for j in range(N - 1):
+            X, Y = get_node((xmid1[i, j], ymid1[i, j]), (xmid1[i + 1, j], ymid1[i + 1, j]),
+                            (xmid2[i, j], ymid2[i, j]), (xmid2[i, j + 1], ymid2[i, j + 1]))
+            if X is None or not (np.isfinite(X) and np.isfinite(Y)):
+                X = (xmid1[i, j] + xmid1[i + 1, j] + xmid2[i, j] + xmid2[i, j + 1]) / 4
+                Y = (ymid1[i, j] + ymid1[i + 1, j] + ymid2[i, j] + ymid2[i, j + 1]) / 4
+                replaced += 1
+            xnode[i, j], ynode[i, j] = X, Y
+    xpoint, ypoint = np.zeros((N + 1, N + 1)), np.zeros((N + 1, N + 1))
+    xpoint[1:N, 1:N], ypoint[1:N, 1:N] = xnode, ynode
+    xpoint[0, 1:N] = (xc[0, :-1] + xc[0, 1:]) / 2
+    xpoint[N, 1:N] = (xc[N - 1, :-1] + xc[N - 1, 1:]) / 2
+    ycc0 = (yc[:-1, 0] + yc[1:, 0]) / 2
+    ycc1 = (yc[:-1, N - 1] + yc[1:, N - 1]) / 2
+    xpoint[:, 0] = 0.5
+    xpoint[:, N] = 512
+    ypoint[1:N, 0] = ycc0
+    ypoint[1:N, N] = ycc1
+    ypoint[0, :] = 0.5
+    ypoint[N, :] = 512
+    return xpoint, ypoint, replaced
+
+
+def crystal_lookup(xpoint, ypoint, xc, yc, N=NPIX):
+    """The crystal of every map bin: lut[xx, yy] = (i - 1) N + j (1-based row band i, column band j), as the MATLAB's
+    poly2mask areas (a later crystal overwrites an earlier one on shared bins). Bins in no quadrilateral go to the
+    nearest spot; returns the table and how many bins that was."""
+    lut = np.zeros((MAP, MAP), dtype=np.int64)
+    for i in range(N):
+        for j in range(N):
+            xv = np.array([xpoint[i, j], xpoint[i + 1, j], xpoint[i + 1, j + 1], xpoint[i, j + 1]])
+            yv = np.array([ypoint[i, j], ypoint[i + 1, j], ypoint[i + 1, j + 1], ypoint[i, j + 1]])
+            c0, c1 = max(1, int(math.floor(xv.min()))), min(MAP, int(math.ceil(xv.max())))
+            r0, r1 = max(1, int(math.floor(yv.min()))), min(MAP, int(math.ceil(yv.max())))
+            if c1 < c0 or r1 < r0:
+                continue
+            cy, cx = np.mgrid[r0:r1 + 1, c0:c1 + 1]          # bin centres: x = column, y = row (1-based)
+            inside = Path(np.column_stack([xv, yv])).contains_points(np.column_stack([cx.ravel(), cy.ravel()]))
+            rows, cols = cy.ravel()[inside] - 1, cx.ravel()[inside] - 1
+            lut[rows, cols] = i * N + j + 1
+    empty = lut == 0
+    n_empty = int(empty.sum())
+    if n_empty:
+        er, ec = np.nonzero(empty)
+        sx, sy = xc.ravel() - 1, yc.ravel() - 1                # spot positions in 0-based bins (col, row)
+        ids = np.arange(1, N * N + 1)                          # xc[i, j] belongs to crystal i N + j + 1
+        for s in range(0, len(er), 20000):
+            d2 = (ec[s:s + 20000, None] - sx[None, :]) ** 2 + (er[s:s + 20000, None] - sy[None, :]) ** 2
+            lut[er[s:s + 20000], ec[s:s + 20000]] = ids[np.argmin(d2, axis=1)]
+    return lut, n_empty
+
+
+def id_map_path(args, run):
+    """The reference crystal ID map of a run: --id-map, else setups/<setup>_lyso_id_map.csv next to the run's setup
+    file; None when there is none or --own-map is given."""
+    if getattr(args, "own_map", False):
+        return None
+    if getattr(args, "id_map", None):
+        return os.path.abspath(os.path.expanduser(args.id_map))
+    setup = mc.choose_setup(args.setup, run.files[0])
+    path = os.path.splitext(setup.path)[0] + ID_MAP_SUFFIX
+    return path if os.path.exists(path) else None
+
+
+def id_lookup(row, col, xx, yy):
+    """The crystal of every map bin: its nearest spot, if closer than ID_CELL x that spot's spacing (the mean distance
+    to the spots of its neighbours at row +-1 and col +-1; the median spacing when it has none); else 0.
+    Returns the table (MAP x MAP) and the spacings."""
+    from scipy.spatial import cKDTree
+    key = {(r, c): k for k, (r, c) in enumerate(zip(row, col))}
+    sp = np.full(len(row), np.nan)
+    for k, (r, c) in enumerate(zip(row, col)):
+        d = [math.hypot(xx[k] - xx[m], yy[k] - yy[m]) for m in
+             (key.get((r + a, c + b)) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))) if m is not None]
+        if d:
+            sp[k] = float(np.mean(d))
+    sp = np.where(np.isfinite(sp), sp, np.nanmedian(sp) if np.isfinite(sp).any() else 25.0)
+    gx, gy = np.meshgrid(np.arange(MAP, dtype=np.float64), np.arange(MAP, dtype=np.float64), indexing="ij")
+    dist, near = cKDTree(np.column_stack([xx, yy])).query(np.column_stack([gx.ravel(), gy.ravel()]))
+    crystal = (np.asarray(row) - 1) * NPIX + np.asarray(col)
+    lut = np.where(dist <= ID_CELL * sp[near], crystal[near], 0).reshape(MAP, MAP).astype(np.int64)
+    return lut, sp
+
+
+def read_id_map(path):
+    """A crystal ID map file (lyso_id_map.py; '#' lines are comments; columns by name: row, col, xx, yy, and
+    events, source if there). Returns a namespace: row, col, xx, yy, crystal, source (arrays), built (its 'built'
+    comment line), path, lut (the crystal of every map bin) and spacing."""
+    import csv
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    head = [ln[1:].strip() for ln in lines if ln.startswith("#")]
+    body = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    rows = list(csv.DictReader(body))
+    if not rows or not {"row", "col", "xx", "yy"} <= set(rows[0]):
+        sys.exit(f"ERROR: {path}: needs the columns row, col, xx, yy (and a header line naming them)")
+    try:
+        row = np.array([int(r["row"]) for r in rows])
+        col = np.array([int(r["col"]) for r in rows])
+        xx = np.array([float(r["xx"]) for r in rows])
+        yy = np.array([float(r["yy"]) for r in rows])
+    except (TypeError, ValueError) as err:
+        sys.exit(f"ERROR: {path}: a row, col, xx or yy that is not a number ({err})")
+    bad = (row < 1) | (row > NPIX) | (col < 1) | (col > NPIX) | ~np.isfinite(xx) | ~np.isfinite(yy) | \
+          (xx < 0) | (xx >= MAP) | (yy < 0) | (yy >= MAP)
+    if bad.any():
+        k = int(np.nonzero(bad)[0][0])
+        sys.exit(f"ERROR: {path}: line with row {row[k]}, col {col[k]}, xx {xx[k]}, yy {yy[k]}: row and col must be "
+                 f"1..{NPIX}, xx and yy 0..{MAP}")
+    pairs = list(zip(row.tolist(), col.tolist()))
+    if len(set(pairs)) != len(pairs):
+        twice = sorted({p for p in pairs if pairs.count(p) > 1})
+        sys.exit(f"ERROR: {path}: crystal(s) given twice (row, col): {twice}")
+    lut, sp = id_lookup(row, col, xx, yy)
+    return argparse.Namespace(path=path, row=row, col=col, xx=xx, yy=yy, crystal=(row - 1) * NPIX + col,
+                              source=np.array([(r.get("source") or "auto").strip() for r in rows]),
+                              built=next((h for h in head if h.lower().startswith("built")), ""),
+                              lut=lut, spacing=sp)
+
+
+def gauss1_fit(y):
+    """MATLAB fit(x, y, 'gauss1') on x = 1..len(y): a1 exp(-((x - b1) / c1)^2), unweighted least squares (ROOT).
+    Returns (a1, b1, c1, rsquare, rmse) or None."""
+    n = len(y)
+    if n < 3 or not np.any(y):
+        return None
+    x = np.arange(1, n + 1, dtype=np.float64)
+    yy = np.asarray(y, dtype=np.float64)
+    g = ROOT.TGraph(n, x, yy)
+    f = ROOT.TF1("pqrs_gauss1", "[0]*exp(-((x-[1])/[2])^2)", 0.5, n + 0.5)
+    w = yy / yy.sum()
+    mean = float((w * x).sum())
+    sd = float(np.sqrt(max((w * (x - mean) ** 2).sum(), 0.25)))
+    f.SetParameters(float(yy.max()), float(x[int(np.argmax(yy))]), math.sqrt(2.0) * sd)
+    res = g.Fit(f, "QN0S")
+    if int(res) != 0:
+        return None
+    a1, b1, c1 = f.GetParameter(0), f.GetParameter(1), abs(f.GetParameter(2))
+    if not (np.isfinite(a1) and np.isfinite(b1) and np.isfinite(c1)) or c1 <= 0:
+        return None
+    model = a1 * np.exp(-((x - b1) / c1) ** 2)
+    sse = float(((yy - model) ** 2).sum())
+    sst = float(((yy - yy.mean()) ** 2).sum())
+    return a1, b1, c1, (1.0 - sse / sst) if sst > 0 else float("nan"), math.sqrt(sse / max(n - 3, 1))
+
+
+def nice_up(v):
+    """v rounded up to two significant digits."""
+    if not (v > 0):
+        return 1.0
+    e = 10 ** (math.floor(math.log10(v)) - 1)
+    return math.ceil(v / e) * e
+
+
+def energy_range(s_all, args):
+    s_all = s_all[np.isfinite(s_all) & (s_all > 0)]
+    en_max = args.en_max or (nice_up(float(np.percentile(s_all, EN_PERCENTILE))) if len(s_all) else 1.0)
+    en_min = args.en_min if args.en_min is not None else en_max / 10
+    en_bin = args.en_bin or en_max / N_EN_BINS
+    return float(en_min), float(en_max), float(en_bin)
+
+
+def pqrs_area(s, xx, yy, en, idm=None):
+    """PQRS_area.m on the complete events (s, xx, yy). en = (en_min, en_max, en_bin); idm: the reference ID map
+    (read_id_map), else the crystals come from this map's own spots. Returns a namespace."""
+    en_min, en_max, en_bin = en
+    res = argparse.Namespace(en_min=en_min, en_max=en_max, en_bin=en_bin, crystals=False, why="", idm=idm,
+                             has=np.ones((NPIX, NPIX), dtype=bool))
+    inmap = np.isfinite(s) & (s > en_min) & (xx >= 0) & (yy >= 0) & (xx < MAP) & (yy < MAP)
+    res.n_map = int(inmap.sum())
+    res.countmap = np.bincount(xx[inmap] * MAP + yy[inmap], minlength=MAP * MAP).reshape(MAP, MAP)
+    res.en = s[np.isfinite(s) & (s > en_min) & (s < en_max)]
+    if idm is not None:                             # the reference ID map: its spots and cells, any number of events
+        res.px, res.py = idm.yy + 1.0, idm.xx + 1.0     # MATLAB 1-based (column, row), as find_spots
+        res.xc, res.yc = np.full((NPIX, NPIX), np.nan), np.full((NPIX, NPIX), np.nan)
+        res.xc[idm.row - 1, idm.col - 1], res.yc[idm.row - 1, idm.col - 1] = idm.yy + 1.0, idm.xx + 1.0
+        res.has = np.isfinite(res.xc)
+        res.lut = idm.lut
+        if res.n_map < MIN_MAP_EVENTS:              # too few for spectra; the events still get the map's crystals
+            res.why = (f"only {res.n_map} complete events in the flood map (fewer than {MIN_MAP_EVENTS}, "
+                       f"{MIN_MAP_EVENTS // (NPIX * NPIX)} per crystal): no per-crystal spectra; the events' crystals "
+                       f"come from the ID map {os.path.basename(idm.path)}")
+            return res
+    else:
+        if res.n_map < MIN_MAP_EVENTS:
+            res.why = (f"only {res.n_map} complete events in the flood map (fewer than {MIN_MAP_EVENTS}, "
+                       f"{MIN_MAP_EVENTS // (NPIX * NPIX)} per crystal): no crystal analysis")
+            return res
+        px, py, res.smooth = find_spots(res.countmap)
+        res.px, res.py = px, py
+        if len(px) < NPIX * NPIX:
+            res.why = f"only {len(px)} spots found before the smoothed map ran out of positive bins: no crystal analysis"
+            return res
+        res.index, res.sort_cost = sort_spots(px, py)
+        xc, yc = px[res.index - 1], py[res.index - 1]
+        res.xc, res.yc = xc, yc
+        res.xpoint, res.ypoint, res.nodes_replaced = boundaries(xc, yc)
+        res.lut, res.bins_unassigned = crystal_lookup(res.xpoint, res.ypoint, xc, yc)
+    # spectra: en1 = round(s / enbin), en_min < s < en_max
+    nbins = int(round(en_max / en_bin))
+    pix = np.zeros(len(s), dtype=np.int64)
+    pix[inmap] = res.lut[xx[inmap], yy[inmap]]
+    res.pix = pix
+    sel = (pix > 0) & (s > en_min) & (s < en_max)
+    en1 = np.clip(mround(s[sel] / en_bin).astype(np.int64), 1, nbins)
+    spec = np.zeros((NPIX * NPIX, nbins), dtype=np.int64)
+    np.add.at(spec, (pix[sel] - 1, en1 - 1), 1)
+    res.spec = spec
+    res.peak = np.argmax(spec, axis=1) + 1                      # energy_peak (bins, 1-based)
+    fits = []
+    for c in range(NPIX * NPIX):
+        pk = int(res.peak[c])
+        s0, e0 = max(1, pk - FIT_HALF), min(nbins, pk + FIT_HALF)
+        r = gauss1_fit(spec[c, s0 - 1:e0])
+        fits.append((s0, e0, r))
+    res.fits = fits
+    res.fit_ok = np.array([r is not None for _, _, r in fits])
+    res.c1 = np.array([r[2] if r else np.nan for _, _, r in fits])
+    res.b1_abs = np.array([(s0 - 1 + r[1]) if r else np.nan for s0, _, r in fits])
+    res.en_res = np.array([r[2] * 1.665 / res.peak[c] if r else 0.0 for c, (_, _, r) in enumerate(fits)])
+    # counts per crystal: all (sc1) and within +-15 % of the crystal's own peak (sc2)
+    inc = inmap & (pix > 0)                         # events in the map with a crystal (ID map: not all)
+    res.n_none = int((inmap & (pix == 0)).sum())
+    res.sc1 = np.bincount(pix[inc] - 1, minlength=NPIX * NPIX).reshape(NPIX, NPIX)
+    pk_en = res.peak * en_bin
+    inwin = inc.copy()
+    inwin[inc] = (s[inc] > pk_en[pix[inc] - 1] * (1 - ENWIN)) & (s[inc] < pk_en[pix[inc] - 1] * (1 + ENWIN))
+    res.sc2 = np.bincount(pix[inwin] - 1, minlength=NPIX * NPIX).reshape(NPIX, NPIX)
+    res.crystals = True
+    return res
+
+
+# =====================================================================
+# plots (one per file)
+# =====================================================================
+
+def crystal_warning(res):
+    """The warning every per-crystal result carries: the flood map resolves fewer spots than the panel has crystals."""
+    if res.idm is not None:
+        return (f"Crystal IDs from the reference map {os.path.basename(res.idm.path)}: {int(res.has.sum())} of the "
+                f"{NPIX * NPIX} crystals have a spot. The others (the corners and the outer rings) are missing from "
+                "the flood map: their far corner stays below the trigger threshold, so their events are not complete.")
+    d = np.hypot(res.px[:, None] - res.px[None, :], res.py[:, None] - res.py[None, :])
+    np.fill_diagonal(d, np.inf)
+    close = int((d.min(axis=1) < CLOSE_BINS).sum())
+    return (f"Rough: the flood map resolves about 16 x 16 spots for the {NPIX} x {NPIX} crystals (the corners and "
+            "outer rings are missing: their far corner stays below the trigger threshold; lyso_id_map.py makes a "
+            f"reference map of the crystals seen); {close} of the {len(res.px)} spots have another one closer than {CLOSE_BINS} bins "
+            "(resolved spots lie about 26 bins apart), so crystals are mixed up, mostly near the edge.")
+
+
+def finish(fig, ax, path, note, foot):
+    if note:
+        mc.caption(ax, note.rstrip())
+    mc.footer(fig, foot)
+    mc.save_figure(fig, path)
+
+
+def plot_channel_spectra(data, chans, path, foot, gate):
+    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+    allq = np.concatenate([d["charge"][d["flags"] == 0] for d in data])
+    hi = float(np.percentile(allq, 99.9)) if len(allq) else 1.0
+    bins = np.linspace(0, hi, 301)
+    for j, (d, c) in enumerate(zip(data, chans)):
+        q = d["charge"][d["flags"] == 0]
+        mc.stairs(ax, q, bins, mc.CATEGORICAL[j], label=f"{READOUTS[j]} = ch{c}  ({len(q):,} records)", wash=False)
+    ax.set_yscale("log")
+    ax.set_xlim(0, hi)
+    ax.set_xlabel(f"charge (ADC × ns), {gate_text(gate, short=True)}")
+    ax.set_ylabel(f"records per {bins[1] - bins[0]:.0f} ADC × ns")
+    ax.legend(loc="upper right")
+    mc.title(ax, "LYSO corner channels: charge of every clean record")
+    finish(fig, ax, path, "Each channel triggers on its own threshold, so these spectra include records whose event "
+           "the other corners missed. No energy calibration yet.", foot)
+
+
+def plot_sum_spectrum(res, path, foot, full=None):
+    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+    if full is None:
+        edges = np.arange(res.en_min, res.en_max + 2.5 * res.en_bin, 5 * res.en_bin)
+        mc.points(ax, res.en / 1000.0, edges / 1000.0)
+        ax.set_xlim(res.en_min / 1000.0, edges[-1] / 1000.0)
+        ax.set_ylabel(f"events per {5 * res.en_bin:,.0f} ADC × ns")
+        mc.title(ax, "LYSO: sum of the four corners, complete events",
+                 f"s = P + Q + R + S in {res.en_min / 1000.0:.0f} … {res.en_max / 1000.0:.0f} × 1000 ADC × ns  "
+                 f"({len(res.en):,} events)")
+        note = ("Bins of en_max / 200 (the crystal analysis uses en_max / 1000). Only events with all four corners "
+                "recorded have a sum. No energy calibration here (L3 lyso_energy gives keV).")
+    else:
+        s = full[np.isfinite(full) & (full > 0)]
+        n_low = int((np.isfinite(full) & (full <= 0)).sum())
+        hi = float(s.max()) if len(s) else 1.0
+        edges = np.linspace(0, hi * 1.02, 201) / 1000.0
+        mc.points(ax, s / 1000.0, edges)
+        ax.set_yscale("log")
+        ax.set_xlim(0, edges[-1])
+        ax.axvline(res.en_max / 1000.0, color=MUTED, lw=0.8, ls=":")
+        ax.set_ylabel(f"events per {1000.0 * (edges[1] - edges[0]):,.0f} ADC × ns")
+        mc.title(ax, "LYSO: sum of the four corners, complete events, whole range",
+                 f"{len(s):,} events; dotted line: en_max = {res.en_max / 1000.0:.0f} × 1000 ADC × ns")
+        note = ("Log scale, to show the tail above the range of the crystal analysis (en_max)."
+                + (f" {n_low} complete event(s) with s ≤ 0 (baseline larger than the pulse) are not drawn."
+                   if n_low else ""))
+    ax.set_xlabel("s = P + Q + R + S (1000 ADC × ns)")
+    finish(fig, ax, path, note, foot)
+
+
+def flood_axes(res, title_text, sub, vmax_frac=1.0):
+    fig, ax = plt.subplots(figsize=(6.6, 6.4))
+    m = res.countmap
+    vmax = max(float(m.max()) * vmax_frac, 1.0)
+    im = ax.imshow(np.ma.masked_equal(m, 0), cmap=SEQUENTIAL, origin="upper",       # empty bins: background
+                   extent=(-0.5, MAP - 0.5, MAP - 0.5, -0.5), vmin=float(m.min()), vmax=vmax, interpolation="nearest")
+    cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+    cb.set_label("events per bin")
+    ax.set_xlabel("yy = (Y + 1) × 256,   Y = (P + S − Q − R) / s")
+    ax.set_ylabel("xx = (X + 1) × 256,   X = (P + Q − R − S) / s")
+    ax.grid(False)
+    mc.title(ax, title_text, sub)
+    return fig, ax
+
+
+def plot_flood(res, path, foot):
+    fig, ax = flood_axes(res, "LYSO flood map (PQRS)", f"{res.n_map:,} complete events with s > {res.en_min:.0f}")
+    finish(fig, ax, path, "Rows xx (top down), columns yy, as in PQRS_area.m. Empty bins are left blank.", foot)
+
+
+def lattice_lines(ax, idm, color, lw=0.6):
+    """The ID map's lattice: a line from every spot to its neighbours at row + 1 and at col + 1."""
+    key = {(r, c): k for k, (r, c) in enumerate(zip(idm.row.tolist(), idm.col.tolist()))}
+    for (r, c), k in key.items():
+        for m in (key.get((r + 1, c)), key.get((r, c + 1))):
+            if m is not None:
+                ax.plot([idm.yy[k], idm.yy[m]], [idm.xx[k], idm.xx[m]], color=color, lw=lw)
+
+
+def plot_spots_idmap(res, path, foot, warn):
+    idm = res.idm
+    fig, ax = flood_axes(res, "LYSO flood map with the crystal spots of the ID map",
+                         f"{len(idm.row)} crystals with a spot; lines join neighbouring crystals")
+    col = mc.CATEGORICAL[1]
+    lattice_lines(ax, idm, col)
+    hand = idm.source == "hand"
+    ax.plot(idm.yy[~hand], idm.xx[~hand], ls="none", marker="o", ms=2.2, color=col, mec="none")
+    if hand.any():
+        ax.plot(idm.yy[hand], idm.xx[hand], ls="none", marker="s", ms=4, mfc="none", mec=INK, mew=0.8)
+    left, top = idm.yy.min() - 14, idm.xx.min() - 12      # row numbers in a left margin, columns in a top margin
+    for r in np.unique(idm.row):
+        k = np.nonzero(idm.row == r)[0][np.argmin(idm.col[idm.row == r])]
+        ax.text(left, idm.xx[k], str(r), ha="right", va="center", fontsize=5.5, color=INK2)
+    for c in np.unique(idm.col):
+        k = np.nonzero(idm.col == c)[0][np.argmin(idm.row[idm.col == c])]
+        ax.text(idm.yy[k], top, str(c), ha="center", va="bottom", fontsize=5.5, color=INK2)
+    ax.set_xlim(-0.5, MAP - 0.5)
+    ax.set_ylim(MAP - 0.5, -0.5)
+    finish(fig, ax, path, f"Spots from {os.path.basename(idm.path)}" + (f" ({idm.built})" if idm.built else "") +
+           ". Numbers: the crystal row (left margin, at the row's first spot) and column (top margin, at the "
+           "column's first spot) on the 20 × 20 panel; "
+           "crystal = (row − 1) × 20 + col" + (f"; squares: {int(hand.sum())} spots placed by hand" if hand.any()
+                                                else "") + f".\n{warn}", foot)
+
+
+def plot_grid_idmap(res, path, foot, warn):
+    from matplotlib.colors import ListedColormap
+    fig, ax = flood_axes(res, "LYSO flood map with the crystal cells of the ID map",
+                         "colour scale up to half the highest bin, as PQRS_area.m shows it", vmax_frac=0.5)
+    lut = res.lut
+    edge = np.zeros(lut.shape, dtype=bool)
+    edge[:-1, :] |= lut[:-1, :] != lut[1:, :]
+    edge[:, :-1] |= lut[:, :-1] != lut[:, 1:]
+    ax.imshow(np.ma.masked_where(~edge, np.ones(lut.shape)), cmap=ListedColormap([mc.CATEGORICAL[1]]),
+              origin="upper", extent=(-0.5, MAP - 0.5, MAP - 0.5, -0.5), interpolation="nearest")
+    ax.set_xlim(-0.5, MAP - 0.5)
+    ax.set_ylim(MAP - 0.5, -0.5)
+    finish(fig, ax, path, f"A map bin belongs to the nearest crystal spot closer than {ID_CELL:g} × that spot's "
+           "distance to its neighbours; farther from every spot: no crystal (outside the outer line). Events in "
+           f"the map without a crystal: {res.n_none:,} of {res.n_map:,} ({100 * res.n_none / max(res.n_map, 1):.1f} %)."
+           f"\n{warn}", foot)
+
+
+def plot_spots(res, path, foot, warn=""):
+    if res.idm is not None:
+        return plot_spots_idmap(res, path, foot, warn)
+    fig, ax = flood_axes(res, "LYSO flood map with the spots found",
+                         f"{len(res.px)} spots (asterisks), highest first after flat-fielding and smoothing")
+    ax.plot(res.px - 1, res.py - 1, ls="none", marker="*", ms=4, color=mc.CATEGORICAL[1], mec="none")
+    ax.set_xlim(-0.5, MAP - 0.5)
+    ax.set_ylim(MAP - 0.5, -0.5)
+    finish(fig, ax, path, f"The 400 highest maxima of the flattened, smoothed map; each one zeroes a "
+           f"{2 * DD1 + 1} × {2 * DD1 + 1} bin box around itself (half-width dd1 = {DD1}).\n{warn}", foot)
+
+
+def plot_grid(res, path, foot, warn=""):
+    if res.idm is not None:
+        return plot_grid_idmap(res, path, foot, warn)
+    fig, ax = flood_axes(res, "LYSO flood map with the crystal boundaries",
+                         "colour scale up to half the highest bin, as PQRS_area.m shows it", vmax_frac=0.5)
+    xp, yp = res.xpoint - 1, res.ypoint - 1
+    col = mc.CATEGORICAL[1]
+    for i in range(NPIX + 1):
+        ax.plot(xp[i, :], yp[i, :], color=col, lw=0.6)
+        ax.plot(xp[:, i], yp[:, i], color=col, lw=0.6)
+    ax.set_xlim(-0.5, MAP - 0.5)
+    ax.set_ylim(MAP - 0.5, -0.5)
+    extra = f"; {res.nodes_replaced} parallel-line corner(s) replaced" if res.nodes_replaced else ""
+    finish(fig, ax, path, f"Boundaries through the midpoints between neighbouring spots. {res.bins_unassigned} map "
+           f"bins lay on a boundary or outside and went to the nearest spot{extra}.\n{warn}", foot)
+
+
+def plot_crystal_map(values, path, title_text, sub, label, fmt, note, foot, mask_zero=False):
+    fig, ax = plt.subplots(figsize=(9.4, 8.8))
+    v = np.array(values, dtype=np.float64)
+    if mask_zero:
+        v = np.where(v > 0, v, np.nan)
+    good = np.isfinite(v)
+    vmin = float(np.nanmin(v)) if good.any() else 0.0
+    vmax = float(np.nanmax(v)) if good.any() else 1.0
+    im = ax.imshow(np.ma.masked_invalid(v), cmap=SEQUENTIAL, origin="upper",
+                   extent=(0.5, NPIX + 0.5, NPIX + 0.5, 0.5), vmin=vmin, vmax=max(vmax, vmin + 1e-12),
+                   interpolation="nearest")
+    cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+    cb.set_label(label)
+    for i in range(NPIX):
+        for j in range(NPIX):
+            if np.isfinite(v[i, j]):
+                dark = im.norm(v[i, j]) > 0.62
+                ax.text(j + 1, i + 1, fmt(v[i, j]), ha="center", va="center", fontsize=6.0,
+                        color=SURFACE if dark else INK)
+    ticks = [1, 5, 10, 15, 20]
+    ax.set_xticks(ticks)
+    ax.set_yticks(ticks)
+    ax.set_xlabel("crystal column (along yy)")
+    ax.set_ylabel("crystal row (along xx)")
+    ax.grid(False)
+    mc.title(ax, title_text, sub)
+    finish(fig, ax, path, note, foot)
+
+
+def plot_fits(res, path, foot):
+    valid = np.nonzero(res.fit_ok & res.has.ravel())[0]
+    rng = np.random.default_rng(FIT_SEED)
+    pick = np.sort(rng.choice(valid, size=16, replace=False)) if len(valid) >= 16 else valid
+    fig, axes = plt.subplots(4, 4, figsize=(9.6, 8.0), sharex=True)
+    nb = res.spec.shape[1]
+    x_en = np.arange(1, nb + 1) * res.en_bin / 1000.0
+    for ax, c in zip(axes.ravel(), pick):
+        s0, e0, r = res.fits[c]
+        y = res.spec[c]
+        ax.plot(x_en, y, color=mc.CATEGORICAL[0], lw=0.6, marker=".", ms=1.5)
+        xl = np.arange(1, e0 - s0 + 2, dtype=np.float64)
+        yfit = r[0] * np.exp(-((xl - r[1]) / r[2]) ** 2)
+        ax.plot((s0 - 1 + xl) * res.en_bin / 1000.0, yfit, color=mc.CATEGORICAL[1], lw=1.4)
+        ax.axvline((s0 - 1 + r[1]) * res.en_bin / 1000.0, color=INK2, lw=0.7, ls=":")
+        ax.set_ylim(0, max(float(y.max()), float(yfit.max())) * 1.05 + 0.5)
+        i, j = divmod(int(c), NPIX)
+        ax.set_title(f"crystal {c + 1} (row {i + 1}, col {j + 1}): FWHM/peak {res.en_res[c] * 100:.0f} %",
+                     fontsize=6.5, loc="left")
+        ax.tick_params(labelsize=6)
+    for ax in axes.ravel()[len(pick):]:
+        ax.axis("off")
+    for ax in axes[-1]:
+        ax.set_xlabel("s (1000 ADC × ns)", fontsize=7)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("events per bin", fontsize=7)
+    fig.suptitle(f"16 crystals (random, seed {FIT_SEED}) with the Gaussian fit over ±{FIT_HALF} bins around their "
+                 "highest bin" + ("" if res.idm is not None else " (rough: crystals near the edge are mixed up)"),
+                 x=0.06, ha="left", fontsize=9)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    mc.footer(fig, foot)
+    mc.save_figure(fig, path)
+
+
+# =====================================================================
+# output
+# =====================================================================
+
+def event_crystals(lut, s, xx, yy):
+    """The crystal of every complete event inside the 512 x 512 map (0: none), from a crystal table; also below
+    en_min, where the spots blur but the table still gives the nearest crystal."""
+    ok = np.isfinite(s) & (s > 0) & (xx >= 0) & (yy >= 0) & (xx < MAP) & (yy < MAP)
+    pix = np.zeros(len(s), np.int64)
+    pix[ok] = lut[xx[ok], yy[ok]]
+    return pix
+
+
+def crystal_pitch(args, run):
+    """The crystal pitch (cm): the size of the setup's LYSO panel ([[objects]], kind detector) / 20; NaN without."""
+    setup = mc.choose_setup(args.setup, run.files[0])
+    for o in getattr(setup, "objects", []):
+        if o["kind"] == "detector" and "lyso" in o["name"].lower():
+            return o["size"][0] / NPIX
+    return float("nan")
+
+
+def lyso_tree(run, ev, s, X, Y, xx, yy, pix, kind, pitch):
+    row = np.where(pix > 0, (pix - 1) // NPIX + 1, 0)
+    col = np.where(pix > 0, (pix - 1) % NPIX + 1, 0)
+    cols = {"time_ns": ev["time"].astype(np.float64), "t_first_ns": ev["t_first"].astype(np.float64),
+            "spread_ns": ev["spread"].astype(np.float64),
+            "n_records": ev["counts"].sum(axis=1).astype(np.int32),
+            "mask": ((ev["counts"] > 0) * (1 << np.arange(4))).sum(axis=1).astype(np.int32),
+            "complete": ev["complete"].astype(np.int32)}
+    for j, r in enumerate(READOUTS):
+        cols[f"q{r}"] = ev["charge"][:, j].astype(np.float64)
+        cols[f"h{r}"] = ev["height"][:, j].astype(np.float64)
+        cols[f"flags{r}"] = ev["flags"][:, j].astype(np.int32)
+        cols[f"n{r}"] = ev["counts"][:, j].astype(np.int32)
+    cols.update({"s": s.astype(np.float64), "X": X.astype(np.float64), "Y": Y.astype(np.float64),
+                 "xx": xx.astype(np.int32), "yy": yy.astype(np.int32), "crystal": pix.astype(np.int32),
+                 "row": row.astype(np.int32), "col": col.astype(np.int32),
+                 "xp_cm": np.where(pix > 0, (row - 0.5 * (NPIX + 1)) * pitch, np.nan),
+                 "yp_cm": np.where(pix > 0, (col - 0.5 * (NPIX + 1)) * pitch, np.nan),
+                 "crystal_map": np.where(pix > 0, kind, 0).astype(np.int32)})
+    return cols
+
+
+def multiplicity_lines(ev):
+    n_ev = len(ev["complete"])
+    nch = (ev["counts"] > 0).sum(axis=1)
+    lines = [f"  events               : {n_ev:,}"]
+    for k in (1, 2, 3, 4):
+        m = int((nch == k).sum())
+        lines.append(f"  with {k} channel{'s' if k > 1 else ' '}       : {m:>10,}  ({100 * m / max(n_ev, 1):5.1f} %)")
+    dup = int((ev["counts"] > 1).any(axis=1).sum())
+    c = int(ev["complete"].sum())
+    lines.append(f"  a channel twice      : {dup:>10,}  ({100 * dup / max(n_ev, 1):5.1f} %)")
+    lines.append(f"  complete (4 x 1, clean): {c:,}  ({100 * c / max(n_ev, 1):.1f} % of the events)")
+    sp = ev["spread"][ev["complete"]]
+    if len(sp):
+        p = np.percentile(sp, [50, 90, 99])
+        lines.append(f"  time spread of the complete events (first to last record): median {p[0]:.1f} ns, "
+                     f"90 % {p[1]:.1f} ns, 99 % {p[2]:.1f} ns")
+    return lines
+
+
+def crystal_lines(res):
+    if not res.crystals:
+        return [f"  {res.why}"]
+    has = res.has.ravel()
+    n_ok = int((res.fit_ok & has).sum())
+    pk = (res.peak * res.en_bin)[has]
+    good = (res.en_res > 0) & has
+    sc1, sc2 = res.sc1.ravel()[has], res.sc2.ravel()[has]
+    if res.idm is not None:
+        idm = res.idm
+        lines = [f"  ID map               : {idm.path}" + (f"\n                         {idm.built}" if idm.built else ""),
+                 f"  crystals with a spot : {int(has.sum())} of {NPIX * NPIX} (rows {idm.row.min()}..{idm.row.max()}, "
+                 f"cols {idm.col.min()}..{idm.col.max()}; {int((idm.source == 'hand').sum())} placed by hand)",
+                 f"  events in the map without a crystal (farther than {ID_CELL:g} x the spacing from every spot): "
+                 f"{res.n_none:,} ({100 * res.n_none / max(res.n_map, 1):.1f} %)",
+                 f"  NOTE: {crystal_warning(res)}"]
+    else:
+        lines = [
+            f"  spots found          : {len(res.px)} (sorting cost {res.sort_cost:.1f}, in units of the 20 x 20 grid)",
+            f"  boundary corners replaced (parallel lines): {res.nodes_replaced}",
+            f"  map bins outside every quadrilateral -> nearest spot: {res.bins_unassigned}",
+            f"  WARNING: {crystal_warning(res)}"]
+    lines += [
+        f"  events per crystal   : min {sc1.min()}, median {np.median(sc1):.0f}, max {sc1.max()}"
+        + (" (crystals with a spot)" if res.idm is not None else ""),
+        f"  within +-15 % of the crystal's peak: median {np.median(sc2):.0f} per crystal",
+        f"  peak (highest bin)   : median {np.median(pk):.0f} ADC x ns, 10-90 % {np.percentile(pk, 10):.0f} .. "
+        f"{np.percentile(pk, 90):.0f}",
+        f"  Gaussian fits        : {n_ok} of {int(has.sum())} converged",
+        f"  resolution FWHM/peak : mean {res.en_res[good].mean() * 100:.1f} % (res_ave, fits that converged), "
+        f"median {np.median(res.en_res[good]) * 100:.1f} %" if good.any() else "  resolution: no fit converged",
+    ]
+    return lines
+
+
+def write_crystal_csv(res, path):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("crystal,row,col,spot_x,spot_y,events,events_window,peak_bin,peak_adcns,fit_ok,fit_centre_adcns,"
+                "fit_c1_bins,fwhm_over_peak,rsquare,rmse\n")
+        for c in range(NPIX * NPIX):
+            i, j = divmod(c, NPIX)
+            s0, e0, r = res.fits[c]
+            f.write(",".join(str(v) for v in (
+                c + 1, i + 1, j + 1, f"{res.xc[i, j] - 1:.0f}" if res.has[i, j] else "",
+                f"{res.yc[i, j] - 1:.0f}" if res.has[i, j] else "", res.sc1[i, j],
+                res.sc2[i, j], int(res.peak[c]), f"{res.peak[c] * res.en_bin:.1f}", int(r is not None),
+                f"{(s0 - 1 + r[1]) * res.en_bin:.1f}" if r else "", f"{r[2]:.3f}" if r else "",
+                f"{res.en_res[c]:.4f}", f"{r[3]:.4f}" if r else "", f"{r[4]:.3f}" if r else "")) + "\n")
+
+
+def run_lines(run, ev):
+    conf = run.conf
+    lines = [f"Run {run.name}: {len(run.files)} file(s), {run.span_s:.1f} s from the first to the last LYSO record",
+             f"  folder     : {run.folder}",
+             f"  started    : {conf.started or '?'}   note: {conf.note or '-'}",
+             f"  pulse_pre  : {conf.pulse_pre} (trigger sample {run.ref}); baseline samples 0..{run.nb - 1}",
+             f"  channels   : " + ", ".join(f"{r} = ch{c}" for r, c in zip(READOUTS, run.chans))
+             + f"  (from {run.chan_source})"]
+    th = [conf.threshold(c) for c in run.chans]
+    pol = ["+" if s > 0 else "-" for s in run.signs]
+    lines.append("  thresholds : " + ", ".join(f"{r} {t}" for r, t in zip(READOUTS, th))
+                 + " ADC; polarity " + "".join(pol))
+    lines.append("  per channel: records, rate, busy (dead) fraction of the run, flagged records")
+    for r, c in zip(READOUTS, run.chans):
+        d = run.chan[c]
+        n = len(d["ttt"])
+        fl = d["flags"]
+        bad = {name: int(((fl & bit) > 0).sum()) for bit, name, _ in FLAGS}
+        bad_text = ", ".join(f"{k} {v}" for k, v in bad.items() if v) or "none"
+        lines.append(f"    {r} ch{c}: {n:>9,} records, {n / max(run.span_s, 1e-9):7.1f} /s, busy "
+                     f"{100 * run.busy[c]:5.1f} %, flagged: {bad_text}")
+        sel = (fl == 0) & (d["gend"] >= 0)
+        ge = d["gend"][sel] - run.ref
+        if len(ge):
+            cut = int((d["gend"][sel] > d["nsamps"][sel] - 1).sum())
+            lines.append(f"      charge gate of its clean records ends at trigger sample + "
+                         f"{np.median(ge):.0f} (1-99 %: {np.percentile(ge, 1):.0f} .. {np.percentile(ge, 99):.0f})"
+                         + (f"; {cut:,} ({100 * cut / len(ge):.1f} %) summed only to the record's end" if cut else ""))
+    lines.append("  events (records closer than the window):")
+    lines += ["  " + x for x in multiplicity_lines(ev)]
+    return lines
+
+
+def write_summary(path, head, lines):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(head + [""] + lines) + "\n")
+
+
+def outputs(out, label, foot, runs, evs, res, chan_data, chans, s_complete, args):
+    os.makedirs(out, exist_ok=True)
+    made = []
+
+    def p(name):
+        made.append(name)
+        return os.path.join(out, name)
+
+    plot_channel_spectra(chan_data, chans, p("channel_spectra.png"), foot, args.gate)
+    plot_sum_spectrum(res, p("sum_spectrum.png"), foot)
+    plot_sum_spectrum(res, p("sum_spectrum_full.png"), foot, full=s_complete)
+    plot_flood(res, p("flood_map.png"), foot)
+    if res.crystals:
+        warn = crystal_warning(res)
+        plot_spots(res, p("flood_spots.png"), foot, warn)
+        plot_grid(res, p("flood_grid.png"), foot, warn)
+
+        def seen(v):                                # crystals without a spot (ID map): blank
+            return np.where(res.has, np.asarray(v, dtype=np.float64).reshape(NPIX, NPIX), np.nan)
+        plot_crystal_map(seen(res.sc1), p("crystal_counts.png"), "Events per crystal (rough)",
+                         f"all complete events with s > {res.en_min / 1000.0:.0f} × 1000 ADC × ns", "events",
+                         lambda v: f"{v:.0f}", "Counts of the flood-map bins of each crystal.\n" + warn, foot)
+        plot_crystal_map(seen(res.sc2), p("crystal_counts_window.png"), "Events per crystal within ±15 % of its peak (rough)",
+                         "", "events", lambda v: f"{v:.0f}",
+                         "The window uses each crystal's own peak (PQRS_area.m takes the transposed crystal's).\n"
+                         + warn, foot)
+        plot_crystal_map(seen(res.peak * res.en_bin / 1000.0), p("crystal_peak.png"),
+                         "Highest bin of each crystal's spectrum (rough)",
+                         f"in 1000 ADC × ns; bins of {res.en_bin / 1000.0:.2f} × 1000", "peak (1000 ADC × ns)",
+                         lambda v: f"{v:.0f}",
+                         "The highest bin of the spectrum in en_min..en_max; no energy calibration here.\n" + warn,
+                         foot)
+        wide = res.en_res > 1.0                          # FWHM above the peak itself: the fit found no peak
+        good = (res.en_res > 0) & ~wide
+        med_res = float(np.median(res.en_res[good])) if good.any() else float("nan")
+        plot_crystal_map(np.where(wide, 0.0, res.en_res).reshape(NPIX, NPIX) * 100, p("crystal_resolution.png"),
+                         "Resolution of each crystal's peak, FWHM / peak (rough)",
+                         f"median {med_res * 100:.1f} % over the {int(good.sum())} fits narrower than their peak",
+                         "FWHM / peak (%)", lambda v: f"{v:.0f}",
+                         f"Gaussian A exp(-((x - b)/c)²) over ±{FIT_HALF} bins around the highest bin; FWHM = "
+                         f"1.665 c. Empty: no fit" + (f", or a fit wider than its peak (FWHM / peak > 100 %: "
+                         f"{int(wide.sum())} crystals, no peak found; in the summary's mean res_ave)" if wide.any()
+                         else "") + ".\n" + warn, foot, mask_zero=True)
+        plot_fits(res, p("crystal_fits.png"), foot)
+        write_crystal_csv(res, p("crystals.csv"))
+    head = [f"pqrs_area.py {VERSION} (port of PQRS_area.m), {mc.now_text() if hasattr(mc, 'now_text') else ''}",
+            f"{label}", ""]
+    lines = []
+    for run, ev in zip(runs, evs):
+        lines += run_lines(run, ev) + [""]
+    if len(runs) > 1:
+        tot = {k: sum(int(f(ev)) for ev in evs) for k, f in
+               (("events", lambda e: len(e["complete"])), ("complete", lambda e: e["complete"].sum()))}
+        lines.append(f"All {len(runs)} runs: {tot['events']:,} events, {tot['complete']:,} complete "
+                     f"({100 * tot['complete'] / max(tot['events'], 1):.1f} %)")
+        lines.append("")
+    lines += [f"Window {args.window:.0f} ns; {gate_text(args.gate)}",
+              f"Energy range: en_min {res.en_min:.0f}, en_max {res.en_max:.0f}, bins of {res.en_bin:.1f} ADC x ns"
+              f" ({'given' if args.en_max else f'en_max = {EN_PERCENTILE} percentile of s, rounded up'})",
+              f"Flood map: {res.n_map:,} complete events with s > en_min inside the 512 x 512 map", "",
+              "Crystals (reference ID map):" if res.idm is not None else "Crystals (PQRS_area.m):"] + crystal_lines(res) + ["", "Files: " + ", ".join(made)]
+    write_summary(os.path.join(out, "summary.txt"), head, lines)
+    return made
+
+
+# =====================================================================
+# main
+# =====================================================================
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1], formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("runs", nargs="+", help="runs: numbers, ranges (102-107), comma lists or run folders")
+    ap.add_argument("--channels", help="P,Q,R,S channel IDs (default: the LYSO detector of the run's setup)")
+    ap.add_argument("--setup", help="setup file (default: the one valid for the run's date)")
+    ap.add_argument("--window", type=float, default=WINDOW_NS, help=f"event window, ns (default {WINDOW_NS:.0f})")
+    ap.add_argument("--en-max", type=float, help="top of the energy range, ADC x ns (default: from the data)")
+    ap.add_argument("--en-min", type=float, help="bottom of the energy range and the flood-map cut (default en_max/10)")
+    ap.add_argument("--en-bin", type=float, help="spectrum bin, ADC x ns (default en_max/1000)")
+    ap.add_argument("--combined-only", action="store_true", help="only the analysis of all the runs together")
+    ap.add_argument("--out", help="output folder of the combined analysis (default <data>/combined/<runs>/LYSO/pqrs)")
+    ap.add_argument("--max-records", type=int, help="read at most this many records per channel and file (tests)")
+    ap.add_argument("--id-map", help="crystal ID map file (default: setups/<setup>_lyso_id_map.csv of the run's setup)")
+    ap.add_argument("--own-map", action="store_true",
+                    help="find the crystals in each run's own map (PQRS_area.m), even when an ID map exists")
+    ap.add_argument("--gate", choices=("return", "t50"), default="return",
+                    help="charge gate: return = trigger - 20 .. back at the baseline + 20 samples (default);\n"
+                         "t50 = t50 - 20 .. t50 + 95 samples (before 2026-12-12)")
+    args = ap.parse_args()
+
+    try:
+        runs = mc.parse_runs(args.runs)
+    except ValueError as err:
+        sys.exit(f"ERROR: {err}")
+    data, evs = [], []
+    for folder in runs:
+        run = read_run(folder, args)
+        ev = build_events(run, args.window)
+        data.append(run)
+        evs.append(ev)
+        print(f"{run.name}: {len(ev['complete']):,} events, {int(ev['complete'].sum()):,} complete; "
+              f"busy " + ", ".join(f"{100 * run.busy[c]:.0f} %" for c in run.chans))
+    if len({tuple(r.chans) for r in data}) > 1:
+        sys.exit("ERROR: the runs read different LYSO channels; analyse them separately")
+    pos = [pqrs_position(ev) for ev in evs]
+    s_all = np.concatenate([p[0][np.isfinite(p[0])] for p in pos])
+    en = energy_range(s_all, args)
+    print(f"Energy range: {en[0]:.0f} .. {en[1]:.0f} ADC x ns in bins of {en[2]:.1f}")
+    chans = data[0].chans
+    several = len(data) > 1 or args.combined_only
+    name = mc.combined_name(runs)
+    id_maps = {}
+
+    def idm_of(run):                                # the run's reference ID map (read once per file), or None
+        path = id_map_path(args, run)
+        if path is not None and path not in id_maps:
+            id_maps[path] = read_id_map(path)
+            print(f"Crystal IDs from {path}: {len(id_maps[path].row)} crystals with a spot")
+        return id_maps.get(path)
+    if all(idm_of(r) is None for r in data):
+        print("No crystal ID map (setups/<setup>" + ID_MAP_SUFFIX + "): crystals from each map's own spots")
+    res_all = None
+    if several:              # the map of all the runs first: the crystals of the runs too short for their own
+        print(f"{name}: PQRS analysis of all the runs together")
+        res_all = pqrs_area(*(np.concatenate([p[k] for p in pos]) for k in (0, 3, 4)), en, idm_of(data[0]))
+        if not res_all.crystals:
+            print(f"  {res_all.why}")
+    if not args.combined_only:
+        for run, ev, (s, X, Y, xx, yy) in zip(data, evs, pos):
+            out = os.path.join(mc.level_dir(run.folder, "LYSO"), "pqrs")
+            print(f"{run.name}: PQRS analysis -> {out}")
+            res = pqrs_area(s, xx, yy, en, idm_of(run))
+            if not res.crystals:
+                print(f"  {res.why}")
+            foot = f"{run.name}  ·  LYSO PQRS (pqrs_area.py {VERSION}, port of PQRS_area.m)  ·  " \
+                   f"{datetime.date.today():%Y-%m-%d}"
+            outputs(out, f"Run {run.name}", foot, [run], [ev], res, [run.chan[c] for c in chans], chans,
+                    s[np.isfinite(s)], args)
+            pix, kind = np.zeros(len(s), np.int64), 0
+            if res.crystals or res.idm is not None:     # the ID map gives crystals at any number of events
+                pix, kind = event_crystals(res.lut, s, xx, yy), (3 if res.idm is not None else 1)
+            elif res_all is not None and res_all.crystals:
+                pix, kind = event_crystals(res_all.lut, s, xx, yy), 2
+                print(f"  its events' crystals: from the map of all {len(data)} runs together")
+            pitch = crystal_pitch(args, run)
+            path = os.path.join(out, "lyso_events.root")
+            mc.write_tree(path, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, kind, pitch))
+            mc.write_info(path, {"script": f"pqrs_area.py {VERSION}", "run": run.folder, "files": run.files,
+                                 "channels": dict(zip(READOUTS, run.chans)), "pulse_pre": run.conf.pulse_pre,
+                                 "trigger_sample": run.ref, "window_ns": args.window,
+                                 "gate": gate_text(args.gate), "baseline_samples": [0, run.nb - 1],
+                                 "gate_samples": [GATE_FROM, GATE_TO] if args.gate == "t50" else
+                                 [RETURN_FROM, RETURN_AFTER],
+                                 "time": "time_ns = ttt x 2 ns + (t50 - trigger sample) x 2 ns, absolute "
+                                         "(subtract L0's ttt_origin x 2 ns for L0 times)",
+                                 "span_s": run.span_s, "busy_fraction": {str(c): run.busy[c] for c in run.chans},
+                                 "energy_range": list(en), "crystal_analysis": bool(res.crystals),
+                                 "crystal_map": ["none", "the run's own", f"all the runs given: {name}",
+                                                 f"reference ID map {res.idm.path if res.idm else ''}"][kind],
+                                 "crystal_pitch_cm": pitch})
+    if several:
+        out = mc.combined_out(runs, "LYSO/pqrs", args.out)
+        print(f"{name}: outputs -> {out}")
+        s = np.concatenate([p[0] for p in pos])
+        foot = f"{name}  ·  LYSO PQRS (pqrs_area.py {VERSION}, port of PQRS_area.m)  ·  {datetime.date.today():%Y-%m-%d}"
+        chan_data = [{"charge": np.concatenate([r.chan[c]["charge"] for r in data]),
+                      "flags": np.concatenate([r.chan[c]["flags"] for r in data])} for c in chans]
+        outputs(out, f"Runs {name}", foot, data, evs, res_all, chan_data, chans, s[np.isfinite(s)], args)
+    print("done")
+
+
+if __name__ == "__main__":
+    main()

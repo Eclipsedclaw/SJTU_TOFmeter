@@ -30,7 +30,7 @@ Method (cm, ns; u = position along a paddle from its centre, positive towards it
     event tag    single     one two-end hit in every layer
                  adjacent   every layer one group, and a group of side-by-side paddles in one layer
                  multi      two groups or more in a layer: not side by side or not at the same time
-                 partial    a layer without a two-end hit (it fired at one end only): the efficiency
+                 partial    a layer without a two-end hit (one end only, or no hit at all)
                  one_layer  L0 kept the event only for its side-by-side two-end hits in one layer
 
 Outputs (in the L1 folder):

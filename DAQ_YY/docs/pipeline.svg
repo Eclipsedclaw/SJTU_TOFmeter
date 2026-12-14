@@ -3606,7 +3606,7 @@ z
     </g>
    </g>
    <g id="text_46">
-    <!-- resolutions, hit and heat maps -->
+    <!-- resolutions, heat maps -->
     <g style="fill: #52514e" transform="translate(237.3552 418.41545) scale(0.088 -0.088)">
      <use xlink:href="#DejaVuSansCondensed-72"/>
      <use xlink:href="#DejaVuSansCondensed-65" x="34.712891"/>
@@ -3622,22 +3622,14 @@ z
      <use xlink:href="#DejaVuSansCondensed-2c" x="493.208984"/>
      <use xlink:href="#DejaVuSansCondensed-20" x="521.773438"/>
      <use xlink:href="#DejaVuSansCondensed-68" x="550.337891"/>
-     <use xlink:href="#DejaVuSansCondensed-69" x="607.369141"/>
-     <use xlink:href="#DejaVuSansCondensed-74" x="632.369141"/>
-     <use xlink:href="#DejaVuSansCondensed-20" x="667.623047"/>
-     <use xlink:href="#DejaVuSansCondensed-61" x="696.1875"/>
-     <use xlink:href="#DejaVuSansCondensed-6e" x="751.314453"/>
-     <use xlink:href="#DejaVuSansCondensed-64" x="808.345703"/>
-     <use xlink:href="#DejaVuSansCondensed-20" x="865.474609"/>
-     <use xlink:href="#DejaVuSansCondensed-68" x="894.039062"/>
-     <use xlink:href="#DejaVuSansCondensed-65" x="951.070312"/>
-     <use xlink:href="#DejaVuSansCondensed-61" x="1006.441406"/>
-     <use xlink:href="#DejaVuSansCondensed-74" x="1061.568359"/>
-     <use xlink:href="#DejaVuSansCondensed-20" x="1096.822266"/>
-     <use xlink:href="#DejaVuSansCondensed-6d" x="1125.386719"/>
-     <use xlink:href="#DejaVuSansCondensed-61" x="1213.033203"/>
-     <use xlink:href="#DejaVuSansCondensed-70" x="1268.160156"/>
-     <use xlink:href="#DejaVuSansCondensed-73" x="1325.289062"/>
+     <use xlink:href="#DejaVuSansCondensed-65" x="607.369141"/>
+     <use xlink:href="#DejaVuSansCondensed-61" x="662.740234"/>
+     <use xlink:href="#DejaVuSansCondensed-74" x="717.867188"/>
+     <use xlink:href="#DejaVuSansCondensed-20" x="753.121094"/>
+     <use xlink:href="#DejaVuSansCondensed-6d" x="781.685547"/>
+     <use xlink:href="#DejaVuSansCondensed-61" x="869.332031"/>
+     <use xlink:href="#DejaVuSansCondensed-70" x="924.458984"/>
+     <use xlink:href="#DejaVuSansCondensed-73" x="981.587891"/>
     </g>
    </g>
    <g id="text_47">
@@ -4809,7 +4801,7 @@ z
     </g>
    </g>
    <g id="text_80">
-    <!-- EXPACS, Guan; concrete -->
+    <!-- EXPACS, Guan; no concrete -->
     <g style="fill: #52514e" transform="translate(618.4656 234.09545) scale(0.088 -0.088)">
      <defs>
       <path id="DejaVuSansCondensed-58" d="M 363 4666 
@@ -4867,14 +4859,17 @@ z
      <use xlink:href="#DejaVuSansCondensed-6e" x="585.087891"/>
      <use xlink:href="#DejaVuSansCondensed-3b" x="642.119141"/>
      <use xlink:href="#DejaVuSansCondensed-20" x="672.441406"/>
-     <use xlink:href="#DejaVuSansCondensed-63" x="701.005859"/>
-     <use xlink:href="#DejaVuSansCondensed-6f" x="750.46875"/>
-     <use xlink:href="#DejaVuSansCondensed-6e" x="805.498047"/>
-     <use xlink:href="#DejaVuSansCondensed-63" x="862.529297"/>
-     <use xlink:href="#DejaVuSansCondensed-72" x="911.992188"/>
-     <use xlink:href="#DejaVuSansCondensed-65" x="946.705078"/>
-     <use xlink:href="#DejaVuSansCondensed-74" x="1002.076172"/>
-     <use xlink:href="#DejaVuSansCondensed-65" x="1037.330078"/>
+     <use xlink:href="#DejaVuSansCondensed-6e" x="701.005859"/>
+     <use xlink:href="#DejaVuSansCondensed-6f" x="758.037109"/>
+     <use xlink:href="#DejaVuSansCondensed-20" x="813.066406"/>
+     <use xlink:href="#DejaVuSansCondensed-63" x="841.630859"/>
+     <use xlink:href="#DejaVuSansCondensed-6f" x="891.09375"/>
+     <use xlink:href="#DejaVuSansCondensed-6e" x="946.123047"/>
+     <use xlink:href="#DejaVuSansCondensed-63" x="1003.154297"/>
+     <use xlink:href="#DejaVuSansCondensed-72" x="1052.617188"/>
+     <use xlink:href="#DejaVuSansCondensed-65" x="1087.330078"/>
+     <use xlink:href="#DejaVuSansCondensed-74" x="1142.701172"/>
+     <use xlink:href="#DejaVuSansCondensed-65" x="1177.955078"/>
     </g>
    </g>
    <g id="text_81">

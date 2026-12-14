@@ -70,7 +70,8 @@ def to_ps(ns):
 
 
 # ---- the levels and the files they hand on ----
-LEVELS = ("L0", "L1", "L2")    # a run's results: runNNNNN/L0, L1, L2 (beside an unwritable run folder: runNNNNN_L0 ...)
+LEVELS = ("L0", "L1", "L2")    # a run's results: runNNNNN/L0, L1, L2 (unwritable run folder: runNNNNN_analysis/L0 ...)
+ANALYSIS_SUFFIX = "_analysis"  # runNNNNN_analysis/: a run's results beside a run folder that cannot be written
 L0_FILE = "l0.root"            # L0: the run's track events, the edge table and the run information
 L1_FILE = "l1.root"            # L1: the physical hits of the track events and the event tags
 CALIB_FILE = "calibration.json"    # L1: the paddle constants
@@ -94,7 +95,8 @@ EVENT_TAGS = [
     (TAG_ADJACENT, "adjacent", "several two-end hits in a layer, all side by side within 5 ns (one particle shared "
                                "by neighbouring paddles)"),
     (TAG_MULTI, "multi", "two-end hits in a layer that are not side by side (several particles, or one plus noise)"),
-    (TAG_PARTIAL, "partial", "a layer fired only at one end (no two-end hit there): for the efficiency"),
+    (TAG_PARTIAL, "partial", "a layer without a two-end hit (one end only, or no hit: with three layers mostly "
+                             "tracks through two of them)"),
     (TAG_ONE_LAYER, "one_layer", "two-end hits side by side in one layer only (kept for the board offsets check)"),
 ]
 TAG_NAME = {code: name for code, name, _ in EVENT_TAGS}
@@ -128,12 +130,16 @@ PULSE_FLAGS = [
 # ---- hit kinds and track flags ----
 HIT_AB, HIT_A_ONLY, HIT_B_ONLY = 0, 1, 2
 TRACK_ADJACENT = 1         # a layer had hits in neighbouring paddles, merged into one point
-TRACK_AMBIGUOUS = 2        # a layer had hits in paddles that are not neighbours: the biggest was used
+TRACK_AMBIGUOUS = 2        # a layer had hits in paddles that are not neighbours: the best-fitting group was used
 TRACK_OUTSIDE = 4          # a hit's position along its paddle lies beyond the paddle's end (> 3 sigma)
+TRACK_POOR_TIME = 8        # the time of flight uses a paddle with poor timing (L1): no beta for this track
 TRACK_FLAGS = [
     (TRACK_ADJACENT, "ADJACENT", "hits in neighbouring paddles of one layer, merged into one point"),
-    (TRACK_AMBIGUOUS, "AMBIGUOUS", "hits in paddles of one layer that are not neighbours; the biggest one was used"),
+    (TRACK_AMBIGUOUS, "AMBIGUOUS", "hits in paddles of one layer that are not neighbours; the group giving the "
+                                   "smallest track-fit chi2 was used (two layers: the biggest)"),
     (TRACK_OUTSIDE, "OUTSIDE", "a position along a paddle lies more than 3 sigma beyond the paddle's end"),
+    (TRACK_POOR_TIME, "POOR_TIME", "the time of flight would use a paddle with poor timing (L1: slow edge or wide "
+                                   "tA - tB fit): left out of the time of flight, beta and energy (times kept)"),
 ]
 
 # ---- defaults of the setup file's settings sections ----
@@ -176,6 +182,10 @@ CALIBRATION_DEFAULTS = {
     "tdiff_sigma_ns": 0.6,       # resolution of tA - tB until calibrate.py measures it
     "min_hits": 50,              # fewer A&B hits in a paddle: keep the defaults
     "min_tof_events": 20,        # events per paddle needed for per-paddle time offsets
+    "poor_sigma_ns": 1.0,        # a paddle whose tA - tB box fit sigma is above this by > 2 errors has poor timing
+    "slow_edge_ns": 0.5,         # a channel whose 20 % time comes this much late (slower rising edge than the median
+                                 # channel's template) gives its paddle poor timing; L2 leaves such tracks out of
+                                 # the time of flight
     "mip_mev": 0.0,              # most probable energy loss of a vertical muon in a paddle, MeV; 0 = from its
                                  # thickness (plastic scintillator, Landau formula: 0.95 MeV for 0.6 cm)
 }
@@ -188,7 +198,7 @@ UNIT = {"+x": (1, 0), "-x": (-1, 0), "+y": (0, 1), "-y": (0, -1)}
 TRACK_DEFAULTS = {
     "points": "measured",        # a hit's position along its paddle for the track fit: "measured" = where tA - tB
                                  # puts it (error: the resolution; near an end it can lie beyond the paddle, as in
-                                 # the hit maps), "inside" = the best estimate inside the paddle (the measurement's
+                                 # the heat maps), "inside" = the best estimate inside the paddle (the measurement's
                                  # Gaussian cut to the paddle, error: its spread); tracks.root keeps both
 }
 FLUX_DEFAULTS = {
@@ -203,6 +213,8 @@ CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300",
 END_COLORS = {"A": CATEGORICAL[0], "B": CATEGORICAL[1]}
 FIT_COLOR = CATEGORICAL[1]           # fit curves over a blue (slot 1) histogram
 EXPECTED_COLOR = CATEGORICAL[0]      # toy expectation (line) under the data (ink points)
+# [[objects]] of the setup by kind, in the simulation's colours (scripts/geometry_lyso.sh): Al plates, target, LYSO
+OBJECT_COLOR = {"support": "#a8cce8", "target": "#f29c12", "detector": "#7a40a1"}
 
 
 def layer_color(index):
@@ -218,12 +230,24 @@ class SetupError(ValueError):
 # =====================================================================
 
 def _date(value, where):
-    if value is None or isinstance(value, datetime.date):
+    """valid_from / valid_until: a date (2026-11-12) or a date and time (2026-12-10T19:40:00)."""
+    if value is None or isinstance(value, datetime.date):     # (a TOML date and time is a datetime.date too)
         return value
     try:
-        return datetime.date.fromisoformat(str(value))
+        text = str(value).strip()
+        return datetime.datetime.fromisoformat(text) if ("T" in text or ":" in text) else \
+            datetime.date.fromisoformat(text)
     except ValueError:
-        raise SetupError(f"{where}: '{value}' is not a date (write 2026-11-12)")
+        raise SetupError(f"{where}: '{value}' is not a date (write 2026-11-12, or 2026-12-10T19:40:00)")
+
+
+def setup_moment(value, end=False):
+    """A setup's valid_from (end=False) or valid_until (end=True) as a datetime: a date alone starts at 00:00 of
+    that day, and as valid_until it covers the whole day (up to the next midnight)."""
+    if value is None or isinstance(value, datetime.datetime):
+        return value
+    moment = datetime.datetime.combine(value, datetime.time())
+    return moment + datetime.timedelta(days=1) if end else moment
 
 
 def parse_channel(value, where):
@@ -392,6 +416,27 @@ class Setup:
                     q, e = self.channels[chid]
                     raise SetupError(f"{where}: ch{chid} is both {q.name}-{e} and {p.name}-{end}")
                 self.channels[chid] = (p, end)
+        # other detectors read by the DAQ ([[detectors]]: name, channels = {readout: channel}, e.g. the LYSO panel's
+        # P, Q, R, S) and boxes that are not paddles ([[objects]]: name, kind, material, centre_cm, size_cm, note)
+        self.detectors = {}
+        for i, spec in enumerate(raw.get("detectors") or []):
+            name, chans = str(spec.get("name") or ""), spec.get("channels") or {}
+            if not name or not chans or name in self.detectors:
+                raise SetupError(f"{where}: [[detectors]] number {i + 1} needs a name of its own and channels")
+            self.detectors[name] = {str(k): parse_channel(v, where) for k, v in chans.items()}
+            for k, chid in self.detectors[name].items():
+                if chid in self.channels:
+                    raise SetupError(f"{where}: ch{chid} is both {self.channel_label(chid)} and {name} {k}")
+        self.objects = []
+        for i, spec in enumerate(raw.get("objects") or []):
+            c, s = spec.get("centre_cm"), spec.get("size_cm")
+            if not spec.get("name") or not all(isinstance(v, list) and len(v) == 3 for v in (c, s)) \
+                    or min(float(v) for v in s) <= 0:
+                raise SetupError(f"{where}: [[objects]] number {i + 1} needs name, centre_cm [x, y, z] and "
+                                 "size_cm [dx, dy, dz] (positive)")
+            self.objects.append({"name": str(spec["name"]), "kind": str(spec.get("kind", "")),
+                                 "material": str(spec.get("material", "")), "note": str(spec.get("note", "")),
+                                 "centre": tuple(float(v) for v in c), "size": tuple(float(v) for v in s)})
         self.pulse = _merge(PULSE_DEFAULTS, raw.get("pulse"), f"{where} [pulse]")
         self.events = _merge(EVENT_DEFAULTS, raw.get("events"), f"{where} [events]")
         self.calibration = _merge(CALIBRATION_DEFAULTS, raw.get("calibration"), f"{where} [calibration]")
@@ -488,15 +533,15 @@ def choose_setup(explicit, data_path):
     valid = []
     for path in files:
         s = load_setup(path)
-        if when is not None:
-            day = when.date()
-            if (s.valid_from and day < s.valid_from) or (s.valid_until and day > s.valid_until):
+        if when is not None:                 # the run's start (from its file name) against date and time limits
+            if (s.valid_from and when < setup_moment(s.valid_from)) or \
+                    (s.valid_until and when >= setup_moment(s.valid_until, end=True)):
                 continue
         valid.append(s)
     if not valid:
         sys.exit(f"ERROR: no setup file in {SETUPS} is valid for a run of {when:%Y-%m-%d}; "
                  f"give one with --setup")
-    valid.sort(key=lambda s: (s.valid_from or datetime.date.min, s.path))
+    valid.sort(key=lambda s: (setup_moment(s.valid_from) or datetime.datetime.min, s.path))
     return valid[-1]
 
 
@@ -600,20 +645,57 @@ def number_list(text):
     return out
 
 
-LEVEL_DIR = re.compile(r"^(run\d+.*)_(L[0-3])$")     # a level folder beside its run folder: run00078_L0
+LEVEL_DIR = re.compile(r"^(run\d+.*)_(L[0-3])$")     # older layout, a level folder beside its run: run00078_L0
+ANALYSIS_DIR = re.compile(r"^(run\d+.*)" + ANALYSIS_SUFFIX + "$")   # results beside the run: run00091_analysis
 
 
 def level_dir(folder, level):
-    """The folder of one level's results of a run folder: runNNNNN/<level>, or runNNNNN_<level> beside it when
-    the run folder cannot be written (e.g. the DAQ's own runs in raw/, owned by the DAQ account) or that one
-    exists already. In the old flat layout (folder = the data folder): <run name>_<level> next to the files."""
+    """The folder of one level's results of a run folder: runNNNNN/<level>, with everything else of the run;
+    runNNNNN_analysis/<level> beside it when the run folder cannot be written (e.g. a DAQ run in raw/ that the
+    DAQ account made read-only for others). Results that exist already are used where they are (also in the
+    older layout runNNNNN_<level> beside the run folder)."""
     inside = os.path.join(folder, level)
-    beside = os.path.normpath(folder) + "_" + level
-    if os.path.isdir(inside):
-        return inside
-    if os.path.isdir(beside) or not os.access(folder, os.W_OK):
-        return beside
-    return inside
+    analysis = os.path.join(os.path.normpath(folder) + ANALYSIS_SUFFIX, level)
+    older = os.path.normpath(folder) + "_" + level
+    for p in (inside, analysis, older):
+        if os.path.isdir(p):
+            return p
+    return inside if os.access(folder, os.W_OK) else analysis
+
+
+def current_path(path, _moved=True):
+    """Where a file or folder that a finished analysis stored (its L0/L1 folders, calibration) lies now: results
+    of the older layout runNNNNN_<level>/... beside the run folder (and the old runNNNNN_muon/) were moved into the
+    run folder (runNNNNN/<level>) or into runNNNNN_analysis/<level> (2026-12-10), and runNNNNN_analysis/... into
+    the run folder once it could be written (2026-12-11); run folders moved into raw/ (or out of it) are found
+    there too. Paths that exist, or that cannot be found, come back unchanged."""
+    if not path or os.path.exists(path):
+        return path
+    parts = os.path.normpath(path).split(os.sep)
+    for k, part in enumerate(parts):
+        m = re.match(r"^(run\d+.*)_(L[0-3]|muon)$", part)
+        if m:
+            run = os.path.join(os.sep.join(parts[:k]) or os.sep, m.group(1))
+            if is_run_folder(run):
+                new = os.path.join(level_dir(run, m.group(2)), *parts[k + 1:])
+                if os.path.exists(new):
+                    return new
+            break
+        m = ANALYSIS_DIR.match(part)
+        if m:                                  # runNNNNN_analysis/<rest> -> runNNNNN/<rest>
+            new = os.path.join(os.sep.join(parts[:k]) or os.sep, m.group(1), *parts[k + 1:])
+            if os.path.exists(new):
+                return new
+            break
+    if _moved:
+        for k, part in enumerate(parts):
+            if re.match(r"^run\d+", part):      # the run folder (or its old results) one level into or out of raw/
+                alt = parts[:k - 1] + parts[k:] if k and parts[k - 1] == "raw" else parts[:k] + ["raw"] + parts[k:]
+                new = current_path(os.sep.join(alt) or os.sep, _moved=False)
+                if os.path.exists(new):
+                    return new
+                break
+    return path
 
 
 def is_run_folder(path):
@@ -623,12 +705,13 @@ def is_run_folder(path):
 
 def run_folder_of(path):
     """The run folder that a folder belongs to: a run folder itself, a folder inside it (dat/, root/, L0/, L1/,
-    L2/ or L2/<analysis>), or a level folder beside it (runNNNNN_L1 -> runNNNNN); None if none of these."""
+    L2/ or L2/<analysis>), its results folder beside it or a folder in that (runNNNNN_analysis/L1 -> runNNNNN),
+    or an older level folder beside it (runNNNNN_L1 -> runNNNNN); None if none of these."""
     p = os.path.realpath(os.path.expanduser(path))
     for _ in range(3):
         if is_run_folder(p):
             return p
-        m = LEVEL_DIR.match(os.path.basename(p))
+        m = LEVEL_DIR.match(os.path.basename(p)) or ANALYSIS_DIR.match(os.path.basename(p))
         if m and is_run_folder(os.path.join(os.path.dirname(p), m.group(1))):
             return os.path.join(os.path.dirname(p), m.group(1))
         p = os.path.dirname(p)
@@ -642,7 +725,7 @@ def run_files(path, only=None):
     run number and the files after it, up to the next file 0. only: the file numbers to keep. Returns a
     namespace: files (.root, in order), first, name (the first one's name: run, file number, start),
     missing (.dat files of the run without their .root yet), layout, out (the run's L0 folder: runNNNNN/L0, or
-    runNNNNN_L0 beside a run folder that cannot be written; in the flat layout <name>_L0 next to the files)."""
+    runNNNNN_analysis/L0 beside a run folder that cannot be written; in the flat layout <name>_L0 next to the files)."""
     p = os.path.realpath(os.path.expanduser(path))
     folder = p if os.path.isdir(p) else os.path.dirname(p)
     folder = run_folder_of(folder) or folder
@@ -725,7 +808,7 @@ def channel_chains(files):
 
 def locate_raw(path, folder):
     """A run's ROOT file where L0's step 1 read it, or, after the run's files were moved, in the run folder of the
-    analysis folder (runNNNNN/root/ for runNNNNN/L0 or runNNNNN_L0), or beside it; None if not found."""
+    analysis folder (runNNNNN/root/ for runNNNNN/L0 or runNNNNN_analysis/L0), or beside it; None if not found."""
     if path and os.path.isfile(path):
         return path
     base = os.path.basename(path or "")
@@ -823,6 +906,17 @@ def need_file(folder, name, made_by):
     if not os.path.isfile(path):
         sys.exit(f"ERROR: no {name} in {folder}; run {made_by} first")
     return path
+
+
+def calibration_of(l1, info1=None):
+    """The calibration.json an L1 folder used: the one its l1.root names (where it lies now: current_path, since
+    results and run folders moved), else the folder's own calibration.json."""
+    if info1 is None:
+        info1 = read_info(need_file(l1, L1_FILE, "../../L1/run_l1.py"))
+    path = current_path(info1.get("calibration"))
+    if path and os.path.isfile(path):
+        return path
+    return need_file(l1, CALIB_FILE, "../../L1/run_l1.py")
 
 
 def now_text():
@@ -964,7 +1058,7 @@ def memory_available_gib():
 
 def level_of(run, level):
     """The <level> folder (L0, L1 or L2) of a run, given as its run folder, a file of it or one of its level
-    folders (runNNNNN/L0, runNNNNN_L1, ...); it need not exist yet."""
+    folders (runNNNNN/L0, runNNNNN_analysis/L1, ...); it need not exist yet."""
     p = os.path.realpath(os.path.expanduser(run))
     folder = run_folder_of(p) if os.path.isdir(p) else None
     if folder:
@@ -1038,7 +1132,7 @@ def parse_runs(tokens, root=None):
             if not os.path.exists(p):
                 raise ValueError(f"no such run, file or folder: {part}")
             if os.path.isdir(p):
-                p = run_folder_of(p) or p                  # L0/, L1/, L2/<analysis>, runNNNNN_L0 ... of a run
+                p = run_folder_of(p) or p                  # L0/, L1/, L2/<analysis>, runNNNNN_analysis/... of a run
             out.append(p)
     runs = list(dict.fromkeys(out))
     if not runs:
@@ -1098,11 +1192,12 @@ def combined_out(runs, kind, given=None):
         out = os.path.join(root, COMBINED_DIR, name, kind)
         listing = os.path.join(root, COMBINED_DIR, name, RUNS_LIST)
     text = "".join(os.path.realpath(r) + "\n" for r in runs)
-    if os.path.isfile(listing):
+    if os.path.isfile(listing):              # the same runs, wherever they lie now (folders moved into raw/)
         with open(listing, encoding="utf-8") as f:
-            if f.read() != text:
-                sys.exit(f"ERROR: {os.path.dirname(listing)} was made for other runs (see {RUNS_LIST}): "
-                         "choose the folder with --out")
+            before = [os.path.realpath(current_path(line.strip())) for line in f if line.strip()]
+        if before != [os.path.realpath(r) for r in runs]:
+            sys.exit(f"ERROR: {os.path.dirname(listing)} was made for other runs (see {RUNS_LIST}): "
+                     "choose the folder with --out")
     make_output_folder(out)
     with open(listing, "w", encoding="utf-8") as f:
         f.write(text)
@@ -1750,6 +1845,7 @@ def draw_top_view(setup):
     ext = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in view.paddles) + box + 9.0
     fig, ax = plt.subplots(figsize=(8.2, 8.2))
     handles = []
+    labels = {}       # where a readout's label goes -> [(layer height, text, zorder)]: stacked layers share a place
     for rank, layer in enumerate(sorted(view.layers, key=lambda L: L.z)):
         col, z0 = layer_color(layer.index), 2 + 4 * rank
         for p in layer.paddles:
@@ -1769,9 +1865,30 @@ def draw_top_view(setup):
                                                                            va="bottom" if sign > 0 else "top")
                 ax.add_patch(Rectangle(rect[:2], rect[2], rect[3], facecolor=SURFACE, edgecolor=col, lw=0.8,
                                        zorder=z0 + 2))
-                ax.text(*at, f"{p.name}-{end}  {chid}", fontsize=6.5, color=INK, zorder=z0 + 2, **align)
+                key = (round(at[0], 1), round(at[1], 1), tuple(sorted(align.items())))
+                labels.setdefault(key, []).append((layer.z, f"{p.name}-{end}  {chid}", z0 + 2))
         handles.append(Patch(facecolor=col, alpha=0.5, edgecolor=col,
                              label=f"{layer.name} layer, z = {layer.z:g} cm: {len(layer.paddles)} paddles"))
+    from matplotlib.lines import Line2D
+    extra = []
+    for o in setup.objects:                              # boxes that are not paddles ([[objects]]): dashed outlines
+        (cx, cy, cz), (sx, sy, sz) = o["centre"], o["size"]
+        (x0, y0), (x1, y1) = view.page(cx - sx / 2, cy - sy / 2), view.page(cx + sx / 2, cy + sy / 2)
+        if max(abs(x0), abs(x1), abs(y0), abs(y1)) > ext:
+            continue                                     # larger than the drawing (a support plate)
+        col = OBJECT_COLOR.get(o["kind"], MUTED)
+        ax.add_patch(Rectangle((min(x0, x1), min(y0, y1)), abs(x1 - x0), abs(y1 - y0), fill=False, edgecolor=col,
+                               lw=1.5, ls="--", zorder=30))
+        extra.append(Line2D([], [], color=col, lw=1.5, ls="--",
+                            label=f"{o['name']} (dashed), {sx:g} x {sy:g} cm, z = {cz - sz / 2:g} to {cz + sz / 2:g} cm"))
+    # one text per place: layers right above each other (same position, same direction) get one line each, the
+    # higher layer first (seen from above, the top one), instead of their labels printed over each other
+    stacked = False
+    for (x, y, align), entries in labels.items():
+        entries.sort(key=lambda e: -e[0])
+        stacked |= len(entries) > 1
+        ax.text(x, y, "\n".join(e[1] for e in entries), fontsize=6.5, color=INK, linespacing=1.25,
+                zorder=max(e[2] for e in entries), **dict(align))
     side, label = view.side(setup.display.get("side", "")), setup.display.get("side_label", "")
     if side in UNIT and label:
         sgn, band = (1 if side[0] == "+" else -1), 1.6
@@ -1787,10 +1904,141 @@ def draw_top_view(setup):
     ax.set_aspect("equal")
     view.label_axes(ax)
     ax.grid(False)
-    ax.legend(handles=handles[::-1], loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=7.5, borderaxespad=0)
+    ax.legend(handles=handles[::-1] + extra, loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=7.5,
+              borderaxespad=0)
     title(ax, f"TOP view: setup {setup.name}",
           f"seen from above{f', turned: {view.up} points up' if view.turned else ''}; at each end its readout: "
-          "paddle-end and channel id (10000 + 10 x board + channel)")
+          "paddle-end and channel id (10000 + 10 x board + channel)"
+          + ("\npaddles right above each other: their labels one line each, the higher layer first" if stacked else ""))
+    return fig
+
+
+def box_faces(cx, cy, cz, sx, sy, sz):
+    """The six faces of a box (centre, full sizes) for a Poly3DCollection."""
+    xs, ys, zs = (cx - sx / 2, cx + sx / 2), (cy - sy / 2, cy + sy / 2), (cz - sz / 2, cz + sz / 2)
+    k = [(xs[i], ys[j], zs[m]) for i in (0, 1) for j in (0, 1) for m in (0, 1)]      # index 4i + 2j + m
+    return [[k[a] for a in f] for f in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4),
+                                        (1, 3, 7, 5))]
+
+
+def draw_setup_3d(setup, elev=20, azim=-45):
+    """3D view of the setup from the setup file alone, in the setup's own frame (x, y, z, not turned): every
+    paddle as a box at its height, coloured by its layer, the readout box at each end (dark: the A end, light:
+    the B end), each paddle's name beyond its A end, every layer's name and height, and the room side of
+    [display] as a pale wall. Layers right above each other, which the TOP view can only overlay, lie apart
+    here. Returns the figure; the caller saves it (L0: plots/setup_3d.png, setup_from_xlsx.py: next to the
+    setup file)."""
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+    from matplotlib.patches import Patch
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    box = 2.0                                            # cm: readout box beyond each end
+    pads = setup.paddles
+    reach = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in pads) + box + 6.0
+    zs = [L.z for L in setup.layers]
+    z_lo, z_hi = min(zs) - 8.0, max(zs) + 8.0
+    fig = plt.figure(figsize=(9.0, 9.0))                 # resized to the drawing at the end
+    ax = fig.add_axes([0.1, 0.1, 0.8, 0.8], projection="3d", computed_zorder=False)
+    layer_labels = []
+    side, label = setup.display.get("side", ""), setup.display.get("side_label", "")
+    if side in UNIT and label:                           # the wall: a pale plane at the setup's edge
+        ux, uy = UNIT[side]
+        if ux:
+            x0 = ux * reach
+            wall = [[(x0, -reach, z_lo), (x0, reach, z_lo), (x0, reach, z_hi), (x0, -reach, z_hi)]]
+            at = (x0, 0.0, z_hi)
+        else:
+            y0 = uy * reach
+            wall = [[(-reach, y0, z_lo), (reach, y0, z_lo), (reach, y0, z_hi), (-reach, y0, z_hi)]]
+            at = (0.0, y0, z_hi)
+        ax.add_collection3d(Poly3DCollection(wall, facecolor=to_rgba(AXIS, 0.22), edgecolor=to_rgba(AXIS, 0.6),
+                                             linewidths=0.6, zorder=0))
+        ax.text(*at, f" {label}", fontsize=11, color=INK2, zorder=1)
+    handles = []
+    order = 2
+    for L in sorted(setup.layers, key=lambda L: L.z):    # drawn from the lowest up: the higher ones in front
+        col = layer_color(L.index)
+        for p in L.paddles:
+            ax.add_collection3d(Poly3DCollection(box_faces(p.x, p.y, p.z, p.size_x, p.size_y, p.thickness),
+                                                 facecolor=to_rgba(col, 0.30), edgecolor=to_rgba(col, 0.95),
+                                                 linewidths=0.6, zorder=order))
+            for end in p.channels:
+                sign = p.a_sign if end == "A" else -p.a_sign
+                off = sign * (0.5 * p.length + 0.5 * box)
+                cx, cy = (p.x + off, p.y) if p.axis == "x" else (p.x, p.y + off)
+                sx, sy = (box, p.width) if p.axis == "x" else (p.width, box)
+                shade = to_rgba(INK2, 0.75) if end == "A" else to_rgba(MUTED, 0.35)
+                ax.add_collection3d(Poly3DCollection(box_faces(cx, cy, p.z, sx, sy, p.thickness), facecolor=shade,
+                                                     edgecolor=to_rgba(INK2, 0.8), linewidths=0.4, zorder=order))
+            if "A" in p.channels:                        # the name just beyond the A end's readout
+                off = p.a_sign * (0.5 * p.length + box + 0.8)
+                tx, ty = (p.x + off, p.y) if p.axis == "x" else (p.x, p.y + off)
+                ax.text(tx, ty, p.z, p.name, fontsize=7.5, color=INK, zorder=order + 1,
+                        ha="right" if (p.a_sign < 0) == (p.axis == "x") else "left", va="center")
+        layer_labels.append((L.z, f"  {L.name}\n  z = {L.z:g} cm"))
+        handles.append(Patch(facecolor=to_rgba(col, 0.45), edgecolor=col,
+                             label=f"{L.name} layer, z = {L.z:g} cm: {len(L.paddles)} paddles along "
+                                   f"{L.paddles[0].axis if L.paddles else '-'}"))
+        order += 2
+    extra = []
+    for o in setup.objects:                              # boxes that are not paddles, between the layers they lie in
+        col = OBJECT_COLOR.get(o["kind"], MUTED)
+        (cx, cy, cz), (sx, sy, sz) = o["centre"], o["size"]
+        x0, x1 = max(cx - sx / 2, -reach), min(cx + sx / 2, reach)       # a big plate is cut at the drawing's edge
+        y0, y1 = max(cy - sy / 2, -reach), min(cy + sy / 2, reach)
+        ax.add_collection3d(Poly3DCollection(box_faces(0.5 * (x0 + x1), 0.5 * (y0 + y1), cz, x1 - x0, y1 - y0, sz),
+                                             facecolor=to_rgba(col, 0.3), edgecolor=to_rgba(col, 0.9), linewidths=0.6,
+                                             zorder=2 * sum(L.z < cz for L in setup.layers) + 1))
+        extra.append(Patch(facecolor=to_rgba(col, 0.5), edgecolor=col,
+                           label=f"{o['name']}: {sx:g} x {sy:g} x {sz:g} cm, z = {cz - sz / 2:g} to {cz + sz / 2:g} cm"
+                                 + (" (cut at the edge)" if (x1 - x0, y1 - y0) != (sx, sy) else "")))
+    handles = handles[::-1] + extra + [                 # the layers top first, as they stand
+                Patch(facecolor=to_rgba(INK2, 0.75), edgecolor=INK2, label="readout at the A end (name beside it)"),
+                Patch(facecolor=to_rgba(MUTED, 0.35), edgecolor=INK2, label="readout at the B end")]
+    ax.set_xlim(-reach, reach)
+    ax.set_ylim(-reach, reach)
+    ax.set_zlim(z_lo, z_hi)
+    ax.set_box_aspect((2 * reach, 2 * reach, z_hi - z_lo), zoom=1.04)           # true proportions
+    for axis, name in ((ax.xaxis, "x"), (ax.yaxis, "y")):
+        axis.set_label_text(f"{name} (cm)", color=INK2, fontsize=11)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.set_pane_color(to_rgba(SURFACE, 0.0))
+    ax.set_zticks(sorted(set(zs)))                       # grid lines at the layers; their labels say the height
+    ax.set_zticklabels([])
+    ax.tick_params(labelsize=9.5, colors=INK2, pad=1)
+    ax.view_init(elev=elev, azim=azim)
+    # the page follows the drawing: project the box's corners, scale the (square) axes so that the box is 6.2 inch
+    # wide, and make the page just tall enough for it, the title and the legend above, the tick labels below. A
+    # low stack (2 layers) so gets a lower page instead of white space.
+    from mpl_toolkits.mplot3d import proj3d
+    from matplotlib.transforms import Bbox
+    for c in [*ax.collections, ax.patch]:                # the boxes' extent is taken before the projection, the
+        c.set_in_layout(False)                           # background is the whole frame: both would widen the crop
+
+    def drawn_extent(renderer=None, **kwargs):           # matplotlib counts a 3D axes' whole square frame in the
+        boxes = [axis.get_tightbbox(renderer) for axis in (ax.xaxis, ax.yaxis, ax.zaxis)]      # crop; a tall
+        return Bbox.union([q for q in boxes if q is not None and q.width > 0])                  # stack is narrower
+    ax.get_tightbbox = drawn_extent
+
+    def on_page(points):                                 # projected 3D points in inches on the page
+        fig.canvas.draw()
+        xy = [proj3d.proj_transform(x, y, z, ax.M)[:2] for x, y, z in points]
+        return ax.transData.transform(xy) / fig.dpi
+    pts = on_page([(x, y, z) for x in (-reach, reach) for y in (-reach, reach) for z in (z_lo, z_hi)])
+    (x_min, y_min), (x_max, y_max) = pts.min(0), pts.max(0)
+    k = 6.2 / (x_max - x_min)
+    head, foot, left = 1.35, 0.5, 0.6                    # inches: title + legend, tick labels, the left edge
+    page_w, page_h = 9.0, head + k * (y_max - y_min) + foot
+    fig.set_size_inches(page_w, page_h)
+    ax.set_position([(left - k * (x_min - 0.9)) / page_w, (foot - k * (y_min - 0.9)) / page_h,
+                     k * 7.2 / page_w, k * 7.2 / page_h])                # the axes as made: 0.9 inch in, 7.2 wide
+    for (px, py), (z, text) in zip(on_page([(reach, reach, z) for z, _ in layer_labels]), layer_labels):
+        fig.text(px / page_w, py / page_h, text, ha="left", va="center", fontsize=11, color=INK)  # 2D: in the crop
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.04, 1 - 0.74 / page_h), ncol=2, fontsize=10,
+               frameon=False, columnspacing=2.0, handlelength=1.6)
+    fig.text(0.04, 1 - 0.15 / page_h, f"3D view: setup {setup.name}", ha="left", va="top", fontsize=14, color=INK)
+    fig.text(0.04, 1 - 0.42 / page_h, f"{len(setup.layers)} layers, {len(pads)} paddles, true proportions (the TOP view "
+                                      "shows them from straight above)", ha="left", va="top", fontsize=10.5, color=INK2)
     return fig
 
 
@@ -1812,8 +2060,35 @@ def note(ax, text, loc="upper right", align=None):
             multialignment=align or ha, bbox=dict(boxstyle="round,pad=0.45", fc=SURFACE, ec=GRID, lw=0.6), zorder=5)
 
 
-def stairs(ax, values, bins, color, label=None, weights=None, wash=True, lw=1.1):
-    """A histogram as a line (and a light fill under it); returns its counts and edges."""
+def caption(ax, text, gap_pt=6.0, fontsize=7):
+    """A plot's notes as text under the axes (below the tick and axis labels), left-aligned with the axes, so they
+    cover no data; each line wrapped at the width of the axes (continued lines indented); PlotContext.save puts
+    the footer under them."""
+    from matplotlib.font_manager import FontProperties
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    box = ax.get_tightbbox(renderer)
+    limit, font = ax.get_window_extent(renderer).width, FontProperties(size=fontsize)
+    lines = []
+    for line in text.split("\n"):
+        cur = ""
+        for word in line.split(" "):
+            trial = f"{cur} {word}" if cur else word
+            if cur.strip() and renderer.get_text_width_height_descent(trial, font, ismath=False)[0] > limit:
+                lines.append(cur)
+                cur = "    " + word
+            else:
+                cur = trial
+        lines.append(cur)
+    y = ax.transAxes.inverted().transform((0.0, box.y0 - gap_pt * fig.dpi / 72))[1]
+    ax.text(0.0, y, "\n".join(lines), transform=ax.transAxes, ha="left", va="top", fontsize=fontsize, color=INK2,
+            linespacing=1.4)
+
+
+def stairs(ax, values, bins, color, label=None, weights=None, wash=False, lw=1.1):
+    """A histogram as a line (wash: a light fill under it; off by default, no shaded areas on spectra); returns
+    its counts and edges."""
     counts, edges = np.histogram(values, bins=bins, weights=weights)
     if wash:
         ax.stairs(counts, edges, fill=True, color=color, alpha=0.10, lw=0)

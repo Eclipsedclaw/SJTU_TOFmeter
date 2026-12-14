@@ -49,10 +49,10 @@ valid_from, wall, top_up, board offsets, notes); sheet `help` explains every col
 ```bash
 cd SJTU_TOFmeter/DAQ_YY/setups
 cp two_layer_2026-11-26.xlsx my_new_setup.xlsx      # edit rows; new name and valid_from
-python3 setup_from_xlsx.py my_new_setup.xlsx        # writes <name>.toml + <name>_top_view.png here
+python3 setup_from_xlsx.py my_new_setup.xlsx        # writes <name>.toml + <name>_top_view.png + <name>_3d.png here
 ```
 
-Look at the TOP view before analysing. The analysis settings (`[pulse]` … `[flux]`) are copied, comments
+Look at the TOP view and the 3D view before analysing. The analysis settings (`[pulse]` … `[flux]`) are copied, comments
 included, from the previous setup file and can still be edited in the TOML; re-running the script with
 `--force` keeps them.
 
@@ -88,3 +88,22 @@ channels = { A = 10010, B = 10011 }  # DAQ_YY id = 10000 + 10 x board + channel
   every key is optional. The geometry of the first setup is the simulation design
   (`simulation/src/DetectorConstruction.cc`): replace it with the measured values.
 
+## LYSO crystal ID map
+
+`<setup>_lyso_id_map.csv` (e.g. [`three_layer_2026-12-10_lyso_id_map.csv`](three_layer_2026-12-10_lyso_id_map.csv))
+says which spot of the LYSO flood map is which crystal of the 20 × 20 panel. [`../scripts/pqrs_area.py`](../scripts/pqrs_area.py)
+reads it for every run of that setup (`--id-map file` takes another file; `--own-map` the old way: 400 spots searched in
+each run's own map). It lists only the crystals that show a spot. The panel's corners and outer rings show none (their
+far PQRS corner stays below the trigger threshold), so their events get crystal 0. Rows and columns are positions on the
+panel, 1–20; the centre of the flood map lies between rows and columns 10 and 11.
+
+Build it from runs with many LYSO events, look at the plots (`combined/<runs>/LYSO/id_map`), edit it by hand if a spot
+is wrong, then rerun the LYSO steps (pqrs_area, L2 muonic, L3):
+
+```bash
+python3 ../scripts/lyso_id_map.py 109-118            # writes three_layer_2026-12-10_lyso_id_map.csv and its plots
+# edit a line (xx, yy; source = hand), or add or delete one, then
+python3 ../scripts/lyso_id_map.py 109-118 --check    # plots and summary of the edited file
+```
+
+A new setup file has no ID map until one is built for it; until then pqrs_area.py falls back to each run's own map.

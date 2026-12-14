@@ -379,7 +379,9 @@ that the background of tight TOF cuts rests on a handful of simulated events in 
 block or Al2, and every muon that is slow at the TOF, starts at the plane with 0.4-1.3 GeV (99% in the cosmic band); those
 are 21.7% of the muons, and they take as long per muon as the whole spectrum (2.2 ms locally). So `cosmiclow` simulates
 only them, 570 processes of 7.3 x 10^6 (`--lowe-jobs n`), 0.458 day each (39603 s of live time): 261 days of them, 8.7
-times the cosmic band's slow muons, for ~1650 core-hours (~2.9 h per process on the cluster), ~16 GB. Seeds 14000000 + k.
+times the cosmic band's slow muons. Run 2026-12-04/05: 570/570 OK, 1.3-2.6 h per process, 992 core-hours, 17.6 h, 14 GB.
+Seeds 14000000 + k. Its rates per day (stops in the block and Al2, muons through both TOF stations, the slow ones) agree
+with the cosmic band's muons of 0.4-1.3 GeV within 1 sigma.
 It goes into the same folder (the same geometry), is not among the default bands, and the optimisation adds its muons to
 the cosmic band's muons of the same energies (weight 1 / (both live times)).
 

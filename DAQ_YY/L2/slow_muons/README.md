@@ -25,10 +25,10 @@ L2 muons does ([`../../common/tracking.py`](../../common/tracking.py)).
 
 ```bash
 # 1. the simulation, in the simulation's build directory (SJTU_TOFmeter-work); model expacs or guan, concrete in cm
-sh scripts/slow_muon_tof.sh expacs 60 10 500000
+sh scripts/slow_muon_tof.sh expacs 0 10 500000
 # 2. the comparison, on a run with L1 results (results in runNNNNN/L2/slow_muons)
 cd SJTU_TOFmeter/DAQ_YY/L2/slow_muons
-python3 slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/run00073
+python3 slow_muon_compare.py /data/data/jiancheng/DAQ_yy_data/raw/run00073
 # or several runs as one data set (each centred on its own pairs; results in combined/runAAAAA-BBBBB/L2/slow_muons)
 python3 slow_muon_compare.py --multi 73-76
 ```
@@ -36,7 +36,7 @@ python3 slow_muon_compare.py --multi 73-76
 ## Method
 
 **Data** (the L1 results, only read):
-- the clean tracks: one paddle per layer, every hit within 3σ of its paddle (track flags 0), zenith < 35°;
+- two-layer setups only (three layers: the script stops); the clean tracks: one paddle per layer, every hit within 3σ of its paddle (track flags 0), zenith < 35°;
 - dt = time of flight − s/c, as measured (no time offsets);
 - centred on each paddle pair's own median, because the 81 pairs' cable delays differ by ~0.1–0.2 ns and
   their mixture need not be symmetric (`--center global`: one median for all).
@@ -44,7 +44,8 @@ python3 slow_muon_compare.py --multi 73-76
 **Simulation** ([`simulation/scripts/slow_muon_tof.sh`](../../../simulation/scripts/slow_muon_tof.sh)):
 - sea-level cosmic muons, EXPACS or Guan spectrum, zenith < 45°;
 - the setup as built in the lab: the 10 cm lead roof and walls, the frame, both TOF layers;
-- concrete for the building's floors, a slab just above the lead roof;
+- no concrete by default: the building's floors are not modelled, their effect is unknown (`slow_muon_tof.sh
+  MODEL 60` puts a 60 cm slab just above the lead roof; compare it with `--sim expacs_c60=FOLDER`);
 - a track: one bar above 0.6 MeV (about half a muon's signal) in each layer, both crossed by the primary muon,
   zenith < 35°;
 - its true delay δ = (t_middle − t_top) − s/c, from the bars' first-deposit times and energy-weighted positions.
@@ -60,6 +61,9 @@ python3 slow_muon_compare.py --multi 73-76
 - The absolute track rates are compared too, the data corrected by the two-end efficiency.
 
 ## Results: run 73 (2026-11-26, 2 h)
+
+Since 2026-12-11 the script compares with the simulations without concrete only (`expacs_c0`, `guan_c0`); the
+results below were made before, with both.
 
 Simulated (2026-11-28, 10 jobs each): EXPACS and Guan under 60 cm of concrete (30 000 and 28 553 tracks after the
 selection) and without (22 949 and 22 254). Results in `run00073/slow_muons/` (all tracks) and its
@@ -94,8 +98,8 @@ that does not use muons.
 
 - **A lopsided resolution looks like slow muons.** Small pulses timed late, for example, would give a late
   excess. The data's +223 ± 84 at 1–2σ is such an effect: slow muons would sit at 2–4σ.
-- **The simulation's geometry is close, not exact:** the bars are 4.0 cm apart (real: 4.2), the concrete lies
-  directly on the lead roof (the floors' real thickness is not known; the order of the absorbers hardly matters
+- **The simulation's geometry is close, not exact:** the bars are 4.0 cm apart (real: 4.2), no concrete by
+  default; in the 60 cm version it lies directly on the lead roof (the floors' real thickness is not known; the order of the absorbers hardly matters
   for the muons' energy loss), and there is no light or threshold per channel (0.6 MeV for all).
 - **The zenith cut** (35°, the simulation generated up to 45°) is the same in data and simulation; only shares
   are compared, so it cancels.

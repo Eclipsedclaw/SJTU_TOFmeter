@@ -4,9 +4,9 @@ event_display.py  -  pictures of single events of the paddle muon analysis
 
 For every chosen track it draws one page, event_<n>.png in event_displays/ of the
 L2 muons folder (n = the event number of the run, the same in L0, L1 and L2; with
-several runs runNNNNN_event_<n>.png):
-    top view and two side views   the paddles (the ones that fired filled), each paddle
-                                  end's readout as a small box coloured by its pulse
+several runs runNNNNN_event_<n>.png), with four views of the event (2026-12-11):
+    TOP view and two side views   the paddles (the ones that fired filled), each paddle
+    (from -y, from +x)            end's readout as a small box coloured by its pulse
                                   height in this event (the light sharing at a glance),
                                   every hit at its own paddle with its ±1 sigma error as
                                   the track fit used it: as measured (setup [tracks] points
@@ -16,7 +16,14 @@ several runs runNNNNN_event_<n>.png):
                                   fitted track as an arrow (the way the particle went),
                                   and a side of the room marked if the setup's [display]
                                   names one (the wall of the first setup)
-    info table                    the track's numbers and every hit's
+    3D view                       the setup as L0's plots/setup_3d.png draws it (true
+                                  proportions, the same angle, the [[objects]] such as the
+                                  Al block and the LYSO panel), with the paddles that fired
+                                  in their layer's colour, the readout boxes coloured as in
+                                  the TOP view, the hits and the track's arrow
+The track's numbers are in the title lines. With --waveforms a second page,
+event_<n>_waveforms.png, holds the waveforms and the hit table:
+    hit table                     the track's numbers and every hit's
     waveforms                     the event's records on one time axis, and their rising
                                   edges divided by the height, where the time differences
                                   show, with the samples each edge fit used and the fitted
@@ -29,11 +36,11 @@ Usage (the L2 muons step 3 draws them; by hand, with an L2 muons folder):
     python3 event_display.py FOLDER --all            # every track (also --all-events)
     python3 event_display.py FOLDER --several 5     # also 5 tracks with several paddles of one layer
     python3 event_display.py COMBINED_FOLDER --run 85   # several runs: the pages of run 85
-    python3 event_display.py FOLDER --no-waveforms
-Reads L0's pulses and the raw ROOT files (waveforms), L1's hits and calibration and L2's tracks. An event
+    python3 event_display.py FOLDER --events 12 --waveforms   # also the waveform page
+Reads L0's pulses, L1's hits and calibration, L2's tracks, and for --waveforms the raw ROOT files. An event
 without a track (no two-end hit in two layers) has a page of its own, event_page_no_track(data, event,
-folder): the paddles that fired, its two-end hits as measured, every hit in a table, the waveforms (used by
-../L2/trident/trident_pages.py for its examples).
+folder): the paddles that fired and its two-end hits as measured in the same four views, and with waveforms
+every hit in a table next to the waveforms (used by ../L2/trident/trident_pages.py for its examples).
 """
 
 import os
@@ -50,7 +57,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
-from matplotlib.patches import Rectangle
+from matplotlib.patches import FancyArrowPatch, Rectangle
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import muon_common as mc  # noqa: E402
@@ -100,8 +107,14 @@ class Data:
         self.H = mc.read_tree(hp, "hits", ["event", "hit", "paddle", "layer", "kind", "t_ns", "tdiff_ns", "hA", "hB",
                                            "pulseA", "pulseB", "x", "y", "z", "u_meas", "t_cross_ns", "sx", "sy",
                                            "uamp", "hgeo", "hmip", "outside"])
-        cal = info1.get("calibration") or os.path.join(self.l1, mc.CALIB_FILE)
-        self.calib = mc.read_json(cal) if os.path.isfile(cal) else {"paddles": {}}
+        cal = mc.current_path(info1.get("calibration")) or os.path.join(self.l1, mc.CALIB_FILE)
+        if not os.path.isfile(cal):
+            cal = os.path.join(self.l1, mc.CALIB_FILE)
+        if os.path.isfile(cal):
+            self.calib = mc.read_json(cal)
+        else:
+            print(f"WARNING: no calibration for {self.l1}: the pages use the setup's default speeds and resolutions")
+            self.calib = {"paddles": {}}
         if tracks_folder:
             tp = mc.need_file(tracks_folder, mc.TRACKS_FILE, "../L2/muons/tracks.py")
             T = mc.read_tree(tp, "tracks")
@@ -120,11 +133,18 @@ class Data:
             self.Tr[f"hit_{L.name}"] = np.where(h >= 0, rows(np.maximum(h, 0)), -1)
         self.run = self.pinfo["run"]
         self.short = mc.short_run(self.run)
-        # the run's ROOT files in step 1's order (entries count on from file to file), found again if moved
-        self.raw = None
+        # the run's ROOT files in step 1's order (entries count on from file to file), found again if moved;
+        # opened only when a waveform is drawn (--waveforms)
         found = [mc.locate_raw(f, self.l0) for f in (self.pinfo.get("raw_files") or [self.pinfo.get("raw_file")])]
-        if found and all(found):
-            self.raw = RawRecords(found)
+        self._raw_files = found if found and all(found) else None
+        self._raw = False
+
+    @property
+    def raw(self):
+        """The run's raw records (RawRecords), opened on first use; None without the raw files."""
+        if self._raw is False:
+            self._raw = RawRecords(self._raw_files) if self._raw_files else None
+        return self._raw
 
     def waveform(self, chid, entry):
         return None if self.raw is None else self.raw.read(chid, entry)
@@ -219,24 +239,35 @@ def readout_box(p, end, view, aside=0):
 
 
 def clip_segment(a, b, box):
-    """The part of the segment a -> b inside box = (x0, x1, y0, y1) (Liang-Barsky), or None. The track's
-    arrow is drawn on this part: matplotlib leaves out an arrow whose tip lies outside the axes."""
-    (xa, ya), (xb, yb) = a, b
-    dx, dy = xb - xa, yb - ya
+    """The part of the segment a -> b inside box = (x0, x1, y0, y1), or in 3D (x0, x1, y0, y1, z0, z1)
+    (Liang-Barsky), or None. The track's arrow is drawn on this part: matplotlib leaves out an arrow whose tip
+    lies outside the axes."""
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    d = b - a
     t0, t1 = 0.0, 1.0
-    for p, q in ((-dx, xa - box[0]), (dx, box[1] - xa), (-dy, ya - box[2]), (dy, box[3] - ya)):
-        if p == 0:
-            if q < 0:
+    for k in range(len(a)):
+        for p, q in ((-d[k], a[k] - box[2 * k]), (d[k], box[2 * k + 1] - a[k])):
+            if p == 0:
+                if q < 0:
+                    return None
+                continue
+            t = q / p
+            if p < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 >= t1:
                 return None
-            continue
-        t = q / p
-        if p < 0:
-            t0 = max(t0, t)
-        else:
-            t1 = min(t1, t)
-        if t0 >= t1:
-            return None
-    return (xa + t0 * dx, ya + t0 * dy), (xa + t1 * dx, ya + t1 * dy)
+    return tuple(a + t0 * d), tuple(a + t1 * d)
+
+
+def fired_paddles(d, e):
+    """{paddle index: True for a two-end hit, False for one end only} of the paddles that fired in event e."""
+    ab = {}
+    for i in np.where(d.H["event"] == e)[0]:
+        k = int(d.H["paddle"][i])
+        ab[k] = ab.get(k, False) or d.H["kind"][i] == mc.HIT_AB
+    return ab
 
 
 def outer_side(p):
@@ -285,11 +316,19 @@ def draw_views(d, row, axes, heights, norm, event=None, points=None):
     # [tracks] points = "inside" an open marker); that end's label moves aside
     beyond = {(p.index, "A" if um > 0 else "B") for x, y, z, sx, sy, p, hit, u, um in pts
               if np.isfinite(um) and abs(um) > 0.5 * p.length}
-    ab = {}
-    for i in np.where(d.H["event"] == e)[0]:
-        k = int(d.H["paddle"][i])
-        ab[k] = ab.get(k, False) or d.H["kind"][i] == mc.HIT_AB
-    ext = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in s.paddles) + READOUT_LEN + 7.5
+    ab = fired_paddles(d, e)
+    # a paddle right under another one in the TOP view (three layers: the bottom paddles under the middle
+    # ones) gets its readout boxes just beyond the upper paddle's, and the two share a two-line label
+    below, hidden = {}, set()
+    for p in sorted(top.paddles, key=lambda q: -q.z):
+        for q in top.paddles:
+            if (q.z > p.z and q.axis == p.axis and abs(q.x - p.x) < 0.5 and abs(q.y - p.y) < 0.5
+                    and q.index not in below and q.index not in hidden):
+                below[q.index] = p
+                hidden.add(p.index)
+                break
+    ext = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in s.paddles) + \
+        READOUT_LEN * (2 if hidden else 1) + 7.5
     zs = [p.z for p in s.paddles]
     z_lo, z_hi = min(zs) - 9, max(zs) + 9
     zz = np.array([z_hi, z_lo])
@@ -310,14 +349,26 @@ def draw_views(d, row, axes, heights, norm, event=None, points=None):
                 if box is None:
                     continue
                 (bx0, by0, bw, bh), label = box
+                sign = p.a_sign if end == "A" else -p.a_sign
+                if view == "xy" and p.index in hidden:          # beyond the upper paddle's box
+                    bx0, by0 = (bx0 + sign * READOUT_LEN, by0) if p.axis == "x" else (bx0, by0 + sign * READOUT_LEN)
                 hgt = heights.get((p.index, end))
                 face = mc.SEQUENTIAL(norm(hgt)) if hgt is not None else SURFACE
                 ax.add_patch(Rectangle((bx0, by0), bw, bh, facecolor=face, edgecolor=INK2 if hgt is not None else AXIS,
                                        lw=0.7, zorder=3))
-                if view == "xy":
+                if view == "xy" and p.index not in hidden:
                     tx, ty, align = label
-                    ax.text(tx, ty, f"{p.name}-{end}" + (f" {hgt:.0f}" if hgt is not None else ""), fontsize=6,
-                            color=INK2 if hgt is not None else MUTED, zorder=3, **align)
+                    text = f"{p.name}-{end}" + (f" {hgt:.0f}" if hgt is not None else "")
+                    q = below.get(p.index)
+                    q_h = None
+                    if q is not None:                           # the paddle under it: its end on this side
+                        q_end = "A" if q.a_sign == sign else "B"
+                        q_h = heights.get((q.index, q_end))
+                        text += f"\n{q.name}-{q_end}" + (f" {q_h:.0f}" if q_h is not None else "")
+                        if (p.index, end) not in beyond:        # beyond both boxes
+                            tx, ty = (tx + sign * READOUT_LEN, ty) if p.axis == "x" else (tx, ty + sign * READOUT_LEN)
+                    ax.text(tx, ty, text, fontsize=6, color=INK2 if (hgt is not None or q_h is not None) else MUTED,
+                            zorder=3, **align)
         # the track: a line through the detector with an arrow the way the particle went (down)
         if row is None:
             continue
@@ -336,12 +387,18 @@ def draw_views(d, row, axes, heights, norm, event=None, points=None):
                         arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.3, mutation_scale=11, shrinkA=0, shrinkB=0))
     ax_xy, ax_xz, ax_yz = axes
     seen = {}
-    shown = {"o": False, "edge": False, "hit_edge": False}
+    shown = {"o": False, "edge": False, "hit_edge": False, "unused": False}
     lim = ext - VIEW_MARGIN
+    unused = set()                  # hits of the track's layers that the fit did not use (another group)
+    if d.Pts is not None and row is not None and "used" in d.Pts:
+        unused = set(d.Pts["hit"][(d.Pts["track"] == row) & (d.Pts["used"] == 0)].astype(int).tolist())
     for x, y, z, sx, sy, p, hit, u, um in pts:
         col = mc.layer_color(p.layer.index)
         seen.setdefault(p.layer.name, col)
         kw = dict(fmt="o", ms=6.5, color=col, mec=SURFACE, mew=1.4, elinewidth=1.6, capsize=0, zorder=7)
+        if hit in unused:
+            kw.update(mfc=SURFACE, mec=col)
+            shown["unused"] = True
         c = p.x if p.axis == "x" else p.y
         hp = c + p.a_sign * u                                # the hit point along the paddle's axis
         q = top.paddles[p.index]                             # the same paddle, the hit and its errors in the TOP view
@@ -404,7 +461,8 @@ def draw_views(d, row, axes, heights, norm, event=None, points=None):
     from matplotlib.lines import Line2D
     handles = [Line2D([], [], marker="o", ms=6.5, color=col, mec=SURFACE, mew=1.4, ls="none", label=f"{name} layer hit")
                for name, col in seen.items()]
-    for show, marker, filled, text in ((shown["hit_edge"], ">", True, "hit beyond the view, at its edge"),
+    for show, marker, filled, text in ((shown["unused"], "o", False, "hit not used by the track fit"),
+                                       (shown["hit_edge"], ">", True, "hit beyond the view, at its edge"),
                                        (shown["o"] or shown["edge"], "o", False, "from tA - tB alone (beyond the end)"),
                                        (shown["edge"], ">", False, "the same, beyond the view")):
         if show:
@@ -424,7 +482,144 @@ def draw_views(d, row, axes, heights, norm, event=None, points=None):
     return pts, handles
 
 
-def info_table(d, row, ax, pts, norm):
+class Arrow3D(FancyArrowPatch):
+    """An arrow between two points of a 3D axes (matplotlib draws arrows only in 2D): its two ends are projected
+    onto the page at every draw."""
+
+    def __init__(self, a, b, **kwargs):
+        super().__init__((0, 0), (0, 0), **kwargs)
+        self._ends = (a, b)
+
+    def do_3d_projection(self, renderer=None):
+        from mpl_toolkits.mplot3d import proj3d
+        (xa, ya, za), (xb, yb, zb) = self._ends
+        xs, ys, zs = proj3d.proj_transform(np.array([xa, xb]), np.array([ya, yb]), np.array([za, zb]), self.axes.M)
+        self.set_positions((xs[0], ys[0]), (xs[1], ys[1]))
+        return float(np.min(zs))
+
+
+def draw_3d(d, row, ax, heights, norm, pts, e):
+    """The 3D view: the setup as L0's setup_3d.png draws it (mc.draw_setup_3d: true proportions, the same angle,
+    the wall and the [[objects]]) with event e in it: the paddles that fired in their layer's colour (dashed edges:
+    one end only), the others pale, every readout box coloured by its pulse height as in the TOP view, the names
+    of the paddles that fired beyond their A end (of two neighbours only the one with more signal), the hits (pts,
+    as the track fit used them) and the fitted track
+    as an arrow (row None: no track). A hit beyond the drawn box is drawn at its edge as a triangle. Returns the
+    box's aspect (for fit_3d) and the names of the objects cut at the drawing's edge."""
+    from matplotlib.colors import to_rgba
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    s, T = d.setup, d.Tr
+    box = READOUT_LEN
+    ab = fired_paddles(d, e)
+    reach = max(max(abs(p.x) + 0.5 * p.size_x, abs(p.y) + 0.5 * p.size_y) for p in s.paddles) + box + 6.0
+    zs = [L.z for L in s.layers]
+    z_lo, z_hi = min(zs) - 8.0, max(zs) + 8.0
+    side, label = s.display.get("side", ""), s.display.get("side_label", "")
+    if side in mc.UNIT and label:                        # the wall: a pale plane at the setup's edge
+        ux, uy = mc.UNIT[side]
+        if ux:
+            c = ux * reach
+            wall, at = [[(c, -reach, z_lo), (c, reach, z_lo), (c, reach, z_hi), (c, -reach, z_hi)]], (c, 0.0, z_hi)
+        else:
+            c = uy * reach
+            wall, at = [[(-reach, c, z_lo), (reach, c, z_lo), (reach, c, z_hi), (-reach, c, z_hi)]], (0.0, c, z_hi)
+        ax.add_collection3d(Poly3DCollection(wall, facecolor=to_rgba(AXIS, 0.22), edgecolor=to_rgba(AXIS, 0.6),
+                                             linewidths=0.6, zorder=0))
+        ax.text(*at, f" {label}", fontsize=7.5, color=INK2, zorder=1)
+    named = set()                 # names of fired paddles, most signal first, none right beside another (they
+    for L in s.layers:            # would overlap at this size; the TOP view names every paddle)
+        for p in sorted((q for q in L.paddles if q.index in ab),
+                        key=lambda q: -(heights.get((q.index, "A"), 0) + heights.get((q.index, "B"), 0))):
+            if all(math.hypot(p.x - q.x, p.y - q.y) > 1.5 * p.width for q in L.paddles if q.index in named):
+                named.add(p.index)
+    order = 2
+    for L in sorted(s.layers, key=lambda L: L.z):        # drawn from the lowest up: the higher ones in front
+        col = mc.layer_color(L.index)
+        for p in L.paddles:
+            fired = p.index in ab
+            ax.add_collection3d(Poly3DCollection(
+                mc.box_faces(p.x, p.y, p.z, p.size_x, p.size_y, p.thickness),
+                facecolor=to_rgba(col, 0.3 if ab.get(p.index) else 0.15) if fired else to_rgba(mc.GRID, 0.3),
+                edgecolor=to_rgba(col, 0.95) if fired else to_rgba(AXIS, 0.8), linewidths=0.9 if fired else 0.4,
+                linestyles="-" if not fired or ab.get(p.index) else (0, (3, 2)), zorder=order))
+            for end in p.channels:
+                sign = p.a_sign if end == "A" else -p.a_sign
+                off = sign * (0.5 * p.length + 0.5 * box)
+                cx, cy = (p.x + off, p.y) if p.axis == "x" else (p.x, p.y + off)
+                sx, sy = (box, p.width) if p.axis == "x" else (p.width, box)
+                h = heights.get((p.index, end))
+                ax.add_collection3d(Poly3DCollection(
+                    mc.box_faces(cx, cy, p.z, sx, sy, p.thickness),
+                    facecolor=mc.SEQUENTIAL(norm(h)) if h is not None else to_rgba(SURFACE, 0.9),
+                    edgecolor=to_rgba(INK2 if h is not None else AXIS, 0.8), linewidths=0.4, zorder=order))
+            if p.index in named and "A" in p.channels:   # the name just beyond the A end's readout
+                off = p.a_sign * (0.5 * p.length + box + 0.8)
+                tx, ty = (p.x + off, p.y) if p.axis == "x" else (p.x, p.y + off)
+                ax.text(tx, ty, p.z, p.name, fontsize=6.3, color=INK, zorder=order + 1,
+                        ha="right" if (p.a_sign < 0) == (p.axis == "x") else "left", va="center")
+        order += 2
+    cut = set()
+    for o in s.objects:                                  # boxes that are not paddles, between the layers they lie in
+        col = mc.OBJECT_COLOR.get(o["kind"], MUTED)
+        (cx, cy, cz), (sx, sy, sz) = o["centre"], o["size"]
+        x0, x1 = max(cx - sx / 2, -reach), min(cx + sx / 2, reach)       # a big plate is cut at the drawing's edge
+        y0, y1 = max(cy - sy / 2, -reach), min(cy + sy / 2, reach)
+        if (x1 - x0, y1 - y0) != (sx, sy):
+            cut.add(o["name"])
+        ax.add_collection3d(Poly3DCollection(mc.box_faces(0.5 * (x0 + x1), 0.5 * (y0 + y1), cz, x1 - x0, y1 - y0, sz),
+                                             facecolor=to_rgba(col, 0.3), edgecolor=to_rgba(col, 0.9), linewidths=0.6,
+                                             zorder=2 * sum(L.z < cz for L in s.layers) + 1))
+    over = order + 10                                    # the track and the hits over everything
+    for x, y, z, sx, sy, p, hit, u, um in pts:
+        out = abs(x) > reach or abs(y) > reach
+        ax.plot([min(max(x, -reach), reach)], [min(max(y, -reach), reach)], [z], ls="none", zorder=over + 1,
+                marker=">" if out else "o", ms=6 if out else 5.5, color=mc.layer_color(p.layer.index), mec=SURFACE,
+                mew=1.1)
+    if row is not None:
+        zz = np.array([z_hi, z_lo])
+        lx = T["ax"][row] + T["bx"][row] * (zz - T["z0"][row])
+        ly = T["ay"][row] + T["by"][row] * (zz - T["z0"][row])
+        seg = clip_segment((lx[0], ly[0], zz[0]), (lx[1], ly[1], zz[1]), (-reach, reach, -reach, reach, z_lo, z_hi))
+        if seg is not None:
+            ax.add_artist(Arrow3D(seg[0], seg[1], arrowstyle="-|>", color=INK, lw=1.3, mutation_scale=11,
+                                  shrinkA=0, shrinkB=0, zorder=over))
+    ax.set_xlim(-reach, reach)
+    ax.set_ylim(-reach, reach)
+    ax.set_zlim(z_lo, z_hi)
+    aspect = (2 * reach, 2 * reach, z_hi - z_lo)
+    ax.set_box_aspect(aspect, zoom=1.0)                  # true proportions; fit_3d sizes it to the column
+    for axis, name in ((ax.xaxis, "x"), (ax.yaxis, "y")):
+        axis.set_label_text(f"{name} (cm)", color=INK2, fontsize=8)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.set_pane_color(to_rgba(SURFACE, 0.0))
+    layers = sorted(s.layers, key=lambda L: L.z)
+    ax.set_zticks([L.z for L in layers])                 # grid lines at the layers, named by their tick labels
+    ax.set_zticklabels([L.name for L in layers], fontsize=7.5, color=INK2)
+    ax.tick_params(labelsize=7, colors=INK2, pad=0)
+    ax.view_init(elev=20, azim=-45)
+    ax.set_title("3D view (true proportions, as L0's setup_3d)", loc="left", fontsize=8.5, color=INK2)
+    return aspect, cut
+
+
+def fit_3d(ax, aspect, fill=0.88):
+    """Zoom a drawn 3D axes (ax.M of the last draw, made with zoom 1) so that its box fills `fill` of the axes'
+    width or height, whichever it reaches first: a tall stack of three layers and a low one of two both use
+    their column. The perspective makes the size not quite proportional to the zoom: twice is close enough."""
+    from mpl_toolkits.mplot3d import proj3d
+    zoom = 1.0
+    for k in range(2):
+        if k:
+            ax.figure.canvas.draw()
+        (x0, x1), (y0, y1), (z0, z1) = ax.get_xlim(), ax.get_ylim(), ax.get_zlim()
+        c = np.array([(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)])
+        xs, ys, _ = proj3d.proj_transform(c[:, 0], c[:, 1], c[:, 2], ax.M)
+        pix = ax.transData.transform(np.column_stack([xs, ys]))
+        bb = ax.get_window_extent()
+        zoom *= fill * min(bb.width / np.ptp(pix[:, 0]), bb.height / np.ptp(pix[:, 1]))
+        ax.set_box_aspect(aspect, zoom=zoom)
+
+
+def info_table(d, row, ax, pts):
     s = d.setup
     T = d.Tr
     ax.axis("off")
@@ -450,12 +645,30 @@ def info_table(d, row, ax, pts, norm):
         ["hA, hB: pulse heights (ADC)", "tA-tB in ns"]
     ax.text(0.0, 1.0, "\n".join(lines), transform=ax.transAxes, ha="left", va="top", fontsize=7.4, color=INK,
             family="monospace", linespacing=1.45)
-    cax = ax.inset_axes([0.02, 0.05, 0.9, 0.035])
-    from matplotlib.colorbar import ColorbarBase
-    cb = ColorbarBase(cax, cmap=mc.SEQUENTIAL, norm=norm, orientation="horizontal")
-    cb.outline.set_visible(False)
-    cb.set_label("readout boxes: pulse height in this event (ADC)", color=INK2, fontsize=7)
-    cax.tick_params(labelsize=6.5)
+
+
+def no_track_table(d, e, ax, pts):
+    """Every hit of event e (an event without a track) in a table; returns the time of its first hit (ns)."""
+    s = d.setup
+    idx = np.where(d.H["event"] == e)[0]
+    t0 = float(np.min(d.H["t_ns"][idx]))
+    ax.axis("off")
+    kinds = {mc.HIT_AB: "A and B", mc.HIT_A_ONLY: "A only", mc.HIT_B_ONLY: "B only"}
+    lines = ["no track: a two-end hit in fewer", "than two layers", "",
+             f"{'hit':<6}{'ends':<9}{'u cm':>6}{'hA':>6}{'hB':>6}{'t ns':>7}"]
+    u_of = {hit: u for x, y, z, sx, sy, p, hit, u, um in pts}
+    for i in idx:
+        p = s.paddles[int(d.H["paddle"][i])]
+        u = f"{u_of[int(i)]:+.1f}" if int(i) in u_of else "-"
+        hA = f"{d.H['hA'][i]:.0f}" if int(d.H["pulseA"][i]) >= 0 else "-"
+        hB = f"{d.H['hB'][i]:.0f}" if int(d.H["pulseB"][i]) >= 0 else "-"
+        lines.append(f"{p.name:<6}{kinds.get(int(d.H['kind'][i]), '?'):<9}{u:>6}{hA:>6}{hB:>6}"
+                     f"{d.H['t_ns'][i] - t0:>+7.2f}")
+    lines += ["", "u: along the paddle from tA - tB,", "   + towards end A (two-end hits)", "hA, hB: pulse heights (ADC)",
+              "t: hit time from the event's first", "   hit (two-end: (tA + tB) / 2)"]
+    ax.text(0.0, 1.0, "\n".join(lines), transform=ax.transAxes, ha="left", va="top", fontsize=7.4, color=INK,
+            family="monospace", linespacing=1.45)
+    return t0
 
 
 def draw_waveforms(d, row, ax, az, event=None, t_event=None):
@@ -558,54 +771,110 @@ def draw_waveforms(d, row, ax, az, event=None, t_event=None):
             color=INK2, linespacing=1.5, bbox=dict(boxstyle="round,pad=0.45", fc=SURFACE, ec=mc.GRID, lw=0.6))
 
 
-def event_page(d, row, out_dir, waveforms=True, note=None, prefix=""):
-    """One picture per event: views, info table, waveforms; `note` (optional) is added to the title line."""
+def views_page(d, row, out_dir, title, sub, foot, prefix="", event=None, points=None):
+    """The page of one event, event_<n>.png: the TOP view (left), the side views from -y and from +x (middle) and
+    the 3D view (right); under them the hit markers' legend and the readout boxes' colour scale. row None: an
+    event without a track (`event`, its `points`). Returns its path."""
     from matplotlib.colors import Normalize
-    s = d.setup
-    T = d.Tr
-    e = int(T["event"][row])
+    from matplotlib.colorbar import ColorbarBase
+    e = int(d.Tr["event"][row]) if row is not None else int(event)
     heights = end_heights(d, e)
     norm = Normalize(vmin=0, vmax=max(max(heights.values()) if heights else 1, 1))
-    fig = plt.figure(figsize=(14.0, 9.6))
-    gs = GridSpec(3, 3, figure=fig, width_ratios=[1.3, 1.0, 0.78], height_ratios=[1, 1, 1.08],
-                  hspace=0.5, wspace=0.24, top=0.9, bottom=0.07, left=0.05, right=0.985)
+    fig = plt.figure(figsize=(16.5, 7.9))
+    gs = GridSpec(2, 3, figure=fig, width_ratios=[1.3, 1.0, 1.25], hspace=0.42, wspace=0.2,
+                  top=0.87, bottom=0.17, left=0.05, right=0.99)
     ax_xy = fig.add_subplot(gs[0:2, 0])
-    ax_xz = fig.add_subplot(gs[0, 1])
-    ax_yz = fig.add_subplot(gs[1, 1])
-    ax_info = fig.add_subplot(gs[0:2, 2])
-    ax_w = fig.add_subplot(gs[2, 0])
-    ax_z = fig.add_subplot(gs[2, 1:3])
-    pts, handles = draw_views(d, row, (ax_xy, ax_xz, ax_yz), heights, norm)
-    info_table(d, row, ax_info, pts, norm)
-    # the hit markers' legend in the free part of the info panel, above the colour bar: it never hides a label
-    ax_info.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 0.14), fontsize=7, frameon=False)
-    if waveforms and d.raw is not None:
-        draw_waveforms(d, row, ax_w, ax_z)
+    ax_xz, ax_yz = fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
+    ax_3d = fig.add_subplot(gs[0:2, 2], projection="3d", computed_zorder=False)
+    pts, handles = draw_views(d, row, (ax_xy, ax_xz, ax_yz), heights, norm, event=e, points=points)
+    aspect, cut = draw_3d(d, row, ax_3d, heights, norm, pts, e)
+    fig.canvas.draw()
+    fit_3d(ax_3d, aspect)
+    # under the 2D views (below their x labels): the hit markers left, the colour scale under the side views
+    renderer = fig.canvas.get_renderer()
+    low = min(a.get_tightbbox(renderer).y0 for a in (ax_xy, ax_xz, ax_yz)) / fig.bbox.height
+    left, mid = ax_xy.get_position().x0, ax_yz.get_position()
+    if handles:
+        fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(left, low - 0.01), ncol=min(len(handles), 3),
+                   fontsize=7.5, frameon=False, handletextpad=0.4, columnspacing=1.6)
+    cax = fig.add_axes([mid.x0, low - 0.045, 0.85 * mid.width, 0.018])
+    cb = ColorbarBase(cax, cmap=mc.SEQUENTIAL, norm=norm, orientation="horizontal")
+    cb.outline.set_visible(False)
+    cb.set_label("readout boxes: pulse height in this event (ADC)", color=INK2, fontsize=7.5)
+    cax.tick_params(labelsize=7)
+    if d.setup.objects:                                  # under the 3D view: what its other boxes are
+        from matplotlib.colors import to_rgba
+        from matplotlib.patches import Patch
+        objs = [Patch(facecolor=to_rgba(mc.OBJECT_COLOR.get(o["kind"], MUTED), 0.45),
+                      edgecolor=mc.OBJECT_COLOR.get(o["kind"], MUTED),
+                      label=f"{o['name']} ({' x '.join(f'{v:g}' for v in o['size'])} cm"
+                            + (", cut at the drawing's edge)" if o["name"] in cut else ")")) for o in d.setup.objects]
+        fig.legend(handles=objs, loc="upper left", bbox_to_anchor=(ax_3d.get_position().x0, low - 0.01), ncol=1,
+                   fontsize=7.5, frameon=False, handlelength=1.4, handletextpad=0.5)
+    fig.text(0.05, 0.975, title, ha="left", va="top", fontsize=12, color=INK)
+    fig.text(0.05, 0.94, sub, ha="left", va="top", fontsize=8.5, color=INK2)
+    mc.footer(fig, foot)
+    path = os.path.join(out_dir, f"{prefix}event_{e}.png")
+    mc.save_figure(fig, path)
+    return path
+
+
+def waveform_page(d, row, out_dir, title, prefix="", event=None, points=None):
+    """The second page of an event (--waveforms), event_<n>_waveforms.png: its records and rising edges
+    (draw_waveforms) and its hits in a table. row None: an event without a track (`event`, its `points`).
+    Returns its path."""
+    e = int(d.Tr["event"][row]) if row is not None else int(event)
+    fig = plt.figure(figsize=(16.0, 5.8))
+    gs = GridSpec(1, 3, figure=fig, width_ratios=[1.0, 1.0, 0.62], wspace=0.22, top=0.83, bottom=0.12,
+                  left=0.05, right=0.985)
+    ax_w, ax_z, ax_info = (fig.add_subplot(gs[0, k]) for k in range(3))
+    if row is not None:
+        info_table(d, row, ax_info, hit_points(d, row) if points is None else points)
+        t0 = None
+    else:
+        t0 = no_track_table(d, e, ax_info, event_points(d, e) if points is None else points)
+    if d.raw is not None:
+        draw_waveforms(d, row, ax_w, ax_z, event=e, t_event=t0)
     else:
         for a in (ax_w, ax_z):
             a.axis("off")
-            a.text(0.5, 0.5, "waveforms not drawn" + (" (no raw file)" if d.raw is None else ""),
-                   transform=a.transAxes, ha="center", color=MUTED)
-    t_s = T["t_ns"][row] * 1e-9
-    fig.text(0.05, 0.975, f"Event {e}  ·  {d.short}  ·  {t_s:.6f} s into the run" + (f"  ·  {note}" if note else ""),
-             ha="left", va="top", fontsize=12, color=INK)
-    fig.text(0.05, 0.945, f"zenith {T['theta_deg'][row]:.1f} ± {T['sigma_theta_deg'][row]:.1f}°, "
-                          f"azimuth {T['phi_deg'][row]:.0f}°, path "
-                          f"{T['s_cm'][row]:.1f} cm, time of flight {T['tof_ns'][row]:.2f} ns, β {T['beta'][row]:.2f}"
-                          f"  ·  arrow: the fitted track, the way the particle went",
-             ha="left", va="top", fontsize=8.5, color=INK2)
+            a.text(0.5, 0.5, "waveforms not drawn (no raw file)", transform=a.transAxes, ha="center", color=MUTED)
+    fig.text(0.05, 0.965, f"{title}  ·  waveforms and hits", ha="left", va="top", fontsize=12, color=INK)
+    mc.footer(fig, f"{d.run}  ·  setup {d.setup.name}  ·  the views of this event: {prefix}event_{e}.png")
+    path = os.path.join(out_dir, f"{prefix}event_{e}_waveforms.png")
+    mc.save_figure(fig, path)
+    return path
+
+
+def event_page(d, row, out_dir, waveforms=False, note=None, prefix=""):
+    """The page of one track's event (views_page), and with waveforms its waveform page too; `note` (optional) is
+    added to the title line. Returns the path of the page."""
+    s = d.setup
+    T = d.Tr
+    e = int(T["event"][row])
+    title = f"Event {e}  ·  {d.short}  ·  {T['t_ns'][row] * 1e-9:.6f} s into the run" + (f"  ·  {note}" if note else "")
+    lt = [(L.name, T[f"t_{L.name}"][row]) for L in s.layers if np.isfinite(T[f"t_{L.name}"][row])]
+    sub = (f"zenith {T['theta_deg'][row]:.1f} ± {T['sigma_theta_deg'][row]:.1f}°, azimuth {T['phi_deg'][row]:.0f}° "
+           f"(arrival), path {T['s_cm'][row]:.1f} cm, time of flight {T['tof_ns'][row]:.2f} ns (light would need "
+           f"{T['tof_expected_ns'][row]:.2f} ns), "
+           + (f"β {T['beta'][row]:.2f} (no time offsets)" if np.isfinite(T['beta'][row]) else "no β (poor timing)")
+           + (f", χ²/ndf {T['chi2'][row]:.1f}/{int(T['ndf'][row])}" if T['ndf'][row] > 0 else "")
+           + (", layer times after the first: " + ", ".join(f"{n} {t - min(v for _, v in lt):+.2f}" for n, t in lt)
+              + " ns" if lt else "")
+           + f", track flags {mc.flag_text(int(T['flags'][row]), mc.TRACK_FLAGS)}")
     if s.tracks["points"] == "inside":
         bars = ("bars: ±1σ of each hit as the track fit used it (along the paddle: from the timing, cut to the "
                 "paddle, so smaller near an end; across: width / √12)  ·  open marker: where tA - tB alone puts "
                 "a hit that lies beyond its paddle's end")
     else:
-        bars = ("each hit as measured, as in the hit maps: along the paddle from tA - tB (near an end it can lie "
+        bars = ("each hit as measured, as in L1's heat maps: along the paddle from tA - tB (near an end it can lie "
                 "beyond the paddle), across on the centre line  ·  bars: ±1σ as the track fit used them (along: "
                 "the resolution; across: width / √12)")
-    mc.footer(fig, f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)\n"
-                   + bars)
-    path = os.path.join(out_dir, f"{prefix}event_{e}.png")
-    mc.save_figure(fig, path)
+    foot = (f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)  ·  arrow: "
+            f"the fitted track, the way the particle went\n" + bars)
+    path = views_page(d, row, out_dir, title, sub, foot, prefix)
+    if waveforms:
+        waveform_page(d, row, out_dir, title, prefix)
     return path
 
 
@@ -619,61 +888,21 @@ def event_points(d, e):
              int(i), X["u"][j], X["u_meas"][j]) for j, i in enumerate(idx)]
 
 
-def event_page_no_track(d, e, out_dir, waveforms=True, note=None, prefix=""):
-    """One picture of an event without a track (no two-end hit in two layers): the paddles that fired, its
-    two-end hits as measured, every hit in a table, the waveforms."""
-    from matplotlib.colors import Normalize
+def event_page_no_track(d, e, out_dir, waveforms=False, note=None, prefix=""):
+    """The page of an event without a track (no two-end hit in two layers): the paddles that fired and its two-end
+    hits as measured in the four views; with waveforms also its waveform page, with every hit in a table."""
     s = d.setup
-    heights = end_heights(d, e)
-    norm = Normalize(vmin=0, vmax=max(max(heights.values()) if heights else 1, 1))
-    fig = plt.figure(figsize=(14.0, 9.6))
-    gs = GridSpec(3, 3, figure=fig, width_ratios=[1.3, 1.0, 0.78], height_ratios=[1, 1, 1.08],
-                  hspace=0.5, wspace=0.24, top=0.9, bottom=0.07, left=0.05, right=0.985)
-    ax_xy, ax_xz, ax_yz = fig.add_subplot(gs[0:2, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
-    ax_info, ax_w, ax_z = fig.add_subplot(gs[0:2, 2]), fig.add_subplot(gs[2, 0]), fig.add_subplot(gs[2, 1:3])
     pts = event_points(d, e)
-    _, handles = draw_views(d, None, (ax_xy, ax_xz, ax_yz), heights, norm, event=e, points=pts)
     idx = np.where(d.H["event"] == e)[0]
     t0 = float(np.min(d.H["t_ns"][idx]))
-    ax_info.axis("off")
-    kinds = {mc.HIT_AB: "A and B", mc.HIT_A_ONLY: "A only", mc.HIT_B_ONLY: "B only"}
-    lines = ["no track: a two-end hit in fewer", "than two layers", "",
-             f"{'hit':<6}{'ends':<9}{'u cm':>6}{'hA':>6}{'hB':>6}{'t ns':>7}"]
-    u_of = {hit: u for x, y, z, sx, sy, p, hit, u, um in pts}
-    for i in idx:
-        p = s.paddles[int(d.H["paddle"][i])]
-        u = f"{u_of[int(i)]:+.1f}" if int(i) in u_of else "-"
-        hA = f"{d.H['hA'][i]:.0f}" if int(d.H["pulseA"][i]) >= 0 else "-"
-        hB = f"{d.H['hB'][i]:.0f}" if int(d.H["pulseB"][i]) >= 0 else "-"
-        lines.append(f"{p.name:<6}{kinds.get(int(d.H['kind'][i]), '?'):<9}{u:>6}{hA:>6}{hB:>6}"
-                     f"{d.H['t_ns'][i] - t0:>+7.2f}")
-    lines += ["", "u: along the paddle from tA - tB,", "   + towards end A (two-end hits)", "hA, hB: pulse heights (ADC)",
-              "t: hit time from the event's first", "   hit (two-end: (tA + tB) / 2)"]
-    ax_info.text(0.0, 1.0, "\n".join(lines), transform=ax_info.transAxes, ha="left", va="top", fontsize=7.4, color=INK,
-                 family="monospace", linespacing=1.45)
-    ax_info.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 0.14), fontsize=7, frameon=False)
-    cax = ax_info.inset_axes([0.02, 0.05, 0.9, 0.035])
-    from matplotlib.colorbar import ColorbarBase
-    cb = ColorbarBase(cax, cmap=mc.SEQUENTIAL, norm=norm, orientation="horizontal")
-    cb.outline.set_visible(False)
-    cb.set_label("readout boxes: pulse height in this event (ADC)", color=INK2, fontsize=7)
-    cax.tick_params(labelsize=6.5)
-    if waveforms and d.raw is not None:
-        draw_waveforms(d, None, ax_w, ax_z, event=e, t_event=t0)
-    else:
-        for a in (ax_w, ax_z):
-            a.axis("off")
-            a.text(0.5, 0.5, "waveforms not drawn" + (" (no raw file)" if d.raw is None else ""),
-                   transform=a.transAxes, ha="center", color=MUTED)
-    fig.text(0.05, 0.975, f"Event {e}  ·  {d.short}  ·  {t0 * 1e-9:.6f} s into the run" + (f"  ·  {note}" if note else ""),
-             ha="left", va="top", fontsize=12, color=INK)
-    fig.text(0.05, 0.945, f"{len(idx)} hit{'s' if len(idx) != 1 else ''}, no track (no fit, no arrow)",
-             ha="left", va="top", fontsize=8.5, color=INK2)
-    mc.footer(fig, f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)\n"
-                   "two-end hits as measured: along the paddle from tA - tB, across on the centre line  ·  bars: ±1σ "
-                   "(along: the resolution; across: width / √12)")
-    path = os.path.join(out_dir, f"{prefix}event_{e}.png")
-    mc.save_figure(fig, path)
+    title = f"Event {e}  ·  {d.short}  ·  {t0 * 1e-9:.6f} s into the run" + (f"  ·  {note}" if note else "")
+    sub = f"{len(idx)} hit{'s' if len(idx) != 1 else ''}, no track (no fit, no arrow)"
+    foot = (f"{d.run}  ·  setup {s.name}  ·  filled: paddle seen at both ends (dashed outline: one end)\n"
+            "two-end hits as measured: along the paddle from tA - tB, across on the centre line  ·  bars: ±1σ "
+            "(along: the resolution; across: width / √12)")
+    path = views_page(d, None, out_dir, title, sub, foot, prefix, event=e, points=pts)
+    if waveforms:
+        waveform_page(d, None, out_dir, title, prefix, event=e, points=pts)
     return path
 
 
@@ -686,10 +915,13 @@ def main():
     ap.add_argument("--events", default=None, help="Event numbers, e.g. 12,57,300-310")
     ap.add_argument("--first", type=int, default=10, help="The first N tracks (default 10)")
     ap.add_argument("--all", "--all-events", dest="all", action="store_true",
-                    help="Every track (a 30-minute run: ~640 pages, ~13 minutes, ~200 MB)")
+                    help="Every track (a 30-minute run: ~640 pages)")
     ap.add_argument("--several", type=int, default=0,
                     help="Also the first N tracks with several paddles of one layer (default 0)")
-    ap.add_argument("--no-waveforms", action="store_true", help="Leave out the waveforms")
+    ap.add_argument("--waveforms", action="store_true",
+                    help="Also a second page per event, event_<n>_waveforms.png: the waveforms and the hit table "
+                         "(needs the raw ROOT files)")
+    ap.add_argument("--no-waveforms", action="store_true", help=argparse.SUPPRESS)   # the default since 2026-12-11
     ap.add_argument("--setup", default=None, help="Setup file (default: the one L0 used)")
     args = ap.parse_args()
     folder = os.path.realpath(args.folder)
@@ -700,13 +932,13 @@ def main():
         nums = [mc.run_number(r) for r in runs]
         k = nums.index(int(args.run)) if int(args.run) in nums else int(args.run)
     events = parse_events(args.events) if args.events else None
-    run(folder, events, None if args.all else args.first, not args.no_waveforms, args.setup, args.several, k)
+    run(folder, events, None if args.all else args.first, args.waveforms, args.setup, args.several, k)
 
 
-def run(folder, events=None, first=10, waveforms=True, setup_path=None, several=0, run_index=0):
+def run(folder, events=None, first=10, waveforms=False, setup_path=None, several=0, run_index=0):
     """Event pages of one run of an L2 muons folder (several runs: the one in line run_index of runs.txt), in
-    folder/event_displays; returns the list of files."""
-    runs = mc.read_info(os.path.join(folder, mc.TRACKS_FILE)).get("runs", [])
+    folder/event_displays, with waveforms also the waveform pages; returns the list of event pages."""
+    runs = [mc.current_path(r) for r in mc.read_info(os.path.join(folder, mc.TRACKS_FILE)).get("runs", [])]
     d = Data(runs[run_index], folder, run_index, setup_path)
     prefix = f"{mc.short_run(d.run)}_" if len(runs) > 1 else ""
     if events is not None:
@@ -722,10 +954,9 @@ def run(folder, events=None, first=10, waveforms=True, setup_path=None, several=
     out_dir = os.path.join(folder, mc.DISPLAY_DIR)
     os.makedirs(out_dir, exist_ok=True)
     if len(rows) > 50:
-        print(f"Drawing {len(rows)} event pages: about {len(rows) * 1.2 / 60:.0f} minutes and "
-              f"{len(rows) * 0.32:.0f} MB")
+        print(f"Drawing {len(rows)} event pages" + (" and their waveform pages" if waveforms else ""))
     if waveforms and d.raw is None:
-        print(f"Note: raw file {d.pinfo.get('raw_file')} not found: pages without waveforms")
+        print(f"Note: raw file {d.pinfo.get('raw_file')} not found: waveform pages without waveforms")
     made = []
     bar = mc.Progress("Event pages", max(len(rows), 1))
     for row in rows:

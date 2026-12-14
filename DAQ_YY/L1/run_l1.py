@@ -11,16 +11,16 @@ Runs the L1 steps one after the other on one run that has its L0 (../L0/run_l0.p
                      paddle and in the setup, crossing time, signal in ADC and in muon peaks, with their
                      errors) and every track event tagged (single, adjacent, multi, partial, one_layer)
                      -> l1.root, hits_summary.txt
-    3 l1_plots.py    paddle plots (time resolution, position, light sharing, muon peak), resolutions,
-                     neighbour check, event tags, hit maps and heat maps -> plots/, l1_summary.txt
-Output in the run's L1 folder: runNNNNN/L1 (runNNNNN_L1 beside a run folder that cannot be written).
+    3 l1_plots.py    paddle plots (time resolution, muon peak), light sharing of all paddles, resolutions,
+                     neighbour check, event tags, heat maps -> plots/, l1_summary.txt
+Output in the run's L1 folder: runNNNNN/L1 (runNNNNN_analysis/L1 beside a run folder that cannot be written).
 L1 corrects nothing: what to do with hits beyond a paddle's end or times faster than light is L2's
 (../L2/muons). Every run is calibrated by its own muons, so drifts between runs show.
 
 Usage:
     python3 run_l1.py                          # asks for the run
     python3 run_l1.py /path/run00073           # run00073/L0 -> run00073/L1
-    python3 run_l1.py 76 --calibration /data/data/jiancheng/DAQ_yy_data/run00075/L1/calibration.json
+    python3 run_l1.py 76 --calibration /data/data/jiancheng/DAQ_yy_data/raw/run00075/L1/calibration.json
                                                # a short run with a long run's constants (skips step 1)
     python3 run_l1.py --multi 73-76 78-90 --jobs 4
           # every run on its own (4 at a time, each run's messages in its L1.log), then a table of every

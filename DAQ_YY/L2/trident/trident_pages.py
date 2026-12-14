@@ -2,12 +2,13 @@
 """
 trident_pages.py  -  step 3 of the trident candidate selection (L2): event pages to look at
 
-Draws the event page (../../common/event_display.py: the setup from above and from two sides with every
-two-end hit, the info table, the waveforms) of the kept events, grouped by class and pattern, and of a few
-rejected ones to check the rejection, into event_displays/ of the trident folder:
+Draws the event page (../../common/event_display.py: the TOP view, the two side views and the 3D view with
+every two-end hit; with --waveforms also a second page with the waveforms and the hit table) of the kept events,
+grouped by class and pattern, and of a few rejected ones to check the rejection, into event_displays/ of the
+trident folder:
     event_displays/<group>/event_<n>.png   n = the run's event number; groups: dense_1+1, candidate_<pattern>
                                            for the 8 most frequent patterns, candidate_other (the rest),
-                                           rejected_edge, rejected_pileup
+                                           rejected_edge, rejected_late_hit
     event_displays/pages.txt               one line per page: group, event, time, per layer hits, signal,
                                            spread and time spread
 Each kept group gets up to pages_per_group pages (default 20), each rejected one pages_rejected (5), the
@@ -15,14 +16,14 @@ first ones of the run. Pages of an earlier call in these groups are removed firs
 the class, the pattern (two-end hits per layer, top first) and the signal of each layer (MIP).
 
 Usage:
-    python3 trident_pages.py /data/data/jiancheng/DAQ_yy_data/run00073/L2/trident
+    python3 trident_pages.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/L2/trident
     python3 trident_pages.py FOLDER --pages 50          # 50 per kept group
-    python3 trident_pages.py FOLDER --all               # every kept event (thousands: ~1.2 s and 0.3 MB each)
+    python3 trident_pages.py FOLDER --all               # every kept event (thousands: ~2 s and 0.4 MB each)
     python3 trident_pages.py FOLDER --events 12,57      # these events (the run's numbers), into chosen/
-    python3 trident_pages.py FOLDER --no-waveforms
+    python3 trident_pages.py FOLDER --waveforms         # also each page's waveform page (event_<n>_waveforms.png)
     python3 trident_pages.py FOLDER --examples-only     # only the examples, 3 per line of the cut flow
 Also (unless --no-examples or --events): event_displays/examples/NN_<line>_<k>_event_<n>.png, 3 examples per line
-of selection_summary.txt's cut flow (the first events of the run that show what the line adds; pileup: the
+of selection_summary.txt's cut flow (the first events of the run that show what the line adds; late_hit: the
 clearest; line 1: the kinds of events without a track that L0 keeps, drawn by event_display.event_page_no_track; line 8:
 one failing each edge test), and examples.txt, why each was chosen.
 """
@@ -70,7 +71,7 @@ def page_groups(E, names, per_group, per_rejected, everything=False, chosen=None
     rest = sorted((r for p in ranked[TOP_PATTERNS:] for r in by[p]), key=lambda r: E["t_s"][r])
     if rest:
         out.append(("candidate_other", take(rest)))
-    for name in ("edge", "pileup"):
+    for name in ("edge", "late_hit"):
         rows = [int(r) for r in order[cls == tc.CODE[name]]][:per_rejected]
         if rows:
             out.append((f"rejected_{name}", rows))
@@ -94,7 +95,7 @@ EXAMPLES_PER_LINE = 3
 EXAMPLES = [
     (1, "all_events", "all events of the run", "an event without a track"),
     (2, "track_events", "track events (a two-end hit in two layers or more)", "the run's first track event"),
-    (3, "pileup", "pileup: separate time groups", "pileup"),
+    (3, "late_hit", "late hit: separate time groups", "late hit"),
     (4, "one_per_layer", "one two-end hit per layer", "one two-end hit per layer"),
     (5, "single_muon", "single muon", "single muon"),
     (6, "dense", "dense", "dense"),
@@ -107,7 +108,7 @@ EXAMPLES = [
 
 def pick_examples(E, Hh, info, d, k=0, exclude=None):
     """{number: (L0 event, row in trident.root or None, why)}: for each line of the cut flow the first event of the
-    run, not in exclude[number], that shows what the line adds (pileup: its clearest; a line that only sums the lines
+    run, not in exclude[number], that shows what the line adds (late hit: its clearest; a line that only sums the lines
     below: what its own step means: the first track event, one-end hits that do not count, several hits in every
     layer, two neighbours that fail the edge test). k, the example's index, picks the kind for line 1 (a two-end
     hit in one layer alone, only one-end hits, a two-end hit in one layer with more) and the failed test for line 8."""
@@ -130,7 +131,7 @@ def pick_examples(E, Hh, info, d, k=0, exclude=None):
     out = {}
     # line 1, no track: the kinds L0 keeps (both layers fired, or side-by-side two-end hits in one layer); the
     # shares of all events from L0's counts (the other events, e.g. a lone hit in one layer, are not in l0.root)
-    first_run = (info.get("runs") or [None])[0]
+    first_run = mc.current_path((info.get("runs") or [None])[0])
     E0 = mc.read_tree(os.path.join(mc.l1_of(first_run), mc.L1_FILE), "events", ["event", "n_hits", "n_layers_ab", "tag"])
     kind, text = [(E0["tag"] == mc.TAG_ONE_LAYER, "two-end hits side by side in one layer only"),
                   ((E0["n_layers_ab"] == 0) & (E0["tag"] == mc.TAG_PARTIAL), "both layers fired, at one end only"),
@@ -148,9 +149,9 @@ def pick_examples(E, Hh, info, d, k=0, exclude=None):
     r = first(np.ones(len(cls), dtype=bool), 2)
     out[2] = (int(E["event"][r]), r, f"the run's first track events (class {tc.NAME[int(cls[r])]})")
     single_pat = np.all(nab == 1, axis=0)
-    # pileup: the clearest one, one muon-like hit per layer (>= 0.7 MIP) and the largest gap (else any pileup)
+    # late hit: the clearest one, one muon-like hit per layer (>= 0.7 MIP) and the largest gap (else any)
     gaps = {int(r): float(np.max(np.diff(np.sort(Hh["t_ns"][Hh["row"] == r]))))
-            for r in np.flatnonzero(cls == tc.CODE["pileup"])}
+            for r in np.flatnonzero(cls == tc.CODE["late_hit"])}
     clear = [r for r in gaps if single_pat[r] and np.all(sig[:, r] >= 0.7)]
     pool = [x for x in sorted(clear, key=lambda q: -gaps[q]) + sorted(gaps, key=lambda q: -gaps[q])
             if int(E["event"][x]) not in exclude.get(3, ())]
@@ -219,7 +220,7 @@ def pick_examples(E, Hh, info, d, k=0, exclude=None):
     return out
 
 
-def draw_examples(folder, info, E, d, waveforms=True, n=EXAMPLES_PER_LINE):
+def draw_examples(folder, info, E, d, waveforms=False, n=EXAMPLES_PER_LINE):
     """n pages per line of the cut flow into event_displays/examples/, and examples.txt; returns the pages."""
     out_dir = os.path.join(folder, tc.PAGES_DIR, "examples")
     os.makedirs(out_dir, exist_ok=True)
@@ -262,7 +263,7 @@ def draw_examples(folder, info, E, d, waveforms=True, n=EXAMPLES_PER_LINE):
     return made
 
 
-def run(folder, per_group=None, waveforms=True, everything=False, chosen=None, examples=True):
+def run(folder, per_group=None, waveforms=False, everything=False, chosen=None, examples=True):
     """Step 3 for one trident folder: the group pages (none with per_group 0) and, unless `chosen` events are
     asked for, EXAMPLES_PER_LINE examples per line of the cut flow; returns the list of pages."""
     path = mc.need_file(folder, tc.SELECT_FILE, "trident_select.py")
@@ -285,7 +286,8 @@ def run(folder, per_group=None, waveforms=True, everything=False, chosen=None, e
     if total:
         print(f"Drawing {total} event pages in {len(groups)} groups: about {total * 2.5 / 60:.0f} minutes, "
               f"{total * 0.3:.0f} MB")
-    runs = info.get("runs") or [mc.run_folder_of(info["l0_folder"])]
+    runs = [mc.current_path(r) for r in info.get("runs") or []] or \
+        [mc.run_folder_of(mc.current_path(info["l0_folder"]))]
     several = len(runs) > 1
     run_of = E["run"].astype(np.int64) if "run" in E else np.zeros(len(E["event"]), dtype=np.int64)
     by_run = {}
@@ -299,7 +301,7 @@ def run(folder, per_group=None, waveforms=True, everything=False, chosen=None, e
         d, d_run = None, None                         # free the previous run's before loading the next
         d, d_run = ed.Data(runs[k]), k
         if waveforms and d.raw is None:
-            print(f"Note: raw file {d.pinfo.get('raw_file')} not found: pages without waveforms")
+            print(f"Note: raw file {d.pinfo.get('raw_file')} not found: waveform pages without waveforms")
         track_row = {int(e): i for i, e in enumerate(d.Tr["event"])}
         tag = mc.short_run(d.pinfo.get("run", f"run{k}"))
         for group, r in by_run.get(k, []):
@@ -311,8 +313,9 @@ def run(folder, per_group=None, waveforms=True, everything=False, chosen=None, e
                 continue
             name = tc.NAME[int(E["cls"][r])]
             pat = pattern_of(E, names, r)
-            signal = ", ".join(f"{nm} {E[f'sum_mip_{nm}'][r]:.1f}" for nm in names)
-            note = f"L1: {name} {pat}  ·  signal {signal} MIP"          # the page's title names the run
+            signal = ", ".join(f"{nm} {E[f'sum_mip_{nm}'][r]:.1f} MIP" if E[f"n_ab_{nm}"][r] > 0 else f"{nm} no hit"
+                               for nm in names)
+            note = f"L2 trident: {name} {pat}  ·  signal {signal}"     # the page's title names the run
             page = ed.event_page(d, track_row[e], out_dir, waveforms, note=note)
             if several:                               # two runs can share an event number
                 target = os.path.join(out_dir, f"{tag}_{os.path.basename(page)}")
@@ -354,7 +357,9 @@ def main():
     ap.add_argument("--pages", type=int, default=None, help="Pages per kept group (default: the setting, 20)")
     ap.add_argument("--all", action="store_true", help="Every kept event")
     ap.add_argument("--events", default=None, help="Only these events (the run's event numbers, e.g. 12,57,300-310)")
-    ap.add_argument("--no-waveforms", action="store_true", help="Leave out the waveforms (faster)")
+    ap.add_argument("--waveforms", action="store_true",
+                    help="Also a waveform page per event page (event_<n>_waveforms.png; needs the raw ROOT files)")
+    ap.add_argument("--no-waveforms", action="store_true", help=argparse.SUPPRESS)   # the default since 2026-12-11
     ap.add_argument("--examples-only", action="store_true", help="Only the ten example pages (one per cut-flow line)")
     ap.add_argument("--no-examples", action="store_true", help="No example pages")
     args = ap.parse_args()
@@ -362,7 +367,7 @@ def main():
     if not os.path.isfile(os.path.join(folder, tc.SELECT_FILE)):
         folder = tc.default_out(tc.find_run(folder))
     chosen = ed.parse_events(args.events) if args.events else None
-    run(folder, 0 if args.examples_only else args.pages, not args.no_waveforms, args.all and not args.examples_only,
+    run(folder, 0 if args.examples_only else args.pages, args.waveforms, args.all and not args.examples_only,
         chosen, not args.no_examples)
 
 

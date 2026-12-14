@@ -17,8 +17,8 @@ work/ (the full intermediate files, ~250 MB for a 2-hour run) is removed at the 
 L0 uses no calibration: the next level (../L1/run_l1.py) calibrates the paddles and reconstructs the hits.
 
 A run is every ROOT file of it (one per .dat file of 2 GiB), read in file order as one run:
-give its folder (runNNNNN/ with dat/ and root/; output in runNNNNN/L0, or runNNNNN_L0 beside a run
-folder that cannot be written, e.g. the DAQ's own runs in raw/) or any of its files.
+give its folder (runNNNNN/ with dat/ and root/; output in runNNNNN/L0, or
+runNNNNN_analysis/L0 beside a run folder that cannot be written, e.g. a DAQ run in raw/) or any of its files.
 
 Usage:
     python3 run_l0.py                          # asks for the run and the output folder
@@ -67,7 +67,7 @@ def main():
     ap.add_argument("--files", default=None,
                     help="Only these files of the run, by file number, e.g. 0 or 0-2 (default: all)")
     ap.add_argument("--out", default=None,
-                    help="L0 folder (default: runNNNNN/L0, or runNNNNN_L0 beside a run folder that cannot be written)")
+                    help="L0 folder (default: runNNNNN/L0, or runNNNNN_analysis/L0 beside a run folder that cannot be written)")
     ap.add_argument("--setup", default=None, help="Setup file (default: the one in ../setups valid for the run's date)")
     ap.add_argument("--from", dest="start", type=int, default=1, choices=range(1, 5),
                     help="First step to run (default 1); steps 2-4 need the work/ files of the earlier steps "

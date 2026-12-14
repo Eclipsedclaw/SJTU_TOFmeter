@@ -12,11 +12,11 @@ Results in runNNNNN/L2/trident. The L0 and L1 files are only read; run L0 and L1
 changing them), then this.
 
 Usage:
-    python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/run00073          # the run folder
-    python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/run00073/L1       # the same: its L1 folder
+    python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/raw/run00073          # the run folder
+    python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/L1       # the same: its L1 folder
     python3 run_trident.py RUN --set edge_max_mip=1.8      # change a setting (repeatable; list: --help)
     python3 run_trident.py RUN --from 2                    # plots and pages again
-    python3 run_trident.py RUN --pages 50 --no-waveforms   # 50 pages per group, faster pages
+    python3 run_trident.py RUN --pages 50 --waveforms      # 50 pages per group, each with its waveform page
     python3 run_trident.py RUN --pages 0                   # no group pages (the ten examples still)
     python3 run_trident.py --multi 73-76                   # several runs as one data set (their L1 results)
 With --multi each run is read and classified on its own, then joined (trident.root: column run = the run's line in
@@ -54,12 +54,19 @@ def main():
     ap.add_argument("--pages", type=int, default=None,
                     help="Event pages per kept group (default 20; 0: none, only the ten examples)")
     ap.add_argument("--all-pages", action="store_true", help="A page for every kept event (can be thousands)")
-    ap.add_argument("--no-waveforms", action="store_true", help="Pages without the waveforms (faster)")
+    ap.add_argument("--waveforms", action="store_true",
+                    help="Also a waveform page per event page (event_<n>_waveforms.png; needs the raw ROOT files)")
+    ap.add_argument("--no-waveforms", action="store_true", help=argparse.SUPPRESS)   # the default since 2026-12-11
     args = ap.parse_args()
     if args.multi is not None:
         runs = mc.select_runs(([args.run] if args.run else []) + args.multi, need="L1")
         out = mc.combined_out(runs, f"L2/{tc.KIND}", args.out) if len(runs) > 1 else \
             (os.path.realpath(os.path.expanduser(args.out)) if args.out else tc.default_out(runs[0]))
+    elif args.run and os.path.isfile(os.path.join(os.path.realpath(os.path.expanduser(args.run)), tc.SELECT_FILE)):
+        folder = os.path.realpath(os.path.expanduser(args.run))       # a trident folder: redo it, with its runs, there
+        runs = [mc.current_path(r) for r in mc.read_info(os.path.join(folder, tc.SELECT_FILE)).get("runs", [])] \
+            or [tc.find_run(folder)]
+        out = os.path.realpath(os.path.expanduser(args.out)) if args.out else folder
     elif args.run:
         runs = [tc.find_run(args.run)]
         out = os.path.realpath(os.path.expanduser(args.out)) if args.out else tc.default_out(runs[0])
@@ -81,7 +88,7 @@ def main():
         trident_plots.run(out)
     if args.start <= 3:
         step(3, "event pages and examples (trident_pages.py)")
-        trident_pages.run(out, args.pages, not args.no_waveforms, args.all_pages)
+        trident_pages.run(out, args.pages, args.waveforms, args.all_pages)
     print(f"\nDone in {mc.clock(time.monotonic() - start)}. Results in {out}")
     print(f"Start with {os.path.join(out, tc.SUMMARY_FILE)}")
 

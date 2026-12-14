@@ -3,9 +3,9 @@
 l1_plots.py  -  L1 step 3 of the paddle muon analysis: paddle plots and summary
 
 Draws the L1 plots (one plot per file, in plots/): how every paddle was calibrated
-(tA - tB edges and the time resolution, position, light sharing, muon peak), the
-resolutions of all paddles, the neighbour check of the paddles' delays, the event
-tags, and where the track events cross each layer (hit maps, heat maps). Writes
+(tA - tB edges and the time resolution, muon peak), the light sharing of all paddles
+together, the resolutions of all paddles, the neighbour check of the paddles' delays,
+the event tags, and where the track events cross each layer (heat maps). Writes
 l1_summary.txt: the main numbers, then the summaries of L1's steps 1 and 2.
 Reads l0.root (L0: the edge table of every two-end hit, the run's information),
 calibration.json and l1.root (L1 steps 1 and 2).
@@ -17,15 +17,15 @@ Usage:
 Plots (plots/<name>.png):
     tdiff_resolution_<paddle>  how sigma(tA - tB) is measured: the box of tA - tB of every two-end hit,
                            its blurred edges, the likelihood against sigma
-    position_<paddle>      measured position along the paddle; why some lie beyond its ends
-    tdiff_vs_ratio_<paddle> ln(hA / hB) against tA - tB, both raw: no calibration at all
+    tdiff_vs_ratio         ln(hA / hB) against tA - tB of every paddle's two-end hits together, both raw:
+                           no calibration at all (each paddle's correlation: l1_summary.txt)
     mip_<paddle>           sqrt(hA x hB) with the muon-peak fit
     resolutions            every paddle's sigma(tA - tB) in ps and relative width of the muon peak (FWHM / MPV)
     neighbour_times        time between the hits of two paddles side by side in one event: the paddles'
                            own delays, and across a board boundary a check of the board offsets
     event_tags             every event in one class by its layers (L0), every track event by its L1 tag
-    hitmap_<layer>         where the track events cross each layer (top view), hits as measured
-    heatmap_<layer>        TOP view heat map of those hits: cells = paddle width x position resolution
+    heatmap_<layer>        where the track events cross each layer: TOP view heat map of the hits as
+                           measured, cells = paddle width x position resolution
 """
 
 import os
@@ -61,7 +61,7 @@ class Context(mc.PlotContext):
         self.info0 = mc.read_info(lp)
         self.info = mc.read_info(hp)
         self.pinfo = self.einfo = self.info0
-        cal_path = self.info.get("calibration") or os.path.join(folder, mc.CALIB_FILE)
+        cal_path = mc.calibration_of(folder, self.info)
         if not os.path.isfile(cal_path):
             cal_path = mc.need_file(folder, mc.CALIB_FILE, "calibrate.py")
         self.calib = mc.read_json(cal_path)
@@ -71,11 +71,18 @@ class Context(mc.PlotContext):
         self.H = {"paddle": e["paddle"], "kind": np.full(len(e["paddle"]), mc.HIT_AB, dtype=np.int32),
                   "tdiff_ns": e["tdiff_ns"], "hA": e["hA"].astype(np.float64), "hB": e["hB"].astype(np.float64)}
         # L1's hits of the track events and the events' tags
-        self.hits = mc.read_tree(hp, "hits", ["event", "paddle", "layer", "kind", "u_meas", "hgeo"])
-        self.ev = mc.read_tree(hp, "events", ["event", "tag", "n_layers_ab"])
+        self.hits = mc.read_tree(hp, "hits", ["event", "paddle", "layer", "kind", "u_meas", "hgeo", "flagsA", "flagsB"])
+        self.ev = mc.read_tree(hp, "events", ["event", "tag", "n_layers_ab"]
+                               + [f"n_ab_{L.name}" for L in self.setup.layers])
         row = np.searchsorted(self.ev["event"], self.hits["event"])
         ab = self.hits["kind"] == mc.HIT_AB
         self.single_ab = ab & (self.ev["tag"][row] == mc.TAG_SINGLE)
+        # the calibration's muon sample (calibrate.py): one two-end hit in each of two layers or more and none with
+        # several; hits without a SATURATED or PILEUP pulse. The muon peak was fitted to these (any number of layers)
+        n_ab = np.array([self.ev[f"n_ab_{L.name}"] for L in self.setup.layers])
+        muon_ev = (n_ab <= 1).all(axis=0) & ((n_ab == 1).sum(axis=0) >= 2)
+        bad = mc.FLAG_SATURATED | mc.FLAG_PILEUP
+        self.muon_ab = ab & muon_ev[row] & (((self.hits["flagsA"] | self.hits["flagsB"]) & bad) == 0)
         track = ab & (self.ev["n_layers_ab"][row] >= 2)
         self.Pts = {"layer": self.hits["layer"][track], "track": self.hits["event"][track],
                     "paddle": self.hits["paddle"][track], "u_meas": self.hits["u_meas"][track]}
@@ -96,6 +103,29 @@ def fitted_hits(c, p, cal):
     return sel, used, cut
 
 
+def plot_tdiff_nofit(c, p, cal, why):
+    """A paddle without a box fit in this run: its two-end hits' tA - tB as measured and the defaults L1 uses
+    instead (written under the same name, so an earlier run's fit plot does not stay next to this run's files)."""
+    sel = (c.H["paddle"] == p.index) & (c.H["kind"] == mc.HIT_AB)
+    td = c.H["tdiff_ns"][sel]
+    td = td[np.isfinite(td)]
+    r = p.length / float(c.setup.calibration["v_eff_cm_per_ns"]) + float(c.setup.events["pair_margin_ns"])
+    fig, ax = figure(7.4, 4.0)
+    if len(td):
+        points(ax, td, np.arange(-r, r + 0.125, 0.25), label=f"data: {len(td)} two-end hits, as measured")
+        ax.set_ylim(0, None)
+        mc.headroom(ax, 1.35)
+        ax.legend(loc="upper right", fontsize=7.5)
+    ax.set_xlim(-r, r)
+    ax.set_xlabel("tA - tB (ns)")
+    ax.set_ylabel("hits per 0.25 ns")
+    mc.title(ax, f"Time difference of the two ends of {p.name}: no box fit in {c.short}")
+    sg, v = (float(cal.get(k) or np.nan) for k in ("tdiff_sigma_ns", "v_eff_cm_per_ns"))
+    mc.caption(ax, f"Box fit of tA - tB: {why.removeprefix('default: ')}.\nL1 uses the defaults instead: σ(tA - tB) = {mc.to_ps(sg):.0f} ps, "
+                   f"v = {v:.1f} cm/ns.")
+    c.save(fig, f"tdiff_resolution_{p.name}")
+
+
 def plot_tdiff_resolution(c, p):
     """How sigma(tA - tB) is measured, step by step, on the hits and the fit of calibrate.py:
     1. the measured tA - tB with the model's parts: muons evenly along the paddle fill a box with sharp ends at
@@ -109,14 +139,14 @@ def plot_tdiff_resolution(c, p):
     cal = c.calib["paddles"].get(p.name, {})
     status = str(cal.get("tdiff_status", ""))
     if not status.startswith("fitted"):
-        return
+        return plot_tdiff_nofit(c, p, cal, status)
     sel, used, cut = fitted_hits(c, p, cal)
     r0, r1 = cal["tdiff_fit_range_ns"]
     td = c.H["tdiff_ns"][sel][used]
     td = td[(td >= r0) & (td <= r1)]
     n = len(td)
     if n < 20:
-        return
+        return plot_tdiff_nofit(c, p, cal, f"{status}, but only {n} of its hits in the fit range")
     lo, hi, sg, bkg = (float(cal[k]) for k in ("tdiff_lo_ns", "tdiff_hi_ns", "tdiff_sigma_ns", "tdiff_background"))
 
     def model(t, s=sg):
@@ -133,6 +163,8 @@ def plot_tdiff_resolution(c, p):
     step = max(err if err and np.isfinite(err) and err > 0 else 0.03 * sg, 0.002)
     grid = sg + np.linspace(-4.5, 4.5, 19) * step
     grid = grid[grid > 0.03]
+    if len(grid) < 3:                                 # sigma near the fit's limit: scan a fixed range instead
+        grid = np.linspace(0.03, max(0.2, 3 * sg), 19)
     prof = []
     for s in grid:
         if shared:
@@ -156,7 +188,7 @@ def plot_tdiff_resolution(c, p):
     s_lo, s_hi = crossing(-1), crossing(+1)
 
     fig = plt.figure(figsize=(13.4, 9.0))
-    gs = GridSpec(2, 3, figure=fig, height_ratios=[1.1, 1], hspace=0.45, wspace=0.27, top=0.855, bottom=0.07,
+    gs = GridSpec(2, 3, figure=fig, height_ratios=[1.1, 1], hspace=0.62, wspace=0.27, top=0.855, bottom=0.07,
                   left=0.06, right=0.985)
     ax = fig.add_subplot(gs[0, :])
     ae = [fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])]
@@ -174,20 +206,21 @@ def plot_tdiff_resolution(c, p):
     ax.plot(t, n * wt * model(t), color=FIT_COLOR, lw=1.6,
             label=f"2. its edges blurred by the time resolution (Gaussian σ), 3. plus a flat background "
                   f"b = {100 * bkg:.1f} %: the fitted model")
-    points(ax, td, bins, label=f"data: {n} two-end hits with √(hA·hB) > {cut:.0f} ADC" if cut else f"data: {n} hits")
+    cnt, _ = points(ax, td, bins, label=f"data: {n} two-end hits with √(hA·hB) > {cut:.0f} ADC" if cut else f"data: {n} hits")
     for e, name in ((lo, "left edge: panel 2"), (hi, "right edge: panel 3")):
         ax.text(e, P * 1.1, name, ha="center", va="bottom", fontsize=7.5, color=INK2)
     ax.set_xlim(r0, r1)
-    ax.set_ylim(0, P * 1.62)
+    ax.set_ylim(0, max(P * 1.62, float((cnt + np.sqrt(cnt)).max()) / 0.68))   # few hits: points below the legend
     ax.set_xlabel("tA - tB (ns)")
     ax.set_ylabel(f"hits per {wt:.3g} ns")
     ax.legend(loc="upper left", fontsize=7.5)
     v_txt = f"v = 2L/(hi - lo) = {2 * p.length / (hi - lo):.1f} cm/ns, offset = (lo + hi)/2 = {0.5 * (lo + hi):+.3f} ns"
-    note(ax, f"unbinned likelihood fit of every hit (no bins), free: lo, hi, σ, b\n"
-             f"lo = {lo:+.3f} ns, hi = {hi:+.3f} ns (the paddle's ends): {v_txt}\n"
-             f"σ = {fmt_err(mc.to_ps(sg), mc.to_ps(cal.get('tdiff_sigma_err_ns')), 0)} ps: "
-             "the time resolution of tA - tB",
-         loc="upper right", align="left")
+    mc.caption(ax, f"Unbinned likelihood fit of every hit (no bins), free: lo, hi, σ, b. "
+                   f"lo = {lo:+.3f} ns, hi = {hi:+.3f} ns (the paddle's ends): {v_txt}.\n"
+                   f"σ = {fmt_err(mc.to_ps(sg), mc.to_ps(cal.get('tdiff_sigma_err_ns')), 0)} ps: "
+                   "the time resolution of tA - tB. Grey bands: the ranges of panels 2 and 3."
+               + (f"\nPoor timing: {cal['timing_note']}; L2 leaves the tracks through {p.name} out of the time of "
+                  "flight (its hits are kept as measured)." if cal.get("timing_poor") else ""))
     ax.set_title("1. The measured tA - tB and the model fitted to it", loc="left", fontsize=9, color=INK)
 
     # 2., 3. the edges: sigma is their width
@@ -202,7 +235,7 @@ def plot_tdiff_resolution(c, p):
             axe.plot(tt, n * we * model(tt, sg * f_s), color=AXIS, lw=1.1, ls=ls,
                      label=f"the same edge with {'σ / 2: too sharp' if f_s < 1 else '1.5 σ: too soft'}")
         axe.plot(tt, n * we * model(tt), color=FIT_COLOR, lw=1.7, label=f"fit: σ = {mc.to_ps(sg):.0f} ps")
-        points(axe, td, be, label="data")
+        ce, _ = points(axe, td, be, label="data")
         xs = np.array([e - sg, e, e + sg])
         for x in xs:
             axe.axvline(x, color=MUTED, lw=0.7, ls=":")
@@ -217,7 +250,7 @@ def plot_tdiff_resolution(c, p):
                      arrowprops=dict(arrowstyle="<->", color=INK, lw=1.1, shrinkA=0, shrinkB=0))
         axe.text(e + 0.5 * sign * sg, ya - 0.03 * Pe, "σ", ha="center", va="top", fontsize=10, color=INK)
         axe.set_xlim(be[0], be[-1])
-        axe.set_ylim(0, Pe * 1.5)
+        axe.set_ylim(0, max(Pe * 1.5, float((ce + np.sqrt(ce)).max()) / 0.68))
         axe.set_xlabel("tA - tB (ns)")
         axe.set_ylabel(f"hits per {we:.2g} ns")
         axe.legend(loc="upper left" if sign > 0 else "upper right", fontsize=6.5)
@@ -236,9 +269,9 @@ def plot_tdiff_resolution(c, p):
     al.set_ylim(0, max(4.0, min(float(np.nanmax(d2)), 25.0)) * 1.08)
     al.set_xlabel("σ tried (ps)")
     al.set_ylabel("-2 Δln L (lo, hi, b refitted at each σ)")
-    note(al, f"best σ = {mc.to_ps(sg):.0f} ps\n68 %: {mc.to_ps(s_lo):.0f} … {mc.to_ps(s_hi):.0f} ps\n"
-             "(where -2 Δln L = 1, dashed)",
-         loc="upper right", align="left")
+    rng = (f"68 % range {mc.to_ps(s_lo):.0f} … {mc.to_ps(s_hi):.0f} ps (dotted), where -2 Δln L = 1 (dashed)"
+           if np.isfinite(s_lo) and np.isfinite(s_hi) else "-2 Δln L does not reach 1 (dashed) on both sides of it")
+    mc.caption(al, f"Best σ = {mc.to_ps(sg):.0f} ps; {rng}.")
     al.set_title("4. The fit: how well each σ describes every hit", loc="left", fontsize=8.5, color=INK)
 
     fig.text(0.06, 0.985, f"How the time resolution of {p.name} is measured: {c.short}", ha="left", va="top",
@@ -250,61 +283,14 @@ def plot_tdiff_resolution(c, p):
     c.save(fig, f"tdiff_resolution_{p.name}")
 
 
-def plot_position(c, p):
-    """Measured position along the paddle (from tA - tB): why some lie beyond the ends."""
-    cal = c.calib["paddles"].get(p.name, {})
-    if not str(cal.get("tdiff_status", "")).startswith("fitted"):
-        return
-    sel, used, cut = fitted_hits(c, p, cal)
-    v, off, sig = cal["v_eff_cm_per_ns"], cal["tdiff_offset_ns"], cal["tdiff_sigma_ns"]
-    u = -0.5 * v * (c.H["tdiff_ns"][sel][used] - off)
-    s_u = 0.5 * v * sig
-    half = 0.5 * p.length
-    r0, r1 = cal["tdiff_fit_range_ns"]
-    umax = 0.5 * v * max(abs(r0), abs(r1))
-    fig, ax = figure()
-    bins = np.linspace(-umax, umax, int(np.clip(len(u) / 40, 30, 90)) + 1)
-    width = bins[1] - bins[0]
-    stairs(ax, u, bins, CATEGORICAL[0], label=f"{len(u)} two-end hits" + (" (fitted)" if cut else ""))
-    # the fitted model, an even spread over the paddle smeared by the resolution, in cm
-    uu = np.linspace(-umax, umax, 800)
-    tt = off - 2 * uu / v
-    pdf_t = mc.box_pdf(tt, cal["tdiff_lo_ns"], cal["tdiff_hi_ns"], sig, cal["tdiff_background"], r0, r1)
-    ax.plot(uu, len(u) * width * pdf_t * 2 / v, color=FIT_COLOR, lw=1.3,
-            label=f"even along it, smeared by σ = {s_u:.1f} cm")
-    for sgn in (-1, 1):
-        ax.axvspan(sgn * half, sgn * umax, color=GRID, alpha=0.5, lw=0)
-        ax.axvline(sgn * half, color=MUTED, lw=0.9, ls="--")
-    # fractions beyond the ends: data, and the smearing alone (the fit without its flat part)
-    grid = np.linspace(r0, r1, 20001)
-    dens = mc.box_pdf(grid, cal["tdiff_lo_ns"], cal["tdiff_hi_ns"], sig, 0.0, r0, r1)
-    ug = -0.5 * v * (grid - off)
-    step = grid[1] - grid[0]
-    exp_out = float(np.sum(dens[np.abs(ug) > half]) * step)
-    exp_far = float(np.sum(dens[np.abs(ug) > half + 3 * s_u]) * step)
-    out = float(np.mean(np.abs(u) > half))
-    far = float(np.mean(np.abs(u) > half + 3 * s_u))
-    note(ax, f"beyond the ends: {out:.1%}\n  smearing alone: {exp_out:.1%}\n"
-             f"beyond the ends + 3σ: {far:.2%}\n  smearing alone: {exp_far:.3%}", loc="upper left")
-    ax.set_xlim(-umax, umax)
-    ax.set_ylim(0, None)
-    mc.headroom(ax, 1.6)
-    ax.set_xlabel(f"measured position along the paddle u (cm, + towards the A end at {p.a_end})")
-    ax.set_ylabel("hits per bin")
-    ax.legend(loc="upper right")
-    mc.title(ax, f"Measured position along {p.name}: {c.short}",
-             "grey: beyond the paddle's ends, reached only through the time resolution; L1 keeps these positions "
-             "as measured")
-    c.save(fig, f"position_{p.name}")
-
-
-def plot_tdiff_vs_ratio(c, p):
-    """Light sharing against timing with no calibration at all: ln(hA / hB) against tA - tB of
-    every two-end hit. If the light fades along the paddle, the end nearer the hit sees more
-    light and sees it earlier, so the two raw measurements must follow each other."""
+def plot_tdiff_vs_ratio(c):
+    """Light sharing against timing with no calibration at all: ln(hA / hB) against tA - tB of every two-end
+    hit of every paddle, all together. If the light fades along a paddle, the end nearer the hit sees more
+    light and sees it earlier, so the two raw measurements must follow each other. Each paddle's own cable
+    delays and gain ratio shift its band a little (its correlation alone: in the note and l1_summary.txt)."""
     from matplotlib.colors import LogNorm
     from scipy.stats import spearmanr
-    sel = (c.H["paddle"] == p.index) & (c.H["kind"] == mc.HIT_AB) & (c.H["hA"] > 0) & (c.H["hB"] > 0)
+    sel = (c.H["kind"] == mc.HIT_AB) & (c.H["hA"] > 0) & (c.H["hB"] > 0)
     td = c.H["tdiff_ns"][sel]
     lr = np.log(c.H["hA"][sel] / c.H["hB"][sel])
     if len(td) < 20:
@@ -333,8 +319,10 @@ def plot_tdiff_vs_ratio(c, p):
                 label="median in slices of tA - tB", zorder=4)
     rho = spearmanr(td, lr)[0]
     r = np.corrcoef(td, lr)[0, 1]
-    note(ax, f"{len(td)} two-end hits\nrank correlation ρ = {rho:+.3f}\nlinear correlation r = {r:+.3f}\n"
-             f"(no calibration used)", loc="upper right")
+    pad = c.H["paddle"][sel]
+    each = {q.name: spearmanr(td[pad == q.index], lr[pad == q.index])[0] for q in c.setup.paddles
+            if (pad == q.index).sum() >= 20}
+    lo, hi = (min(each, key=each.get), max(each, key=each.get)) if each else (None, None)
     ax.set_xlim(*xr)
     ax.set_ylim(*yr)
     ax.grid(False)
@@ -345,9 +333,14 @@ def plot_tdiff_vs_ratio(c, p):
     ax.set_xlabel("tA - tB (ns), as measured")
     ax.set_ylabel("ln(hA / hB), as measured")
     ax.legend(loc="lower left")
-    mc.title(ax, f"Light sharing against timing, {p.name}: {c.short}",
-             "a hit nearer end A gives A more light (up) and gives it earlier (left): both raw measurements see the position")
-    c.save(fig, f"tdiff_vs_ratio_{p.name}")
+    mc.caption(ax, f"{len(td)} two-end hits of {len(each)} paddles, no calibration used: rank correlation "
+                   f"ρ = {rho:+.3f}, linear correlation r = {r:+.3f}"
+                   + (f"; each paddle alone ρ {each[lo]:+.2f} ({lo}) … {each[hi]:+.2f} ({hi}), every paddle in "
+                      "l1_summary.txt" if each else ""))
+    mc.title(ax, f"Light sharing against timing, all paddles: {c.short}",
+             "a hit nearer end A gives A more light (up), and earlier (left): both raw measurements see the position\n"
+             "all paddles together: each one's own cable delays and gain ratio shift its band")
+    c.save(fig, "tdiff_vs_ratio")
 
 
 def plot_mip(c, p):
@@ -358,18 +351,24 @@ def plot_mip(c, p):
     cal = c.calib["paddles"].get(p.name, {})
     if not len(geo_all):
         return
-    geo_mu = c.hits["hgeo"][c.single_ab & (c.hits["paddle"] == p.index)]
+    geo_mu = c.hits["hgeo"][c.muon_ab & (c.hits["paddle"] == p.index)]    # the sample the calibration fitted
     geo_mu = geo_mu[np.isfinite(geo_mu)]
     fig, ax = figure()
     top = np.percentile(geo_all, 99) * 1.2
     bins = np.linspace(0, top, 50 if len(geo_mu) >= 200 or not len(geo_mu) else 30)
     width = bins[1] - bins[0]
-    ax.stairs(np.histogram(np.clip(geo_all, 0, top * 0.999), bins=bins)[0] / len(geo_all), bins,
+    ax.stairs(np.histogram(geo_all, bins=bins)[0] / len(geo_all), bins,
               color=AXIS, lw=1.2, label=f"all two-end hits ({len(geo_all)}): also electrons, gammas, noise")
     fitted_on = cal.get("mip_sample", "all")
     if len(geo_mu):
-        stairs(ax, np.clip(geo_mu, 0, top * 0.999), bins, CATEGORICAL[0], weights=np.full(len(geo_mu), 1 / len(geo_mu)),
-               label=f"hits of single track events (one two-end hit per layer), as measured ({len(geo_mu)})")
+        k = np.histogram(geo_mu, bins=bins)[0]
+        down, up = mc.poisson_band(k)
+        m = k > 0
+        ax.errorbar(0.5 * (bins[1:] + bins[:-1])[m], k[m] / len(geo_mu), yerr=[down[m] / len(geo_mu),
+                    up[m] / len(geo_mu)], fmt="o", ms=4, color=DATA_COLOR, mec=SURFACE, mew=0.8, elinewidth=0.9,
+                    capsize=0, zorder=4, label=f"hits of muon tracks (one two-end hit in each of two layers or "
+                                                f"more), as measured ({len(geo_mu)})")
+    over_all, over_mu = int((geo_all >= top).sum()), int((geo_mu >= top).sum())
     if cal.get("mip_status") == "fitted":
         lo, hi = cal["mip_fit_range_adc"]
         x = np.linspace(lo, hi, 400)
@@ -379,15 +378,19 @@ def plot_mip(c, p):
                 color=FIT_COLOR, lw=1.3,
                 label=f"Moyal (Landau-like) fit to the {'tracks' if fitted_on == 'muons' else 'two-end hits'}, "
                       f"{lo:.0f}-{hi:.0f} ADC")
-        note(ax, f"most probable signal (MPV) = {fmt_err(cal['mip_adc'], cal.get('mip_err_adc'), 0)} ADC\n"
-                 f"width = {cal['mip_width_adc']:.0f} ADC\nfrom: {'the tracks' if fitted_on == 'muons' else 'all two-end hits'}",
-             loc="upper left")
-    ax.set_xlabel("sqrt(hA x hB), ADC (does not depend on where the paddle was crossed)")
+    ax.set_xlabel("√(hA × hB) (ADC): nearly independent of where the paddle was crossed")
     ax.set_ylabel("fraction of the hits per bin")
     ax.set_ylim(0, None)
     mc.headroom(ax, 1.45)
     ax.legend(loc="upper right")
     mc.title(ax, f"Signal of the paddle, {p.name}: {c.short}")
+    fit_txt = (f"Most probable signal (MPV) = {fmt_err(cal['mip_adc'], cal.get('mip_err_adc'), 0)} ADC, "
+               f"width (the Moyal scale) = {cal['mip_width_adc']:.0f} ADC, FWHM = 3.591 × width = "
+               f"{3.591 * cal['mip_width_adc']:.0f} ADC, from "
+               f"{'the muon tracks (no saturated or pile-up pulse)' if fitted_on == 'muons' else 'all two-end hits'}. "
+               if cal.get("mip_status") == "fitted" else "No fit. ")
+    mc.caption(ax, fit_txt + f"Above {top:.0f} ADC (not drawn): {over_all} of all hits, {over_mu} of the tracks' "
+                             "hits. Each histogram as a fraction of its own hits.")
     c.save(fig, f"mip_{p.name}")
 
 
@@ -397,7 +400,7 @@ def plot_neighbour_times(c):
     rows = (c.calib.get("neighbours") or {}).get("pairs") or []
     if not rows:
         return
-    fig, ax = figure(7.8, 4.6)
+    fig, ax = figure(8.8, 4.6)
     xs, labels, x, last = [], [], 0.0, None
     for r in rows:
         if last is not None and r["layer"] != last:
@@ -416,9 +419,10 @@ def plot_neighbour_times(c):
     cross = np.array([r["cross_board"] for r in rows])
     spread = (c.calib.get("neighbours") or {}).get("same_board_spread_ns", float("nan"))
     if np.isfinite(spread) and (~cross).any():
-        centre = float(np.mean(med[~cross]))
-        ax.axhspan(centre - spread, centre + spread, color=GRID, alpha=0.7, lw=0,
-                   label=f"same-board pairs: mean ± spread ({spread:.2f} ns), the paddles' own delays")
+        centre = float(np.median(med[~cross]))
+        ax.axhline(centre - spread, color=MUTED, lw=0.8, ls=":")
+        ax.axhline(centre + spread, color=MUTED, lw=0.8, ls=":",
+                   label=f"same-board pairs: median ± robust spread ({1000 * spread:.0f} ps)")
     ax.axhline(0, color=MUTED, lw=0.8)
     ax.errorbar(xs[~cross], med[~cross], yerr=err[~cross], fmt="o", ms=4.5, color=DATA_COLOR, mec=SURFACE, mew=0.8,
                 elinewidth=0.9, capsize=0, label="paddles on the same board", zorder=4)
@@ -433,6 +437,9 @@ def plot_neighbour_times(c):
     pad = max(0.3, 0.25 * (hi - lo))
     ax.set_ylim(lo - pad, hi + 2.2 * pad)
     for xi, r in zip(xs, rows):
+        if r.get("blame") or (np.isfinite(r.get("pull", np.nan)) and abs(r["pull"]) >= 3):
+            ax.annotate(r.get("blame") or "off", (xi, r["median_ns"]), xytext=(7, 0), textcoords="offset points",
+                        ha="left", va="center", fontsize=7, color=INK)
         if r["cross_board"]:
             b = "|".join("+".join(str(v) for v in r[k]) for k in ("boards_p", "boards_q"))
             raw = (f"\nwithout offsets\n{r['median_ns'] + r['offsets_subtracted_ns']:+.2f} ns"
@@ -444,10 +451,15 @@ def plot_neighbour_times(c):
     ax.set_xlim(xs.min() - 0.7, xs.max() + 0.7)
     ax.set_xlabel("neighbouring paddles: first, second (events with a two-end hit in both)")
     ax.set_ylabel("median t(second) − t(first) (ns)")
-    ax.legend(loc="upper right", fontsize=7)
-    mc.title(ax, f"Neighbouring paddles: time between their hits: {c.short}",
-             "same height, so one particle gives the same time at any speed: the paddles' delays; "
-             "across boards a check of the board offsets")
+    ax.legend(loc="lower right", fontsize=7)
+    ax.set_title(f"Neighbouring paddles: time between their hits: {c.short}", loc="left", fontsize=9, pad=16)
+    off = [r for r in rows if np.isfinite(r.get("pull", np.nan)) and abs(r["pull"]) >= 3]
+    mc.caption(ax, "Same height, so one particle gives the same time at any speed: the difference of the paddles' own "
+                   "delays; across boards also a check of the board offsets. Robust spread = 1.4826 × the median "
+                   "absolute deviation of the same-board medians, so one late paddle does not widen it. "
+                   + (f"Off by 3 or more (error and spread): {', '.join(r['p'] + '|' + r['q'] for r in off)}; "
+                      "named where one paddle is late against both neighbours or has poor timing (L1)."
+                      if off else "No pair is off by 3 or more (error and spread)."))
     c.save(fig, "neighbour_times")
 
 
@@ -476,7 +488,15 @@ def plot_resolutions(c):
     Landau, PDG formula, FWHM = 4.018 xi) are drawn for scale."""
     cal = c.calib["paddles"]
     pads = [p for p in c.setup.paddles if p.both_ends and cal.get(p.name, {}).get("tdiff_status", "").startswith("fitted")]
-    if not pads:
+    missing = [p.name for p in c.setup.paddles if p.both_ends and p not in pads]
+    if not pads:                       # still written: an earlier run's file of this name must not stay
+        fig, ax = figure(7.4, 2.2)
+        ax.axis("off")
+        ax.text(0.0, 0.6, f"No paddle has a box fit of tA - tB in this run (too few two-end hits):\nL1 uses the "
+                "default resolutions for all of them, so there is nothing to compare.", ha="left", va="center",
+                fontsize=9, color=INK2, transform=ax.transAxes)
+        mc.title(ax, f"Resolutions of every paddle, from this run's fits: {c.short}")
+        c.save(fig, "resolutions")
         return
     xs, groups = paddle_axis(c, pads)
     fig, (at, ae) = plt.subplots(2, 1, figsize=(max(7.4, 0.42 * len(pads) + 2.8), 7.0), sharex=True)
@@ -485,14 +505,24 @@ def plot_resolutions(c):
     get = lambda key: np.array([cal[p.name].get(key, np.nan) or np.nan for p in pads], dtype=float)  # noqa: E731
     s, se = (mc.PS_PER_NS * get(k) for k in ("tdiff_sigma_ns", "tdiff_sigma_err_ns"))            # ps
     sc, sce = (mc.PS_PER_NS * get(k) for k in ("tdiff_sigma_cfd_ns", "tdiff_sigma_cfd_err_ns"))
+    stuck = [p.name for p, v in zip(pads, sc) if np.isfinite(v) and v <= 21.0]   # on box_fit's 20 ps limit: failed
+    sc = np.where(sc > 21.0, sc, np.nan)
     if np.isfinite(sc).any():
         at.errorbar(X + 0.12, sc, yerr=sce, fmt="o", ms=4.5, mfc="none", mec=MUTED, color=MUTED, elinewidth=0.8,
                     capsize=0, label="20 % crossing between two samples,\nthe same hits", zorder=3)
     at.errorbar(X, s, yerr=se, fmt="o", ms=5, color=DATA_COLOR, mec=SURFACE, mew=0.8, elinewidth=0.9, capsize=0,
                 label="rising-edge fit\n(the pulse times the analysis uses)", zorder=4)
     pos = get("position_sigma_cm")
-    note(at, f"median σ {np.nanmedian(s):.0f} ps (range {np.nanmin(s):.0f}–{np.nanmax(s):.0f})\nmean time: σ / 2\n"
-             f"position: (v / 2) σ = {np.nanmin(pos):.1f}–{np.nanmax(pos):.1f} cm", loc="upper left")
+    notes = [f"Top: median σ {np.nanmedian(s):.0f} ps (range {np.nanmin(s):.0f}–{np.nanmax(s):.0f}); the mean time "
+             f"(tA + tB)/2 has σ / 2; position along the paddle: (v / 2) σ = {np.nanmin(pos):.1f}–"
+             f"{np.nanmax(pos):.1f} cm."]
+    poor = [f"{p.name} ({cal[p.name]['timing_note']})" for p in pads if cal[p.name].get("timing_poor")]
+    if poor:
+        notes.append(f"Poor timing (L2 leaves the tracks through them out of the time of flight): {', '.join(poor)}.")
+    if missing:
+        notes.append(f"Not shown (no box fit; L1 uses the default σ): {', '.join(missing)}.")
+    if stuck:
+        notes.append(f"Not drawn: the 20 % crossing fit of {', '.join(stuck)} (σ on the fit's 20 ps limit: failed).")
     at.set_ylabel("σ(tA − tB) (ps)")
     at.set_ylim(0, None)
     mc.headroom(at, 1.7)
@@ -507,10 +537,11 @@ def plot_resolutions(c):
     thick = float(np.median([p.thickness for p in pads]))
     landau = 4.018 * mc.landau_xi_mev(thick) / mc.landau_mpv_mev(thick)
     ae.axhline(landau, color=mc.EXPECTED_COLOR, lw=1.3, ls="--",
-               label=f"simulation: energy-loss fluctuations alone\n({thick:g} cm of plastic, Landau, PDG): {landau:.2f}")
+               label=f"expected from energy-loss fluctuations alone\n({thick:g} cm of plastic, Landau, PDG formula): "
+                     f"{landau:.2f}")
     if ok.any():
-        note(ae, f"median FWHM / MPV {np.median(r[ok]):.2f}\nMPV {np.min(m[ok]):.0f}–{np.max(m[ok]):.0f} ADC",
-             loc="upper left")
+        notes.append(f"Bottom: median FWHM / MPV {np.median(r[ok]):.2f}, MPV {np.min(m[ok]):.0f}–{np.max(m[ok]):.0f} "
+                     "ADC; FWHM = 3.591 × the Moyal width.")
     ae.set_ylabel("muon peak FWHM / MPV")
     ae.set_ylim(0, None)
     mc.headroom(ae, 1.7)
@@ -523,6 +554,7 @@ def plot_resolutions(c):
         for ax in (at, ae):
             ax.axvline(0.5 * (l1 + f2), color=AXIS, lw=0.8, ls="--")
     ae.set_xlim(X.min() - 0.7, X.max() + 0.7)
+    mc.caption(ae, "\n".join(notes))
     fig.text(0.125, 0.975, f"Resolutions of every paddle, from this run's fits: {c.short}", ha="left", va="top",
              fontsize=9.5, color=INK)
     fig.text(0.125, 0.945, "top: time difference of the two ends (box fit of tA − tB); bottom: relative width of the "
@@ -569,133 +601,14 @@ def plot_event_tags(c):
     ax.text(0.0, -0.11, "the L1 tags:\n" + desc, transform=ax.transAxes, ha="left", va="top", fontsize=6.8,
             color=INK2, linespacing=1.35)       # below the plot: it hides no bar
     mc.title(ax, f"Event tags: {c.short}",
-             "every event in one class (L0); a track event = hits in two layers or more (L0 keeps them),\n"
-             "tagged by L1 from its two-end hits per layer")
+             "every event in one class (L0); the track events L0 keeps (two layers or more, or one_layer),\n"
+             "tagged by L1 from their two-end hits per layer")
     c.save(fig, "event_tags")
-
-
-def outline(ax, p, color, fill=False, lw=0.8):
-    rect = Rectangle((p.x - 0.5 * p.size_x, p.y - 0.5 * p.size_y), p.size_x, p.size_y, fill=False,
-                     edgecolor=color, lw=lw)
-    ax.add_patch(rect)
-    if fill:
-        ax.add_patch(Rectangle((p.x - 0.5 * p.size_x, p.y - 0.5 * p.size_y), p.size_x, p.size_y,
-                               facecolor=color, alpha=0.10, lw=0))
-
-
-def plot_hitmap(c, layer):
-    """Where the particles of the track events (two-end hits in two layers or more) cross the layer, each hit as
-    measured: along its paddle at the position from tA - tB alone (u_meas; the time resolution scatters it by
-    sigma_u, so hits near an end can lie beyond it), across the paddle on its centre line (not measured). An
-    event with two neighbouring paddles of the layer shows each paddle's own hit (never a point between them)."""
-    fig, ax = figure(6.4, 6.4)
-    for p in c.setup.paddles:
-        outline(ax, p, mc.layer_color(layer.index), fill=True, lw=1.0) if p.layer is layer else \
-            outline(ax, p, AXIS, lw=0.7)
-    sel = c.Pts["layer"] == layer.index
-    track, pad, um = c.Pts["track"][sel], c.Pts["paddle"][sel], c.Pts["u_meas"][sel]
-    ids, counts = np.unique(track, return_counts=True)
-    multi = np.isin(track, ids[counts > 1])
-    n_multi = int((counts > 1).sum())
-    x, y = np.full(len(um), np.nan), np.full(len(um), np.nan)
-    lines = []
-    for p in layer.paddles:
-        m = (pad == p.index) & np.isfinite(um)
-        if not m.any():
-            continue
-        x[m], y[m], _ = p.point(um[m])
-        beyond = int((np.abs(um[m]) > 0.5 * p.length).sum())
-        sig = c.calib["paddles"].get(p.name, {}).get("position_sigma_cm")
-        lines.append(f"{p.name}: {beyond} of {int(m.sum())} hits beyond its ends\n"
-                     f"   ({100 * beyond / m.sum():.1f} %)" + (f"; resolution σ {sig:.1f} cm" if sig else ""))
-    ok = np.isfinite(x)
-    n_ok = int(ok.sum())
-    alpha = 0.7 if n_ok < 300 else 0.4 if n_ok < 2000 else 0.25    # see-through: dense places look darker
-    ax.plot(x[ok & ~multi], y[ok & ~multi], "o", ms=3.6, color=DATA_COLOR, alpha=alpha, mew=0, zorder=4,
-            label=f"{int((ok & ~multi).sum())} track events, one paddle of this layer")
-    if (ok & multi).any():
-        ax.plot(x[ok & multi], y[ok & multi], "o", ms=3.6, color=CATEGORICAL[1], alpha=max(alpha, 0.6), mew=0,
-                zorder=5, label=f"{n_multi} track events with several paddles\nof this layer: each paddle's hit")
-    # alongside each outermost paddle of the layer: its hits per cm along it (bars away from the layer), so the
-    # density and the tails beyond the ends show where points pile up; other paddles keep a label at their end
-    mine = [p for p in layer.paddles]
-    across = {p.index: (p.y if p.axis == "x" else p.x) for p in mine}
-    side = {}
-    if mine and len({p.axis for p in mine}) == 1:
-        lo_p, hi_p = min(mine, key=lambda p: across[p.index]), max(mine, key=lambda p: across[p.index])
-        side = {lo_p.index: -1, hi_p.index: +1} if lo_p is not hi_p else {lo_p.index: +1}
-    wb = 1.0 if n_ok >= 400 else 2.0
-    hists = {}
-    for p in mine:
-        if p.index in side:
-            u_p = um[(pad == p.index) & np.isfinite(um)]
-            reach = max(0.5 * p.length + 16, float(np.abs(u_p).max()) + wb if len(u_p) else 0.0)   # every hit
-            edges = np.arange(-math.ceil(reach), math.ceil(reach) + wb / 2, wb)
-            hists[p.index] = (edges, np.histogram(u_p, bins=edges)[0])
-    cmax = max([h[1].max() for h in hists.values()] + [1])
-    strip = 8.0                      # cm on the map for the highest bin
-    # labels of the paddles without a strip: just past their + end, or past 3 sigma of the hits beyond it
-    sig_u = [c.calib["paddles"].get(q.name, {}).get("position_sigma_cm") or 0.0 for q in mine]
-    gap = 0.6 if len(mine) <= 2 else 0.6 + 3.0 * max(sig_u + [0.0])
-    for p in mine:
-        col = mc.layer_color(layer.index)
-        along0 = p.x if p.axis == "x" else p.y
-        if p.index not in hists:
-            ax.text(*((p.x + 0.5 * p.size_x + gap, p.y) if p.axis == "x" else (p.x, p.y + 0.5 * p.size_y + gap)),
-                    p.name, fontsize=6.5, color=INK2, ha="left" if p.axis == "x" else "center",
-                    va="center" if p.axis == "x" else "bottom", rotation=0 if p.axis == "x" else 90, zorder=2)
-            continue
-        edges, cnt = hists[p.index]
-        nz = np.nonzero(cnt)[0]           # the strip ends a bin after its last hit, at least 2 cm beyond the ends
-        first = min(nz[0] - 1 if len(nz) else 0, int(np.searchsorted(edges, -0.5 * p.length - 2.0)))
-        last = max(nz[-1] + 1 if len(nz) else len(cnt) - 1, int(np.searchsorted(edges, 0.5 * p.length + 2.0)))
-        first, last = max(first, 0), min(last, len(cnt) - 1)
-        edges, cnt = edges[first:last + 2], cnt[first:last + 1]
-        s = side[p.index]
-        base = across[p.index] + s * (0.5 * p.width + 1.0)
-        pos = along0 + p.a_sign * edges
-        steps = np.repeat(pos, 2)[1:-1]
-        bars = base + s * np.repeat(cnt / cmax * strip, 2)
-        if steps[0] > steps[-1]:
-            steps, bars = steps[::-1], bars[::-1]
-        if p.axis == "x":
-            ax.fill_between(steps, base, bars, color=col, alpha=0.25, lw=0, zorder=3)
-            ax.plot(steps, bars, color=col, lw=0.9, zorder=3)
-        else:
-            ax.fill_betweenx(steps, base, bars, color=col, alpha=0.25, lw=0, zorder=3)
-            ax.plot(bars, steps, color=col, lw=0.9, zorder=3)
-        for e in (-0.5 * p.length, 0.5 * p.length):   # the paddle's ends, carried across its strip
-            a = along0 + p.a_sign * e
-            seg = ([a, a], [base, base + s * strip]) if p.axis == "x" else ([base, base + s * strip], [a, a])
-            ax.plot(*seg, color=MUTED, lw=0.8, ls="--", zorder=3)
-        tip = base + s * (strip + 0.8)
-        ax.text(*((along0, tip) if p.axis == "x" else (tip, along0)), p.name, fontsize=7, color=INK2,
-                ha="center", va=("bottom" if s > 0 else "top") if p.axis == "x" else "center",
-                rotation=0 if p.axis == "x" else 90, zorder=3)
-    if hists:
-        who = (f"strips alongside: each paddle's hits\nper {wb:g} cm along it" if len(hists) == len(mine) else
-               "strips beside the outer paddles " + " and ".join(c.setup.paddles[i].name for i in hists)
-               + f":\ntheir hits per {wb:g} cm along them")
-        lines.append(f"{who} (longest bar {cmax});\ndashed: the paddle's ends")
-    ax.set_aspect("equal")
-    ax.set_xlabel("x (cm)")
-    ax.set_ylabel("y (cm)")
-    ax.margins(0.06)
-    # the legend and the numbers beside the map, so that they hide no hit
-    ax.legend(loc="upper left", bbox_to_anchor=(1.03, 1.0), fontsize=7, borderaxespad=0)
-    if lines:
-        ax.text(1.03, 0.80, "\n".join(lines), transform=ax.transAxes, ha="left", va="top", fontsize=7,
-                color=INK2, linespacing=1.45, bbox=dict(boxstyle="round,pad=0.45", fc=SURFACE, ec=GRID, lw=0.6))
-    mc.title(ax, f"Where the track events cross the {layer.name} layer: {c.short}",
-             f"each hit as measured: along its paddle from tA - tB alone (it scatters by the resolution σ,\n"
-             f"so hits near an end can lie beyond it), across it on the centre line (not measured); "
-             f"filled: {layer.name} paddles")
-    c.save(fig, f"hitmap_{layer.name}")
 
 
 def plot_heatmap(c, layer):
     """TOP view heat map of where the track events cross the layer, each paddle's hit as measured (along the paddle from
-    tA - tB alone, as the hit maps): one column of cells per paddle, as wide as the paddle (across is not
+    tA - tB alone): one column of cells per paddle, as wide as the paddle (across is not
     measured), its length cut into round(L / sigma_u) equal cells, about one position resolution long; colour =
     track hits per cm2 (cells differ between paddles), the count written in each cell. Hits beyond an end go into
     one hatched cell past it. Turned like the other TOP views ([display] top_up)."""
@@ -774,9 +687,10 @@ def plot_heatmap(c, layer):
     fig.colorbar(ScalarMappable(norm, cmap), ax=ax, shrink=0.75, pad=0.02, label="track hits per cm²")
     n_out = sum(k for *_, k, _, out in cells if out)
     total = sum(k for *_, k, _, _ in cells)
-    mc.title(ax, f"Heat map of the {layer.name} layer, TOP view: {c.short}",
-             f"{total} track hits as measured (along the paddle: from tA − tB); a cell = the paddle's width x about its "
-             f"position\nresolution σ; hatched: the {n_out} hits beyond an end, one cell past it"
+    mc.title(ax, f"Heat map of the {layer.name} layer, TOP view: {c.short}")
+    mc.caption(ax, f"{total} hits of the track events (L1 points, two-end hits), as measured (along the paddle: from "
+             f"tA − tB); a cell = the paddle's width x about its "
+             f"position resolution σ; hatched: the {n_out} hits beyond an end, one cell past it"
              + (f"; turned: {top.up} up" if top.turned else ""))
     c.save(fig, f"heatmap_{layer.name}")
 
@@ -871,14 +785,11 @@ def run(folder, l0, setup_path=None):
     for p in s.paddles:
         if p.both_ends:
             jobs += [(f"{p.name} resolution", lambda p=p: plot_tdiff_resolution(c, p)),
-                     (f"{p.name} position", lambda p=p: plot_position(c, p)),
-                     (f"{p.name} light vs timing", lambda p=p: plot_tdiff_vs_ratio(c, p)),
                      (f"{p.name} muon peak", lambda p=p: plot_mip(c, p))]
-    jobs += [("resolutions", lambda: plot_resolutions(c)), ("neighbours", lambda: plot_neighbour_times(c)),
-             ("event tags", lambda: plot_event_tags(c))]
+    jobs += [("light vs timing", lambda: plot_tdiff_vs_ratio(c)), ("resolutions", lambda: plot_resolutions(c)),
+             ("neighbours", lambda: plot_neighbour_times(c)), ("event tags", lambda: plot_event_tags(c))]
     if len(c.Pts["track"]):
         for layer in s.layers:
-            jobs.append((f"{layer.name} hit map", lambda layer=layer: plot_hitmap(c, layer)))
             jobs.append((f"{layer.name} heat map", lambda layer=layer: plot_heatmap(c, layer)))
     bar = mc.Progress("L1 plots", len(jobs))
     for name, job in jobs:

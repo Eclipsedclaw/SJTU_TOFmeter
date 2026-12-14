@@ -1,0 +1,428 @@
+# Setup three_layer_2026-12-09, made by setup_from_xlsx.py from /home/claude/JC/SJTU_TOFmeter/DAQ_YY/setups/three_layer_2026-12-09.xlsx
+#   (spreadsheet of 2026-12-09 22:49, file written 2026-12-09 22:49).
+# Geometry and channels come from the spreadsheet: change them there and run the script again.
+# The analysis settings below come from two_layer_2026-11-26.toml; edit them here if needed:
+# the script keeps them when it replaces this file. Its pictures: three_layer_2026-12-09_top_view.png, three_layer_2026-12-09_3d.png.
+#
+# Frame: the simulation's (simulation/src/DetectorConstruction.cc), z up, z = 0 the centre plane of the middle layer
+# (the simulation has the scintillator centres at z = 70.1, 40.1 and 2.6 cm). geo_paddle k = simulation bar k, its
+# centre at first_cm + (k - 1) x pitch_cm across the layer: y for the top layer, x for the middle and bottom.
+# A ends: at the negative end of each paddle (-x top, -y middle and bottom). The top A ends are at the wall (the user,
+# 2026-11-26); the bottom paddles lie as the middle ones (the user, 2026-12-09).
+# Bottom height: -37.5 cm, the simulation's value (the user's choice, 2026-12-09); not measured yet.
+# Between the middle and the bottom layer: an aluminium block 20 x 20 x 4 cm, 1 cm below the middle layer's support
+# frame (passive material: not part of this file).
+# Middle channels as the user's mapping of 2026-12-09 says: mirrored against two_layer_2026-11-26 (ch10032/10033 there
+# P12 at x = -16.8 cm, here P20 at x = +16.8 cm; P16 in the centre unchanged); run 91's channel-map check tests it.
+# Cable labels: P11 and P6 have both ends labelled A, P10, P9, P5 and P4 the A and B labels swapped; geo_side decides.
+# Board offsets: none (as in two_layer_2026-11-26); calibrate.py checks neighbouring paddles in every run.
+# Analysis settings: taken over from two_layer_2026-11-26.
+
+name = "three_layer_2026-12-09"
+description = "9 top + 9 middle + 9 bottom scintillator paddles with 2 mm gaps, both ends read out, boards 1-7 (54 channels)"
+geometry_source = "mapping sheet 2026-12-09 (geo_paddle = simulation bar) in the frame of simulation/src/DetectorConstruction.cc: top = station Al1 (bars along x), middle = Al2 (bars along y), bottom = the lowest station (bars along y, as the middle: the user, 2026-12-09); paddles 40 x 4 x 0.6 cm, 2 mm between neighbours (4.2 cm apart); top 30 cm above the middle (the user); bottom 37.5 cm below the middle, the simulation's value (the user's choice 2026-12-09, not measured); A ends at the negative end of each paddle; to be replaced by measured values"
+valid_from = 2026-12-09
+
+[[layers]]
+name = "top"
+z_cm = 30.0
+
+[[layers]]
+name = "middle"
+z_cm = 0.0
+
+[[layers]]
+name = "bottom"
+z_cm = -37.5
+
+[[paddles]]
+name = "P29"                         # top, geo_paddle 1
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = -16.8
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10010, B = 10011 }  # board 1 ch0, board 1 ch1
+
+[[paddles]]
+name = "P28"                         # top, geo_paddle 2
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = -12.6
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10012, B = 10013 }  # board 1 ch2, board 1 ch3
+
+[[paddles]]
+name = "P27"                         # top, geo_paddle 3
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = -8.4
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10014, B = 10015 }  # board 1 ch4, board 1 ch5
+
+[[paddles]]
+name = "P26"                         # top, geo_paddle 4
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = -4.2
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10016, B = 10017 }  # board 1 ch6, board 1 ch7
+
+[[paddles]]
+name = "P25"                         # top, geo_paddle 5
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10020, B = 10021 }  # board 2 ch0, board 2 ch1
+
+[[paddles]]
+name = "P24"                         # top, geo_paddle 6
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = 4.2
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10022, B = 10023 }  # board 2 ch2, board 2 ch3
+
+[[paddles]]
+name = "P23"                         # top, geo_paddle 7
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = 8.4
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10024, B = 10025 }  # board 2 ch4, board 2 ch5
+
+[[paddles]]
+name = "P22"                         # top, geo_paddle 8
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = 12.6
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10026, B = 10027 }  # board 2 ch6, board 2 ch7
+
+[[paddles]]
+name = "P21"                         # top, geo_paddle 9
+layer = "top"
+axis = "x"
+x_cm = 0.0
+y_cm = 16.8
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-x"
+channels = { A = 10030, B = 10031 }  # board 3 ch0, board 3 ch1
+
+[[paddles]]
+name = "P12"                         # middle, geo_paddle 1
+layer = "middle"
+axis = "y"
+x_cm = -16.8
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10052, B = 10053 }  # board 5 ch2, board 5 ch3
+
+[[paddles]]
+name = "P13"                         # middle, geo_paddle 2
+layer = "middle"
+axis = "y"
+x_cm = -12.6
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10050, B = 10051 }  # board 5 ch0, board 5 ch1
+
+[[paddles]]
+name = "P14"                         # middle, geo_paddle 3
+layer = "middle"
+axis = "y"
+x_cm = -8.4
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10046, B = 10047 }  # board 4 ch6, board 4 ch7
+
+[[paddles]]
+name = "P15"                         # middle, geo_paddle 4
+layer = "middle"
+axis = "y"
+x_cm = -4.2
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10044, B = 10045 }  # board 4 ch4, board 4 ch5
+
+[[paddles]]
+name = "P16"                         # middle, geo_paddle 5
+layer = "middle"
+axis = "y"
+x_cm = 0.0
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10042, B = 10043 }  # board 4 ch2, board 4 ch3
+
+[[paddles]]
+name = "P17"                         # middle, geo_paddle 6
+layer = "middle"
+axis = "y"
+x_cm = 4.2
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10040, B = 10041 }  # board 4 ch0, board 4 ch1
+
+[[paddles]]
+name = "P18"                         # middle, geo_paddle 7
+layer = "middle"
+axis = "y"
+x_cm = 8.4
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10036, B = 10037 }  # board 3 ch6, board 3 ch7
+
+[[paddles]]
+name = "P19"                         # middle, geo_paddle 8
+layer = "middle"
+axis = "y"
+x_cm = 12.6
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10034, B = 10035 }  # board 3 ch4, board 3 ch5
+
+[[paddles]]
+name = "P20"                         # middle, geo_paddle 9
+layer = "middle"
+axis = "y"
+x_cm = 16.8
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10032, B = 10033 }  # board 3 ch2, board 3 ch3
+
+[[paddles]]
+name = "P3"                          # bottom, geo_paddle 1
+layer = "bottom"
+axis = "y"
+x_cm = -16.8
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10074, B = 10075 }  # board 7 ch4, board 7 ch5
+
+[[paddles]]
+name = "P4"                          # bottom, geo_paddle 2
+layer = "bottom"
+axis = "y"
+x_cm = -12.6
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10072, B = 10073 }  # board 7 ch2, board 7 ch3
+
+[[paddles]]
+name = "P5"                          # bottom, geo_paddle 3
+layer = "bottom"
+axis = "y"
+x_cm = -8.4
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10070, B = 10071 }  # board 7 ch0, board 7 ch1
+
+[[paddles]]
+name = "P6"                          # bottom, geo_paddle 4
+layer = "bottom"
+axis = "y"
+x_cm = -4.2
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10066, B = 10067 }  # board 6 ch6, board 6 ch7
+
+[[paddles]]
+name = "P7"                          # bottom, geo_paddle 5
+layer = "bottom"
+axis = "y"
+x_cm = 0.0
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10064, B = 10065 }  # board 6 ch4, board 6 ch5
+
+[[paddles]]
+name = "P8"                          # bottom, geo_paddle 6
+layer = "bottom"
+axis = "y"
+x_cm = 4.2
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10062, B = 10063 }  # board 6 ch2, board 6 ch3
+
+[[paddles]]
+name = "P9"                          # bottom, geo_paddle 7
+layer = "bottom"
+axis = "y"
+x_cm = 8.4
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10060, B = 10061 }  # board 6 ch0, board 6 ch1
+
+[[paddles]]
+name = "P10"                         # bottom, geo_paddle 8
+layer = "bottom"
+axis = "y"
+x_cm = 12.6
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10056, B = 10057 }  # board 5 ch6, board 5 ch7
+
+[[paddles]]
+name = "P11"                         # bottom, geo_paddle 9
+layer = "bottom"
+axis = "y"
+x_cm = 16.8
+y_cm = 0.0
+length_cm = 40.0
+width_cm = 4.0
+thickness_cm = 0.6
+A_end = "-y"
+channels = { A = 10054, B = 10055 }  # board 5 ch4, board 5 ch5
+
+# ---- analysis settings ----
+
+[pulse]
+polarity = "conf"            # "conf": pulsePolarity of the run's .conf; or "positive" / "negative"
+baseline_end = -20           # baseline = mean of samples 0 .. trigger sample - 20
+search = [-30, 50]           # peak search, samples around the trigger sample (2 x pulse_pre)
+smooth = 5                   # height = highest running mean of 5 samples
+cfd_fraction = 0.2           # pulse time: rising edge at 20 % of the height (sharpest tA - tB in run 56)
+timing = "fit"               # "fit": template fit of the rising edge; "cfd": the crossing between two samples
+fit_window = [-4, 4]         # samples fitted around the one at or before the crossing (-10 .. +8 ns): the edge
+fit_max_shift = 1.5          # samples; a fit further from the crossing has failed (NO_FIT, the crossing is kept)
+template_pulses = 5000       # clean pulses per channel averaged into its template
+template_min_height = 300.0  # ADC; smaller pulses stay out of the template
+template_min_pulses = 50     # fewer clean pulses: no template, the channel keeps the crossing
+charge_window = [-5, 130]    # charge: samples from the edge - 5 to the edge + 130
+min_height = 100.0           # ADC
+plateau_window = [5, 45]     # flat-top test: samples 5-45 after the peak ...
+min_plateau = 0.5            # ... must stay above half the height (0 switches the test off)
+max_undershoot = 0.5         # noise test: no swing below the baseline deeper than half the height
+pileup_fraction = 0.25       # second pulse: a later rise above 25 % of the height ...
+pileup_min = 200.0           # ... and above 200 ADC
+max_baseline_slope = 100.0   # ADC
+max_baseline_rms = 60.0      # ADC (measured on the raw samples, filter or not)
+max_raw_adc = 14500          # the amplifiers clipped at raw 14600-15100 in run 58: SATURATED
+min_raw_adc = 0
+lowpass_mhz = 80.0           # low-pass filter against the ringing (run 58 scan, see the 2026-11-12 setup); 0 = off
+lowpass_kind = "butter"      # "butter": 4th order, sharp; "gauss": no overshoot; both zero-phase (no time shift)
+lowpass_timing = true        # the pulse time from the filtered waveform (false: from the raw samples)
+
+[events]
+pair_margin_ns = 5.0         # A-B pairing window: length / v_eff + 5 ns
+window_ns = 30.0             # event: hits within 30 ns of its first hit
+
+[calibration]
+v_eff_mode = "per_paddle"    # each paddle its own speed; or "shared"
+v_eff_cm_per_ns = 15.0       # used until calibrate.py measures it
+speed_min_mip = 0.8          # speed and attenuation fits: hits with sqrt(hA hB) > 0.8 x muon peak (cuts background)
+tdiff_sigma_ns = 0.6         # used until calibrate.py measures it
+min_hits = 50                # fewer two-end hits: keep the defaults
+min_tof_events = 20          # events per paddle for per-paddle time offsets
+
+[tracks]
+points = "measured"          # "measured": where tA - tB puts the hit; "inside": the best estimate inside the paddle
+
+[flux]
+vertical_intensity = 70.0    # muons / (m^2 s sr), sea level, above ~1 GeV (PDG review)
+cos_power = 2.0              # I(theta) = I0 cos^2(theta)
+toy_muons = 1000000          # toy muons per layer
+seed = 1
+
+[display]
+side = "-x"                  # the room side marked in the pictures (+x, -x, +y, -y)
+side_label = "wall"
+top_up = "-x"                # the direction drawn upwards in the TOP views (a turn, not a mirror)
+
+# ns subtracted from every pulse time of a board (clock offsets), from the setup sheet
+[board_offsets_ns]
+1 = 0.0
+2 = 0.0
+3 = 0.0
+4 = 0.0
+5 = 0.0
+6 = 0.0
+7 = 0.0
+
+# ns subtracted from single channels (cable delays), from the channels sheet
+[channel_offsets_ns]

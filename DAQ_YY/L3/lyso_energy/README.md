@@ -1,0 +1,98 @@
+# The LYSO panel's keV scale from its own Lu-176 (L3)
+
+LYSO contains lutetium, and 2.6 % of natural lutetium is radioactive Lu-176. Every crystal of the panel is
+therefore its own calibration source. A decay sends out an electron (0–593 keV) and then gammas of 307, 202 and
+88 keV; the 3 mm panel sees the electron plus whatever part of the gammas stays in it. The four-corner sum
+s = P + Q + R + S is therefore a broad hump whose shape comes from the simulation (TOFmeter `lyso20_concept`:
+100,000 Lu-176 decays in the panel as built, 20 × 20 crystals of 6.25 × 6.25 × 3 mm).
+[`lyso_energy.py`](lyso_energy.py) does three things:
+
+1. It makes the LYSO spectrum with no selection.
+2. It finds the keV per ADC × ns by fitting that simulated shape, per crystal and for the whole panel.
+3. It gives the stop candidates' LYSO events in keV.
+
+The energy is E = k × f × s: linear, through zero.
+
+| Step | Rule | Why |
+|---|---|---|
+| 1 spectrum | every LYSO event with all four corners (pqrs_area.py's complete events), nothing else selected | only four-corner events have a full sum and a crystal |
+| 2 windows | per crystal, the weakest corner's median share of s (pulse height / s, from events far above threshold) gives the turn-on = threshold / share. The **window** runs from 2 × the turn-on (at least 150 keV) up to 1000 keV | an event keeps four corners only when its weakest corner passes its threshold. At 100 ADC this happens from ~260 keV in the centre, but only from ~1000 keV in the outermost ring, above the hump |
+| 3 crystal factors | each crystal's own scale k_c comes from fitting its window with the simulated spectrum of its **ring** of the panel, smeared with the resolution. f = k_c / k_ref, where k_ref is the median k_c of the inner 12 × 12 crystals, so f = 1 is a typical inner crystal. Crystals with fewer than 200 events in their window take their ring's median factor | crystals collect light differently. Edge crystals also lose more gammas: the simulated median is 501 keV in the outermost ring and 547 keV in the inner 12 × 12, so each ring is compared with its own spectrum (rings do not depend on how the flood map is turned) |
+| 4 one scale | one fit on all crystals' windows at once gives k and the resolution sigma(E) = a √(662 keV × E). The systematic error is how much k moves with the margin (1.5, 3), the upper end (900, 1100 keV), one spectrum for all rings, or sigma/E constant; these shifts are added in quadrature | |
+| 5 stop candidates | L2 muonic's stop candidates, selected exactly as in [`../muonic_xray`](../muonic_xray/) (imported from it). Four-corner events get E = k × f × s. Events with a corner missing get k × (the sum of the corners present), with no crystal (f = 1): a lower limit | |
+
+The run-to-run check fits each run alone, every run in the windows of the highest threshold present. This matters
+because a window that starts above the hump moves k by itself (about −2 % at twice the threshold).
+
+```bash
+cd SJTU_TOFmeter/DAQ_YY
+python3 L3/lyso_energy/lyso_energy.py --multi 102-107 109-114    # -> combined/run00102-00114_12runs/L3/lyso_energy
+python3 L3/lyso_energy/lyso_energy.py /data/data/jiancheng/DAQ_yy_data/raw/run00113   # -> run00113/L3/lyso_energy
+```
+
+`--multi 102-114` gives the same result: a run without data (run 108, an empty `.dat`) is left out, as in
+`scripts/combine_run_analysis.sh`.
+
+**Options**
+
+| Option | Default | What it sets |
+|---|---|---|
+| `--margin` | 2 | where each window starts, in units of the turn-on |
+| `--e-range` | 150 1000 | the windows' lowest start and their upper end, keV |
+| `--min-events` | 200 | events a crystal needs in its window for its own factor |
+| `--sim` | `lyso20_concept` run | the Lu-176 decays |
+| `--muonic` | the same runs' L2 muonic | another L2 muonic folder |
+| `--out` | see below | the output folder |
+
+**Needs**
+
+- each run's `LYSO/pqrs/lyso_events.root` ([`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) 1.1.0 or
+  later) and its `.conf` (the thresholds);
+- for step 5, the L2 muonic results of the same runs. Without them, steps 1–4 still run.
+
+Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 GiB for 12 runs.
+
+**Outputs** (in `runNNNNN/L3/lyso_energy` or `combined/runAAAAA-BBBBB/L3/lyso_energy`):
+
+- `lyso_energy_summary.txt`: the steps, the runs, the scale, and every stop candidate in keV.
+- `lyso_calibration.json`: k, its errors, the resolution and the 400 crystal factors, with the formula.
+- `crystals.csv`: per crystal, its share, window, k_c and factor, and how the factor was found.
+- `stop_candidates_kev.csv`: the stop candidates' prompt LYSO events in keV.
+- `plots/`, one plot per file:
+  - `lyso_spectrum_raw`: s of every four-corner event, as measured;
+  - `crystal_window`: where each crystal's window starts, in keV;
+  - `crystal_factors`: the factors f, with the crystals that are not measured left blank;
+  - `lu176_fit`: the events in the windows against the fitted simulation, and their ratio;
+  - `lyso_spectrum_kev`: every four-corner event in keV;
+  - `stop_spectrum_kev`: the stop candidates' four-corner events in keV;
+  - `stop_spectrum_missing_corners_kev`: their events with a corner missing;
+  - `stop_spectrum_all_kev`: every prompt event of the stop candidates, four corners or not (the four-corner ones
+    also as a line). The stop spectra have bins of one round width (at least 20 keV, at most 80 bins: 100 keV for
+    runs 102–118 together); an Al K line (σ ≈ 24 keV) then lies in one or two bins.
+
+**First result** (2026-12-11, runs 102–107 and 109–114, 12 runs, 3.7 h of LYSO data)
+
+- **Events:** 2,123,312 of the 10,843,412 LYSO events have all four corners (19.6 %; 24.5 % at 100 ADC, 6 % at
+  200 ADC).
+- **Scale:** k = 2.162e-3 keV per ADC × ns ± 1.1 % for a typical inner crystal, i.e. 1 keV = 463 ADC × ns.
+- **Resolution:** sigma/E = 5.2 % at 662 keV; that is sigma = 25 keV at Al K-alpha, 346.8 keV.
+- **Fit quality:** the simulated shape matches the data within a few % per 10-keV bin from 280 to 1000 keV,
+  shoulder near 450 keV and peak above 600 keV included (chi2/ndf 655/72 with 1.07 million events).
+- **Crystal factors:** 325 of 400 crystals have their own factor (10–90 %: 0.88–1.05). 64 of the 76 outermost
+  crystals take their ring's median, because at 100 ADC their window starts above the hump.
+- **Runs:** runs 109–114 agree with each other within 1 %. Runs 103 and 105 (200 ADC, Dec 10) come out 1.3 % and
+  2.8 % lower.
+- **Stop candidates:** 2637, of which 20 have a prompt LYSO event and 10 of those have all four corners. All 10 are
+  1.8–3.5 MeV, muon-sized: the muons that went through the panel have a median of 2.6 MeV. None lies within 2 sigma
+  of Al K-alpha (297–397 keV), where Lu-176 by chance would give 0.0006.
+
+**Limits**
+
+- **Range of the check:** the scale is checked only from ~280 to 1000 keV. Muon-sized energies rely on the panel
+  staying linear (the SiPMs may saturate).
+- **The simulated shape:** k rests on the simulated shape, i.e. Geant4's Lu-176 electron spectrum and the panel's
+  geometry. The 1.1 % systematic error does not cover a wrong shape.
+- **The outermost ring:** most of its factors are not measured. A lower LYSO threshold (50 ADC halves the window
+  start) would measure them.
+- **Why this is in L3:** [`../README.md`](../README.md) keeps detector constants out of L3. This analysis measures
+  one, and it sits in L3 by choice (2026-12-11), next to the stop candidates it is applied to.

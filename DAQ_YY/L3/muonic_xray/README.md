@@ -1,0 +1,47 @@
+# Muonic X-rays from the Al block in the LYSO panel (L3)
+
+A negative muon that stops in the Al block is caught by an Al atom and falls to the atom's ground state within
+~1e-13 s, sending out muonic X-rays at once (Al K-alpha 347 keV, K-beta 413 keV, L lines ~66 keV). The LYSO panel
+2 cm under the block can catch them at the time of the muon. [`muonic_xray.py`](muonic_xray.py) makes the LYSO
+spectrum of the stopped-muon candidates only.
+
+It reads only L2 muonic's results ([`../../L2/muonic`](../../L2/muonic/): `muonic.root`), which carry everything:
+
+| Step | Rule | Made in |
+|---|---|---|
+| clear single track | one particle in the top and in the middle layer (one two-end hit, or two neighbouring paddles hit together), both points inside their paddles | L2 muonic (`clean`) |
+| passes the Al block | the straight line through the top and middle points has a path in the block (`into`) and meets the bottom layer inside its edges (`accepted`): a muon that went on would cross the bottom layer | L2 muonic |
+| stopped | no hit at all (either end, any paddle) in the bottom layer (`vetoed`) | L2 muonic |
+| LYSO at the same time | a LYSO event in the prompt window, t_LYSO − t_middle = board-8 offset ± 3 σ (20.7–40.7 ns for runs 102–107) | L2 muonic |
+| position | the event's crystal on the flood map (row, column; its centre in the panel's own frame) from the setup's crystal ID map ([`setups/<setup>_lyso_id_map.csv`](../../setups/README.md#lyso-crystal-id-map)); crystal 0 = no crystal spot there (the panel's corners and outer rings). Without an ID map: the run's own crystal map, or that of all the runs given for a run with too few LYSO events | [`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) |
+| energy | s = P + Q + R + S as measured (ADC × ns): no crystal gain correction and no keV calibration yet (the user's choice, 2026-12-11) | pqrs_area.py |
+
+Events with all four corners (each once, a clean pulse) go into the spectrum. Events with a corner missing or bad
+have no flood-map position and a sum that is too low; they are shown apart.
+
+```bash
+cd SJTU_TOFmeter/DAQ_YY
+python3 scripts/pqrs_area.py 102-107                          # LYSO events and their crystals
+python3 L2/muonic/muonic_select.py --multi 102-107            # stop selection, LYSO matching
+python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # -> combined/run00102-00107/L3/muonic_xray
+```
+
+One run from its raw data through every step (L0, L1, LYSO, L2 muonic, this L3, then L2 muons), one after the other:
+`sh scripts/single_run_analysis.sh /data/data/jiancheng/DAQ_yy_data/raw/run00110` (options at the top of the script).
+Several runs together, making only what is missing: `sh scripts/combine_run_analysis.sh 109-118`.
+The same stop candidates in keV, with the panel's own Lu-176 as the energy scale: [`../lyso_energy`](../lyso_energy/).
+
+Outputs: `muonic_xray_summary.txt` (the selection step by step, the LYSO's live share, the chance expectation,
+every stop candidate with a prompt LYSO event), `stop_lyso_events.csv` (the same events, all columns) and one plot
+per file in `plots/`: `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all` (every
+prompt event with a charge, four corners or not; the four-corner ones also as a line), `stop_crystals` (where the
+four-corner events hit the 20 x 20 panel, each labelled with run, event and s up to 6 events, beyond that a count
+per crystal; the crystal map is rough, see `LYSO/pqrs/summary.txt`).
+
+First result (runs 102–107, 42 min, 2026-12-11): 487 stop candidates, 7 with a prompt LYSO event (0.012 expected
+by chance), 1 with all four corners: run 105 event 18338, s = 1,287,853 ADC × ns in crystal 400 (the P corner). The
+line crosses the panel and the signal is muon-sized (muons that went through the panel: median 1,186,073), so it is
+most likely a muon that went on through the block and the panel and that the bottom layer missed. Of the 6 others, 4
+are muon-sized too, 1 is 312,573 ADC × ns (corners Q and R only), 2 have no charge. No muonic X-ray yet: the LYSO
+was live for only 5.4 % of the muons crossing it (board 8 busy 85–99 %), and only 0–21 % of its events have all
+four corners (run 102: 36 of 190,000; runs 103 and 105: 6 %; run 107: 21 %).

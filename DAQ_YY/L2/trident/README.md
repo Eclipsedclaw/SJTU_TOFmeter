@@ -8,7 +8,7 @@ run information and pulses for the pages) and never changes them.
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY/L2/trident
-python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/run00073      # a run with L1 results
+python3 run_trident.py /data/data/jiancheng/DAQ_yy_data/raw/run00073      # a run with L1 results
 python3 run_trident.py --multi 73-76                                   # several runs as one data set
 ```
 
@@ -50,7 +50,7 @@ One-end hits are counted (`n_one_<layer>`) but not used. Each event goes into on
 
 | Class | What it is | |
 |---|---|---|
-| `pileup` | the hits, sorted by time, have a gap > 5 ns: two or more time groups, particles at unrelated times | rejected |
+| `late_hit` (was `pileup` until 2026-12-12) | the hits, sorted by time, have a gap > 5 ns: two or more time groups. Far more than unrelated particles give by chance (run 118: 11 against 0.06), so mostly slow particles or a paddle with poor timing (L1: P22, P11 in runs 102–118) | rejected |
 | `single` | one two-end hit in every layer with a hit: a single muon | rejected |
 | `dense` | one hit per layer, but ≥ 2.5 MIP in every layer: several particles in one paddle per layer (34 % of the simulated tridents) | **kept** |
 | `edge` | two neighbouring hits in one layer, one hit elsewhere, and one muon could have made them (the three tests below) | rejected |
@@ -64,7 +64,7 @@ if all three tests pass:
    point.
 3. **Slope:** the track's slope across the two paddles reaches gap / thickness (0.2 / 0.6 = 0.33),
    within 2× its error. A muon must be this inclined to pass from one paddle into the other. The slope
-   comes from the boundary between the two paddles and the other layer's hit.
+   comes from the boundary between the two paddles and the hit of the farthest other layer.
 
 **Settings** (`--set NAME=VALUE`, written into `trident.root` and the summary):
 
@@ -84,37 +84,37 @@ if all three tests pass:
 |---|---|---|
 | 1 | [`trident_select.py`](trident_select.py) | `trident.root`: tree `events` (one row per track event: class, hits per layer, signals, spreads, the edge tests, the track's angles), tree `hits` (its two-end hits as measured), `info` (settings, cut flow, the runs' L0 and L1 folders); `selection_summary.txt` |
 | 2 | [`trident_plots.py`](trident_plots.py) | `plots/`, one plot per file (below) |
-| 3 | [`trident_pages.py`](trident_pages.py) | `event_displays/<group>/event_<n>.png`: the event page ([`../../common/event_display.py`](../../common/event_display.py)) with the class, pattern and signals in its title; groups `dense_1+1`, `candidate_<pattern>` (the 8 most frequent patterns), `candidate_other`, `rejected_edge`, `rejected_pileup`; `pages.txt` lists every page with its numbers. And `event_displays/examples/NN_<line>_<k>_event_<n>.png`: 3 examples per line of the cut flow (the first events of the run that show what the line adds; pileup: the clearest; line 1: the kinds of events without a track that L0 keeps (side-by-side hits in one layer; both layers at one end only; a two-end hit in one layer and one end in the other), on a page without a track; line 8: one failing each edge test), `examples.txt` says why each was chosen (`--examples-only`: only these) |
+| 3 | [`trident_pages.py`](trident_pages.py) | `event_displays/<group>/event_<n>.png`: the event page ([`../../common/event_display.py`](../../common/event_display.py)) with the class, pattern and signals in its title; groups `dense_1+1`, `candidate_<pattern>` (the 8 most frequent patterns), `candidate_other`, `rejected_edge`, `rejected_late_hit`; `pages.txt` lists every page with its numbers. And `event_displays/examples/NN_<line>_<k>_event_<n>.png`: 3 examples per line of the cut flow (the first events of the run that show what the line adds; late_hit: the clearest; line 1: the kinds of events without a track that L0 keeps (side-by-side hits in one layer; both layers at one end only; a two-end hit in one layer and one end in the other), on a page without a track; line 8: one failing each edge test), `examples.txt` says why each was chosen (`--examples-only`: only these) |
 
 [`run_trident.py`](run_trident.py) runs the three (`--from 2`: plots and pages again; `--pages N`,
-`--all-pages`, `--no-waveforms`). A **pattern** is the number of two-end hits per layer, top first:
+`--all-pages`, `--waveforms`: also a waveform page per event page). A **pattern** is the number of two-end hits per layer, top first:
 `1+2` = one in the top layer, two in the middle layer.
 
 | Plot | Shows |
 |---|---|
 | `cut_flow` | the classes and their events, kept and rejected, per hour |
-| `multiplicity_top_middle` | two-end hits per layer in all track events |
-| `time_in_layer` | time between two hits of one layer, against the chance level of unrelated hits |
+| `multiplicity_<a>_<b>` | two-end hits per layer in all track events, one plot per pair of layers (0 = no hit in that layer) |
+| `time_in_layer` | time between two hits of one layer, against the chance level of unrelated hits; the hits of paddles with poor timing (L1) left out |
 | `edge_test` | the three edge tests on the events with two neighbouring hits in a layer |
-| `layer_signals` | the summed signal of each layer, top against middle, one dot per event, by class |
+| `layer_signals` | the summed signal of each layer, top against middle, one dot per event, by class; events without a hit in a layer at "no hit" |
 | `hit_signals` | each hit's signal: single muons against the kept events' hits |
 | `paddle_pairs_<layer>` | which paddles of a layer fire together in the candidates (a crosstalk pair would stand out) |
-| `spread` | how far apart the hits of a layer lie, top against middle: hits from a point above spread wider below |
+| `spread` | how far apart the hits of a layer lie, top against middle, in the candidates with hits in both; the two layers' paddles cross, so the two spreads are along different directions |
 | `patterns` | the kept events by pattern, hits side by side or apart |
-| `kept_vs_time` | kept events per 10 minutes against the single muons (bursts would point to noise) |
+| `kept_vs_time` | kept events over the run (at least 10 time bins) against the single muons (bursts would point to noise) |
 
 ## First look: run 73 (2026-11-26, 2 h, 18 paddles)
 
 | | Events | Per hour |
 |---|---|---|
 | Track events | 38 639 | 19 320 |
-| Pileup (rejected) | 11 (0.26 expected by chance) | 5.5 |
+| Pileup (now `late_hit`, rejected) | 11 (0.26 expected by chance) | 5.5 |
 | Single muons (rejected) | 34 811 | 17 406 |
 | Dense (kept) | 93 | 47 |
 | Edge doubles (rejected) | 179 | 90 |
 | Candidates (kept) | 3 545 | 1 773 |
 
-- **Unrelated muons (pileup) hardly matter.** The hits of one layer come within ~1 ns of each other
+- **Unrelated muons hardly matter** (the `late_hit` class is mostly something else, see above). The hits of one layer come within ~1 ns of each other
   (robust σ 416 ps), and random hits would add only ~0.25 events in 2 h.
 - **Most neighbour pairs are not one muon.** Of the 1320 events with two neighbouring hits in a layer,
   only 22 % carry ≤ 2 MIP. The rest carry ~2.5 MIP (two particles, e.g. a muon and a knock-on electron
@@ -137,8 +137,9 @@ stop) or the simulation of this setup's own surroundings.
 - Since the L0–L3 levels (2026-12-03) L0 keeps only the track events: a lone hit in one layer (most events)
   is no longer in `l0.root`, so example line 1 shows the no-track events L0 keeps; the counts of all events
   come from L0's run information. Run 73's cut flow is the same as before, event for event.
-- The pages read the waveforms one record at a time (`event_display.RawRecords`): memory stays at ~1.5 GB
-  for any number of pages. Kept open, the 36 raw channel trees grew ~50 MB a page.
+- The waveform pages (`--waveforms`, off by default since 2026-12-11) read the waveforms one record at a time
+  (`event_display.RawRecords`): memory stays at ~1.5 GB for any number of pages. Kept open, the 36 raw channel
+  trees grew ~50 MB a page.
 - The trident rate and the spread of the three muons depend on the material above the top layer. The
   simulation has 10 cm of lead and 1 cm of steel 20–30 cm above it. Per gram of material, tridents go
   with Z²/A: about 5 times more in lead than in concrete or aluminium.

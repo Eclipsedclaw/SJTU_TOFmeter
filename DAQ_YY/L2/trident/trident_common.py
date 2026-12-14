@@ -39,12 +39,14 @@ SETTINGS = {
     "edge_slope_nsigma": 2.0,   # edge double: the track's slope across them reaches gap / thickness (needed to
                                 # pass from one paddle into the other) within this x its error
     "pages_per_group": 20,      # trident_pages.py: event pages per kept class and pattern
-    "pages_rejected": 5,        # trident_pages.py: event pages per rejected class (pileup, edge), to check them
+    "pages_rejected": 5,        # trident_pages.py: event pages per rejected class (late_hit, edge), to check them
 }
 
 # The classes, in the order the selection takes them: (code, name, kept, what it is)
 CLASSES = [
-    (0, "pileup", False, "the two-end hits fall into separate time groups: particles at unrelated times"),
+    (0, "late_hit", False, "the two-end hits fall into separate time groups (a gap > pileup_gap_ns): a late hit; far "
+                           "more than unrelated particles give by chance, so mostly slow particles or a paddle "
+                           "with poor timing (L1)"),
     (1, "single", False, "one two-end hit in every layer with a hit, the signal of one muon"),
     (2, "dense", True, "one two-end hit in every layer with a hit, at least dense_min_mip in every one: "
                        "several particles in one paddle per layer?"),
@@ -57,7 +59,7 @@ CODE = {name: code for code, name, _, _ in CLASSES}
 NAME = {code: name for code, name, _, _ in CLASSES}
 KEPT = {code for code, _, kept, _ in CLASSES if kept}
 CLASS_COLOR = {"candidate": mc.CATEGORICAL[0], "dense": mc.CATEGORICAL[1], "edge": mc.CATEGORICAL[2],
-               "pileup": mc.CATEGORICAL[3], "single": mc.MUTED}
+               "late_hit": mc.CATEGORICAL[3], "single": mc.MUTED}
 
 # bits of edge_flags: which edge-double conditions an event with the edge topology meets
 EDGE_NEIGHBOURS, EDGE_SAME_U, EDGE_SIGNAL, EDGE_SLOPE = 1, 2, 4, 8
@@ -95,7 +97,7 @@ def find_run(path):
     if os.path.isdir(p) and os.path.isfile(os.path.join(p, SELECT_FILE)):      # a trident folder: its first run
         info = mc.read_info(os.path.join(p, SELECT_FILE))
         if info.get("runs"):
-            return info["runs"][0]
+            return mc.current_path(info["runs"][0])
     run = mc.run_folder_of(p) if os.path.isdir(p) else None
     run = run or (p if os.path.isdir(p) else mc.run_files(p).folder)
     if not mc.done(run, "L1"):
@@ -104,7 +106,7 @@ def find_run(path):
 
 
 def default_out(run):
-    """Where the trident results of one run go: runNNNNN/L2/trident (runNNNNN_L2/trident beside a run folder that
+    """Where the trident results of one run go: runNNNNN/L2/trident (runNNNNN_analysis/L2/trident beside a run folder that
     cannot be written)."""
     return os.path.join(mc.level_of(run, "L2"), KIND)
 

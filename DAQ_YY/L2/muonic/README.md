@@ -1,0 +1,70 @@
+# Muons that stop in the Al block (L2)
+
+From 2026-12-10 the three-layer setup has a 20 x 20 x 4 cm Al block right under the middle layer's support
+plate, and the LYSO panel (20 x 20 pixels, PQRS readout on board 8) 2 cm under the block. A negative muon that
+stops in the block is caught by an Al atom and sends out muonic X-rays within ~1e-13 s (Al K-alpha 347 keV,
+K-beta 413 keV, L lines ~66 keV); then it decays (0.86 µs, 39 %) or is captured by the nucleus. A positive muon
+just decays (2.2 µs). [`muonic_select.py`](muonic_select.py) looks for these stops.
+
+A muon stops in the block only if it is slow when it gets there:
+
+| Energy at the block | Speed β | Later than light over the 30 cm top → middle | Signal in a paddle vs a fast muon | Range in Al |
+|---|---|---|---|---|
+| 10 MeV | 0.41 | 1460 ps | 3.9 x | 0.3 cm |
+| 20 MeV | 0.54 | 850 ps | 2.4 x | 1.1 cm |
+| 30 MeV | 0.63 | 600 ps | 1.9 x | 2.3 cm |
+| 40 MeV | 0.69 | 450 ps | 1.6 x | 3.6 cm |
+| 45 MeV | 0.71 | 400 ps | 1.5 x | 4.4 cm (goes through) |
+| 1 GeV | 0.995 | 5 ps | 1 x | metres |
+
+(Bethe formula and the continuous-slowing-down range; for orientation only, nothing of it is used on the data.)
+
+So a stopped muon has: hits in the top and middle layers, a line through them that enters the block, **no hit in
+the bottom layer** although the line points into it, a **big signal** in the middle layer (≥ 1.6 x a fast
+muon's), it **arrives late** (≥ 400 ps; the timing resolution is ~310 ps), maybe a **LYSO event at the same
+time** (the X-rays), and **a later hit** (100 ns – 10 µs) when its decay electron crosses the middle layer just
+above.
+
+| Step | Rule (defaults) |
+|---|---|
+| tracks | L1's hits fitted as L2 muons fits them ([`../../common/tracking.py`](../../common/tracking.py)); one particle in the top and in the middle layer, both points inside their paddles |
+| line | through the top and middle points only, so tracks with and without a bottom hit are treated alike; its error at any height from the points' errors |
+| accepted | the line meets the bottom layer inside its edges (`--bottom-sigma` 0; more: that many of its own errors inside) |
+| into / control | the line has a path in the block / meets the block's top face > `--outside-cm` (2 cm) beyond its edge |
+| veto | no hit at all (either end, any paddle) in the bottom layer in the event |
+| expected | for a subset (heavy, late, ...) of a sample (into the block / control): the vetoed share of *all* the sample's tracks in the same bin of distance to the bottom layer's edge, so geometry and the layer's inefficiency cancel; per threshold group (runs with the same thresholds). Stops make heavy/late tracks *into the block* lose their bottom hit more often; the control shows what slow-looking tracks do anyway, so the block's own stops = excess per track into the block − that of the control |
+| heavy / late | middle signal ≥ `--heavy-mip` (1.6) muon peaks / dt > `--late-sigma` (2) x the early width of its paddle pair's fast muons |
+| LYSO | the run's PQRS events ([`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py)) on L0's time axis; the board-8 offset from the peak of t_LYSO − t_middle of all tracks; the prompt event's signal, corners and crystal on the flood map (row, column, its centre in the panel's own frame) go into `muonic.root` for [`../../L3/muonic_xray`](../../L3/muonic_xray/) |
+| delayed | every hit of L0 (also one-layer events: needs `../../L0/run_l0.py --keep-work`) 100 ns – `--delayed-us` (10 µs) after the track, per layer, with the chance level; two-end hits (a particle crossed the paddle) are counted apart, since one-end hits are mostly noise and afterpulses |
+
+No speed of light, MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as
+measured.
+
+```bash
+cd SJTU_TOFmeter/DAQ_YY
+python3 L0/run_l0.py --multi 102-107 --jobs 6 --keep-work     # keeps every hit (work/), for the delayed hits
+python3 L1/run_l1.py 105                                      # L1; short runs with a long run's constants:
+python3 L1/run_l1.py 107 --calibration /data/data/jiancheng/DAQ_yy_data/raw/run00105/L1/calibration.json
+python3 scripts/pqrs_area.py 102-107                          # the LYSO events and their crystals
+python3 L2/muonic/muonic_select.py --multi 102-107            # -> combined/run00102-00107/L2/muonic
+python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # the stops' LYSO spectrum -> .../L3/muonic_xray
+```
+
+Outputs: `muonic_summary.txt` (the runs, the selection step by step, the vetoed tracks against the control's
+expectation for all / heavy / late tracks, the LYSO offset and live share, the delayed hits, the candidates),
+`candidates.csv` (every stop candidate), `muonic.root` (every kept track with the numbers above) and one plot per
+file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`, `delayed_hits`,
+`lyso_time_offset`, `lyso_muon_signal`.
+
+First look (runs 102–107, 42 min, 2026-12-10): 2020 tracks into the block, 487 without a bottom hit. In runs
+105–107, heavy-or-late tracks into the block lose their bottom hit +9.5 ± 3.3 % more often than all tracks there,
+but the control shows the same (+9.1 ± 6.5 %), so no block-specific stop signal yet (+0.4 ± 7.3 %). Best single
+candidate: run 107 event 35358 (1.84 muon peaks, 578 ps late, 4.4 cm into the block, two-end hits in two middle
+paddles 1.34 µs later). The LYSO saw none of the slow ones.
+
+Limits (runs 102–107): each paddle layer misses ~10 % of the muons that cross it (gaps between the 4 cm paddles),
+so most tracks without a bottom hit simply slipped through the bottom layer; runs 102–104 ran at 1000 ADC
+thresholds, where 46 % of the tracks into the block have no bottom hit (23 % at 600/400/400): a much weaker veto
+there. Board 8 was busy 85–99 % of the time,
+so the LYSO saw a prompt event for only ~5 % of the muons crossing it, and would see ~1 stop in 20 even when an
+X-ray reaches it.

@@ -8,15 +8,16 @@ Runs the steps one after the other on runs that have their L1 (../../L1/run_l1.p
                          flight, 1/beta as measured; the toy expectation of rates and angles; the
                          channel-map check -> tracks.root, tracks_summary.txt
     2 muon_plots.py      zenith and azimuth against the toy, time of flight, beta, energy deposit, tracks
-                         per paddle pair, tA - tB of the tracks' hits, tracks in 3D -> plots/, muons_summary.txt
+                         per paddle pair, tracks in 3D -> plots/, muons_summary.txt
     3 event_display.py   pictures of the first 10 tracks and 5 with several paddles of one layer (of the
-                         first run) -> event_displays/
+                         first run): TOP view, two side views and 3D view -> event_displays/ (--waveforms:
+                         also each one's waveforms and hit table, event_<n>_waveforms.png)
     4 run_correction.py  the detector's effects taken out, without forcing any track: ECP and ESC (each
                          paddle's edges) and the Bayesian fit of the measurement (resolutions, true densities,
                          cable constants, the unfolded 1/beta spectrum), tested on Geant4 tracks with truth
                          -> correction/ (corrected.root, track_correction_summary.txt, plots/); the long step
                          (a 2-hour run ~1 h, 16 runs ~5 h with 6 processes)
-Output: runNNNNN/L2/muons for one run (runNNNNN_L2/muons beside a run folder that cannot be written),
+Output: runNNNNN/L2/muons for one run (runNNNNN_analysis/L2/muons beside a run folder that cannot be written),
 <data>/combined/runAAAAA-BBBBB/L2/muons for several (runs.txt beside: column run = a run's line, from 0).
 
 Usage:
@@ -61,6 +62,8 @@ def main():
     ap.add_argument("--toy-muons", type=int, default=None, help="Toy muons per layer (default: setup [flux])")
     ap.add_argument("--events", type=int, default=10, help="Event pages of the first N tracks (default 10, 0: none)")
     ap.add_argument("--all-events", action="store_true", help="Event pages of every track (a 2-hour run: ~35 000)")
+    ap.add_argument("--waveforms", action="store_true",
+                    help="Step 3: also a waveform page per event page (event_<n>_waveforms.png; needs the raw files)")
     ap.add_argument("--jobs", type=int, default=4, help="Step 4: parallel processes, one thread each (default 4, "
                                                         "at most 90 %% of the cores)")
     ap.add_argument("--sim", default=cd.DEFAULT_SIM, help="Step 4: Geant4 slow_muon_tof folder for the test with truth")
@@ -79,13 +82,19 @@ def main():
     if args.start <= 3 <= args.stop and (args.events > 0 or args.all_events):
         mc.run_step(3, "event pages (event_display.py)" + (", every track" if args.all_events else ""),
                     event_display.run, out, first=None if args.all_events else args.events, setup_path=args.setup,
-                    several=0 if args.all_events else 5)
-    if args.start <= 4 <= args.stop:
+                    several=0 if args.all_events else 5, waveforms=args.waveforms)
+    step4 = args.start <= 4 <= args.stop
+    if step4:
+        n_layers = len(mc.setup_of(out, args.setup).layers)
+        if n_layers != 2:                    # the correction is built for two layers (correction_data.layer_names)
+            print(f"\n==== step 4 skipped: the correction needs exactly two layers; this setup has {n_layers}")
+            step4 = False
+    if step4:
         mc.run_step(4, "the correction: ECP, ESC, Bayesian fit (run_correction.py)", run_correction.run, out,
                     sim=args.sim, no_sim=args.no_sim, jobs=args.jobs, seed=args.seed, first=args.first)
     print(f"\nDone in {mc.clock(time.monotonic() - start)}. Results in {out}")
     print(f"Start with {os.path.join(out, 'muons_summary.txt')}"
-          + (f" and {os.path.join(out, cd.KIND, run_correction.SUMMARY_FILE)}" if args.stop >= 4 else ""))
+          + (f" and {os.path.join(out, cd.KIND, run_correction.SUMMARY_FILE)}" if step4 else ""))
 
 
 if __name__ == "__main__":

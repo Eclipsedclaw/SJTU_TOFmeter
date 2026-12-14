@@ -8,7 +8,7 @@ step 4 is the correction. It works on one run, or on several runs as one data se
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY/L2/muons
-python3 run_muons.py /data/data/jiancheng/DAQ_yy_data/run00073            # one run: run00073/L2/muons
+python3 run_muons.py /data/data/jiancheng/DAQ_yy_data/raw/run00073            # one run: run00073/L2/muons
 python3 run_muons.py --multi 73-76 78-90 --jobs 6                         # 16 runs as one data set
 python3 run_muons.py --multi 73-90 --to 3                                 # without the correction (minutes)
 python3 run_muons.py RUN --from 4 --no-sim                                # the correction alone, without the
@@ -16,16 +16,16 @@ python3 run_muons.py RUN --from 4 --no-sim                                # the 
 python3 run_muons.py RUN --from 3 --events 30                             # pictures of the first 30 tracks
 ```
 
-Output: `runNNNNN/L2/muons/` for one run (`runNNNNN_L2/muons/` beside a run folder that cannot be written);
+Output: `runNNNNN/L2/muons/` for one run (`runNNNNN_analysis/L2/muons/` beside a run folder that cannot be written);
 `DAQ_yy_data/combined/runAAAAA-BBBBB/L2/muons/` for several (runs.txt in `combined/runAAAAA-BBBBB/` lists the runs;
 the column `run` = a run's line, from 0). Numbers in the run list are skipped if no run has them
 (`--multi 73-90` = the runs that exist). Every run must have its L1 results.
 
 | Step | Script | Writes | What it does |
 |---|---|---|---|
-| 1 | [`tracks.py`](tracks.py) | `tracks.root`, `tracks_summary.txt`, `mean_calibration.json` | One point per layer from L1's hits (neighbouring paddles within 5 ns merged, weighted by their signal; else the biggest group), straight lines x(z), y(z) weighted by 1/σ², zenith ± error, azimuth, path, time of flight, 1/β (no time offsets applied); the toy cosmic muons through the setup (expected rates and angles), tracks per paddle pair against it, the channel-map check |
+| 1 | [`tracks.py`](tracks.py) | `tracks.root`, `tracks_summary.txt`, `mean_calibration.json` | One point per layer from L1's hits (neighbouring paddles within 5 ns merged, weighted by their signal; hits not side by side: with three layers the group giving the smallest track-fit χ², with two the biggest group), straight lines x(z), y(z) weighted by 1/σ², zenith ± error, azimuth, path, time of flight, 1/β (no time offsets applied); the toy cosmic muons through the setup (expected rates and angles), tracks per paddle pair against it, the channel-map check |
 | 2 | [`muon_plots.py`](muon_plots.py) | `plots/`, `muons_summary.txt` | The muon plots below, one per file, and the summary |
-| 3 | [`../../common/event_display.py`](../../common/event_display.py) | `event_displays/` | One page per track (views, readout heights, info table, waveforms with the edge fits) for the first 10 tracks and 5 with several paddles of one layer, of the first run (several runs: `runNNNNN_event_<n>.png`) |
+| 3 | [`../../common/event_display.py`](../../common/event_display.py) | `event_displays/` | One page per track for the first 10 tracks and 5 with several paddles of one layer, of the first run (several runs: `runNNNNN_event_<n>.png`): the TOP view, the side views from −y and from +x, and the 3D view (the setup as L0's `setup_3d.png`, with the Al block and LYSO, the paddles that fired and the track's arrow); readout boxes coloured by pulse height, the track's numbers in the title. `--waveforms`: also `event_<n>_waveforms.png` (the waveforms with the edge fits, the hit table) |
 | 4 | [`run_correction.py`](run_correction.py) | `correction/` | ECP, ESC and the Bayesian fit of the measurement (below); tested on Geant4 tracks with truth. The long step: a 2-hour run ~1 h, 16 runs ~5 h with 6 processes |
 
 The track fit itself is in [`../../common/tracking.py`](../../common/tracking.py) (the trident search and the slow
@@ -45,18 +45,19 @@ reference values use the runs' calibrations averaged by their hits (`mean_calibr
 | Plot | Look for |
 |---|---|
 | `coincidences_<a>_<b>` | Tracks per paddle pair against the toy (cosmic muons, I₀ cos²θ, fully efficient paddles, the run time): their ratio is the pair's efficiency times the true over the assumed flux |
-| `track_tdiff` | tA − tB of every paddle for the single tracks (one two-end hit per layer), against the toy through both layers: the same shape and width means the timing works; not a flat box, a track must cross where the layers overlap |
-| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi, and `tracks_3d.gif`: the view turning once around); more than 40 000 tracks (several runs): a random sample of 40 000, said in the title |
+| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi); more than 40 000 tracks (several runs): a random sample of 40 000, said in the title |
 | `zenith`, `azimuth` | The tracks' angles against the toy (5° bins) |
 | `tof_residual` | Measured time of flight minus s/c, against the simulation of β = 1 with the measured resolution |
-| `beta` | β over its whole measured range; shaded where no particle going down can be (β > 1, β < 0) |
-| `energy_deposit` | The tracks' signal per paddle as measured (ADC) |
+| `beta` | β over its whole measured range; shaded where no particle going down can be (β > 1, β < 0); against the Geant4 lead scan ([`leadscan_compare.py`](leadscan_compare.py): EXPACS sea-level muons through the lab's lead, tracks built like the data's), each simulated flight time with the data's Gaussian timing error (bin probabilities), scaled to the data's tracks; the notes under the plot give the rate ratio and the shares at β > 1 and β < 0 |
+| `muon_energy` | Kinetic energy from each track's measured β, T = m_μ(1/√(1−β²) − 1), for the tracks at 0 < β < 1, as E·dJ/dE = dJ/d(ln E) in cm⁻² s⁻¹ (the flux per log-energy bin: tracks / (run time × A_eff × ln(E_high/E_low)); A_eff = area × acceptance from the toy, I₀ cos²θ and 100 % efficient paddles; no efficiencies, no time offsets, nothing else corrected), against the Geant4 lead scan ([`leadscan_compare.py`](leadscan_compare.py), absolute): its muons measured the same way (solid) and its input (dashed: the EXPACS sea-level muons it starts from, at the primary energy above the lead roof, a flux through the source plane; peaks near 3 GeV), to show the simulation's setup — what the lead roof and the setup do to these muons shows in the solid line; the notes are under the plot. The data peak near 70 MeV because the timing cannot tell fast muons apart; tracks measured at β ≥ 1 get no energy |
+| `muon_energy_dJdE` | The same spectra as `muon_energy` as dJ/dE in cm⁻² s⁻¹ GeV⁻¹ (tracks / (run time × A_eff × (E_high − E_low)), E in GeV): the flux per GeV, where the sea-level muons peak near 0.4 GeV instead of near 3 GeV |
+| `energy_deposit_<layer>` | The tracks' signal per paddle as measured (ADC), one plot per layer |
 | `energy_deposit_sim` | Simulation: the energy muons lose in the paddles (MeV, PDG Landau formula) |
 
 ## Reading the results
 
 - **Track points.** The setup's `[tracks] points` chooses the point a track goes through: `"measured"` (the default):
-  L1's position from tA − tB itself, its error the resolution σ, the same points as L1's hit maps; near an end the
+  L1's position from tA − tB itself, its error the resolution σ, the same points as L1's heat maps; near an end the
   point can lie beyond the paddle (run 59: 9.7 % of the tracks have such a point). `"inside"`: the best estimate
   given that the muon crossed inside (the measurement's Gaussian cut to the paddle). `tracks.root` keeps both.
   Step 4 is the full correction; `"inside"` is the simple one-hit version of it.
@@ -67,11 +68,20 @@ reference values use the runs' calibrations averaged by their hits (`mean_calibr
   crosses (and the other way round). The data's mean positions are fitted against the toy's as shift + slope × toy:
   slope +1 = the channel map is as the setup file says; −1 = one direction (the A/B cables) or one order is the
   other way round. It uses the timing and, independently, the light sharing.
-- **β.** β = path / (c × time of flight). The flight between the layers lasts ~1.1 ns and is measured with
-  σ ≈ 300 ps, so half the tracks come out at β > 1: not faster than light, but measured too fast (step 4 takes
+- **β.** β = path / (c × time of flight). The flight runs from the highest to the lowest hit layer: ~1.1 ns
+  between two neighbouring layers (30 cm), ~2.3 ns from top to bottom with three layers, measured with σ ≈ 330–370
+  ps (run 118), so half the tracks come out at β > 1: not faster than light, but measured too fast (step 4 takes
   that out). No time offsets are applied between the layers: the paddles' cable delays are unknown, and setting
   them from β = 1 would force the result.
-- **Energy and the track angle** (`energy_deposit`). The energy deposited in a slab grows with the path, 1/cos θ;
+- **Poor timing** (since 2026-12-12). L1 marks paddles whose times are late or wide (`timing_poor` in
+  `calibration.json`: a slow rising edge, or σ(tA − tB) above 1 ns by more than twice its error; runs 102–118: P22
+  and P11; several runs: a paddle poor in any of them counts in all, as a short run may not measure it). A track
+  whose highest or lowest used hit lies in such a paddle gets the flag POOR_TIME: its times stay as measured, but it
+  has no β and no muon energy, and the TOF, β and energy plots leave it out of the data and say how many. The
+  simulation of `leadscan_compare.py` and A_eff keep every paddle (an ideal detector, the user's choice 2026-12-12),
+  so data / simulation is lower by these tracks. Before this, P22's ~2.5 ns late edges put 86 % of its tracks at β < 0 (run 118:
+  β < 0 5.7 % of the tracks, now 0.8 %).
+- **Energy and the track angle** (`energy_deposit_<layer>`). The energy deposited in a slab grows with the path, 1/cos θ;
   the signal is shown as measured, and plots that correct for the angle say so.
 
 ## Known limitations of steps 1–3
@@ -80,8 +90,42 @@ reference values use the runs' calibrations averaged by their hits (`mean_calibr
   path lengths and β depend on them.
 - The toy has no efficiencies, no soft component and no building above the lab: measured / expected is the
   paddles' efficiency times the true over the assumed flux.
-- With two layers the track goes through both points, so nothing checks a single hit; a third layer would give a
-  χ² per track.
+- With two layers the track goes through both points, so nothing checks a single hit. With three layers each
+  track has a χ² (event pages: χ²/ndf); the bottom layer's height is the setup's value, not measured.
+
+## Against the lead scan simulation
+
+[`leadscan_compare.py`](leadscan_compare.py) compares the energy spectrum of an L2 muons folder with the Geant4
+lead scan of `SJTU_TOFmeter/simulation` at one roof thickness (default 10 cm, the lab's roof and walls; no
+building), its 60 mono-energetic runs weighted to the EXPACS sea-level muons as in `analysis/lead_after_spectrum.C`.
+Step 2 draws it as `muon_energy` (its `analyse()` and `plot()`); run by hand it adds the numbers:
+
+```bash
+python3 leadscan_compare.py /data/data/jiancheng/DAQ_yy_data/combined/run00073-00090_16runs/L2/muons
+python3 leadscan_compare.py FOLDER --scan /data/data/jiancheng/JC_local_data/leadscan_thick --lead 10
+```
+
+- **Simulated tracks built like the data's**: bars of the setup's layers (simulation stations 0 top, 1 middle,
+  2 bottom) above a threshold, the data's thresholds over their paddles' muon peaks (median, from the runs' `.conf`
+  and the calibration) times the simulated muon peak; the bars within the setup's event window
+  (`[events] window_ns`) of the first one; per layer the bar with the most energy; two layers or more make a track,
+  timed between the highest and the lowest. Three layers: between the middle and bottom layers the lab has a
+  20 x 20 x 4 cm Al block (and from 2026-12-10 the LYSO panel under it), the simulation a 1 cm Al target and a
+  Si/YSO stack; the simulation's bottom bars run along x, the lab's along y (the plot says so).
+- **Two lines, absolute**: the simulation measured like the data (simulated tracks per second over the same A_eff
+  as the data; its flight time with the data's Gaussian timing error, as bin probabilities, then the same β → T),
+  and, dashed, its input: the EXPACS muon flux through the source plane above the lead roof (zenith < 75°) at the
+  primary energy, each energy point's flux from its run tree spread evenly over its band — the simulation's setup;
+  the lead roof's effect shows in the measured line. The y axis is E·dJ/dE (cm⁻² s⁻¹; sea-level muons peak
+  near 3 GeV), and a second picture `_dJdE` shows dJ/dE (cm⁻² s⁻¹ GeV⁻¹, per bin over E_high − E_low in GeV;
+  the peak sits near 0.4 GeV); the notes are under the plot, wrapped at its width.
+- **Writes** `leadscan_compare/`: `plots/muon_energy_leadscan.png` and `muon_energy_leadscan_dJdE.png` (the same
+  pictures as `muon_energy` and `muon_energy_dJdE`), `muon_energy_leadscan.csv` (the three spectra per bin:
+  tracks, tracks per second, E·dJ/dE, dJ/dE),
+  `leadscan_compare_summary.txt` (rates, β classes with the simulation scaled to the data's tracks, the threshold
+  check with the lowest and highest paddle ratio, the scan's check run `leadspec_t<cm>.root`, and the shift of the
+  simulated flight times that gives the data's share at β ≥ 1: a diagnostic of a time offset in the data, applied
+  to nothing).
 
 ## Step 4: the correction (points beyond the paddle ends, speeds faster than light)
 
@@ -103,7 +147,7 @@ comparison, two fixed rules per paddle move the points near the ends instead: EC
 (edge square correction).
 
 ```bash
-python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/run00073/L2/muons   # data + simulation test (~1 h)
+python3 run_correction.py /data/data/jiancheng/DAQ_yy_data/raw/run00073/L2/muons   # data + simulation test (~1 h)
 python3 run_correction.py FOLDER --no-sim                                      # the data only
 python3 run_correction.py FOLDER --replot                                      # outputs again from fits.pkl (~30 s)
 python3 run_correction.py FOLDER --first 3000 --out /some/test/folder         # a quick test (~3 min)
@@ -190,7 +234,8 @@ The plots compare as measured, ECP and ESC; `tdiff_ecp_<paddle>` and `tdiff_esc_
 corrected, laid out like L1's `tdiff_resolution_<paddle>`. The unfolded priors and the map stay in `corrected.root`
 and the summary; the unfolded fit also gives the cable constants that ECP and ESC use for 1/β.
 
-The test on Geant4 tracks with known truth uses SJTU_TOFmeter `slow_muon_tof`, EXPACS spectrum + 60 cm of concrete.
+The test on Geant4 tracks with known truth uses SJTU_TOFmeter `slow_muon_tof`, EXPACS spectrum, no concrete above (`expacs_c0`: the building's effect is
+unknown; `--sim .../expacs_c60` for 60 cm of concrete).
 The tracks are blurred like the run:
 
 - each paddle's fitted resolution, attenuation, gain ratio and muon peak;

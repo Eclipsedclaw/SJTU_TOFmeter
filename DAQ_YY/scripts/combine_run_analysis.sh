@@ -1,0 +1,620 @@
+#!/usr/bin/env bash
+# combine_run_analysis.sh - several runs of the LYSO + TOF setup analysed together as one data set (the levels'
+# --multi). Results that exist are used as they are and not made again.
+#
+# Per run, only what the run does not have yet (one run after the other; the steps of single_run_analysis.sh):
+#   1  L0              L0/run_l0.py <run> --keep-work                if no L0/l0.root + summary        ~2 min a run
+#   2  L1              L1/run_l1.py <run>                            if no L1/l1.root + summary        ~2 min a run
+#   3  LYSO            scripts/pqrs_area.py <run>                    if no LYSO/pqrs/lyso_events.root  ~1 min a run
+# All the runs together, in <data>/combined/runAAAAA-BBBBB/ (first and last run; _<n>runs when runs in between are
+# left out), when the results are missing or older than what they are made from:
+#   4  L1 table        each run's L1 constants side by side (L1 not redone)    L1/constants_by_run.txt
+#   5  LYSO all runs   scripts/pqrs_area.py <runs> --combined-only             flood map, crystals of all the runs
+#   6  L2 muonic       L2/muonic/muonic_select.py --multi <runs>               stops in the Al block, LYSO match
+#   7  L3 muonic_xray  L3/muonic_xray/muonic_xray.py --multi <runs>            LYSO spectrum of the stop candidates
+#   8  L2 muons        L2/muons/run_muons.py --multi <runs> --to 3             tracks, angles, 1/beta, event pages
+# Times for runs 109-111 (3 x 30 min, everything per run there): steps 4-8 took 0:03, 2:08, 0:53, 0:08 and 2:07
+# (~5 min); they grow about in proportion to the runs (109-118: ~17 min). Step 5 keeps every run's LYSO records in
+# memory, ~0.25 GiB per million (2.3 GiB for 109-111, ~8 GiB for 109-118): the script estimates it first.
+#
+# Usage:
+#   sh combine_run_analysis.sh 109-118               # runs 109 to 118, steps 1-8
+#   sh combine_run_analysis.sh 102-107 109-118       # several pieces (runs without data, like 108, are left out)
+#   sh combine_run_analysis.sh 102,105,109-111       # single runs and pieces in one word (commas, no spaces)
+#   sh combine_run_analysis.sh 109-118 --to 7        # without L2 muons
+#   sh combine_run_analysis.sh 109-118 --force       # make the combined results (steps 4-8) again
+#   sh combine_run_analysis.sh 109-118 --dry-run     # show what exists and what would run; start nothing
+# <runs> as for --multi: numbers, ranges (109-118), comma lists (109,111-113), run folders or anything inside them.
+#
+# A run's L0, L1 and LYSO results are never made again once they are complete (to redo one: single_run_analysis.sh);
+# an L0 made without --keep-work (no L0/work/) gives no delayed hits in step 6 (a note says so). Steps 4-8 run when
+# their results are missing or older than one of their inputs (a run's L1 done again, ...), or with --force (after a
+# code change, which the file times do not show).
+# The script waits while the DAQ still records or converts a run (at most 1 h), and while single_run_analysis.sh
+# works on a run (at most 2 h). Before each step the memory is checked: at 85 % or more in use (step 5: with its own
+# estimate added) it stops. A run whose step 1-3 fails, whose raw data are not ready, or that another analysis holds
+# for 2 h is reported and left out: the combined steps go on with the other runs (at least 2; in the folder named
+# after them) and the script ends with exit code 4. With --from 4 or later, a run without the finished results the
+# combined steps read (4: L1; 5: raw data; 6: L0, L1, LYSO; 8: L0, L1) is left out the same way. A combined step that
+# fails stops it, with the command that goes on (what is finished is kept).
+# Log: combine_run_analysis.log in the combined folder (one line per step); the steps made for a run also get a line
+# in that run's single_run_analysis.log. Python: /usr/bin/python3 (or $PYTHON), one thread per step.
+
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"          # started with sh (dash): go on in bash
+set -u
+
+SELF=$(realpath -- "${BASH_SOURCE[0]}")
+DAQ=$(dirname -- "$(dirname -- "$SELF")")                   # .../DAQ_YY
+PY=${PYTHON:-/usr/bin/python3}
+ORIG=("$@")
+SHORT=("" "L0" "L1" "LYSO" "L1 table" "LYSO all runs" "L2 muonic" "L3 muonic_xray" "L2 muons")
+WHAT=("" "pulses, times, events" "calibration, physical hits" "P, Q, R, S charges, flood map, crystals"
+      "each run's L1 constants side by side" "flood map and crystals of all the runs together"
+      "stops in the Al block, LYSO match" "LYSO spectrum of the stop candidates" "tracks, angles, 1/beta, event pages")
+SUMMARY=("" "" "" "" L1/constants_by_run.txt LYSO/pqrs/summary.txt L2/muonic/muonic_summary.txt
+         L3/muonic_xray/muonic_xray_summary.txt L2/muons/muons_summary.txt)
+# plots no longer made (2026-12-11): removed before the step that made them, in a run (L0) or the combined folder
+RETIRED=("" "L0/plots/event_quality.png" "L1/plots/hitmap_*.png L1/plots/position_P*.png L1/plots/tdiff_vs_ratio_P*.png" "" "" "" "" "" "L2/muons/plots/track_tdiff.png L2/muons/plots/tracks_3d.gif")
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SELF"; }
+hms() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+in_range() { [ "$1" -ge "$FROM" ] && [ "$1" -le "$TO" ]; }
+
+# ---- options
+WORDS=() FROM=1 TO=8 DRY=0 FORCE=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --from|--to)
+            [ $# -ge 2 ] || die "$1 needs a step number (1-8)"
+            [[ $2 =~ ^[1-8]$ ]] || die "$1 $2: the steps are 1-8 (see --help)"
+            if [ "$1" = --from ]; then FROM=$2; else TO=$2; fi
+            shift 2 ;;
+        --force) FORCE=1; shift ;;
+        --dry-run) DRY=1; shift ;;
+        -*) die "unknown option $1 (see --help)" ;;
+        *) WORDS+=("$1"); shift ;;
+    esac
+done
+[ ${#WORDS[@]} -gt 0 ] || { usage; echo; die "give the runs, e.g. 109-118"; }
+[ "$FROM" -le "$TO" ] || die "--from $FROM comes after --to $TO"
+again() {                       # the command that goes on from step $1 (same runs and options)
+    local a=() i=0
+    while [ $i -lt ${#ORIG[@]} ]; do
+        case ${ORIG[$i]} in --from) i=$((i + 2)); continue ;; --dry-run) i=$((i + 1)); continue ;; esac
+        a+=("${ORIG[$i]}"); i=$((i + 1))
+    done
+    [ "$1" -gt 1 ] && a+=(--from "$1")
+    printf 'sh %q' "$SELF"; printf ' %q' "${a[@]}"; echo
+}
+
+# ---- Python with ROOT; one thread per step
+pycheck() { "$PY" -c 'import ROOT, numpy, scipy, matplotlib, tomllib' >/dev/null 2>&1; }
+if ! pycheck; then
+    if [ -f /opt/root/root_install/bin/thisroot.sh ]; then
+        set +u; . /opt/root/root_install/bin/thisroot.sh >/dev/null 2>&1; set -u
+    fi
+    pycheck || die "$PY cannot import ROOT, numpy, scipy, matplotlib and tomllib (needs Python 3.11+ with ROOT; or set PYTHON=...)"
+fi
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} NUMEXPR_NUM_THREADS=${NUMEXPR_NUM_THREADS:-1}
+export ROOT_HIST=0 PYTHONUNBUFFERED=1
+
+# ---- the runs (as --multi reads them), the runs without data, the combined folder, the words for the commands
+IFS= read -r -d '' FIND_RUNS <<'PYEOF'
+import glob, os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "common"))
+import muon_common as mc
+
+try:
+    found = mc.parse_runs(sys.argv[2:])
+except ValueError as err:
+    sys.exit(f"ERROR: {err}")
+there = mc.run_folders()                          # numbers of a range without a run folder (not taken yet?)
+absent = sorted({n for w in sys.argv[2:] for part in w.split(",")
+                 if re.fullmatch(r"\d+-\d+", part.strip())
+                 for n in range(int(part.split("-")[0]), int(part.split("-")[1]) + 1) if n not in there})
+if absent:
+    spans = [[absent[0], absent[0]]]
+    for n in absent[1:]:
+        if n == spans[-1][1] + 1:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    print("ABSENT\t" + ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in spans))
+runs = []
+for p in found:
+    f = mc.run_folder_of(p if os.path.isdir(p) else os.path.dirname(p))
+    if f is None or mc.run_number(f) is None:
+        sys.exit(f"ERROR: {p}: not a run folder (runNNNNN with root/ or dat/ inside), nor inside one")
+    if f not in runs:
+        runs.append(f)
+runs.sort(key=lambda f: (mc.run_number(f), f))
+keep, left = [], []
+for f in runs:
+    dats = glob.glob(os.path.join(f, "dat", "*.dat"))
+    if glob.glob(os.path.join(f, "root", "*.root")) or any(os.path.getsize(d) > 0 for d in dats):
+        keep.append(f)
+    else:
+        left.append(f"{os.path.basename(f)} (no data: no ROOT file, {'only empty .dat files' if dats else 'no .dat file'})")
+if len(keep) < 2:
+    sys.exit("ERROR: " + (f"only one run with data ({os.path.basename(keep[0])}): use single_run_analysis.sh"
+                          if keep else "no run with data") + ("; left out: " + ", ".join(left) if left else ""))
+for text in left:
+    print(f"LEFT\t{text}")
+for f in keep:
+    print(f"RUN\t{os.path.basename(f)}\t{f}")
+nums = [mc.run_number(f) for f in keep]           # the folder name: the rule of muon_common.combined_out
+first, last = min(nums), max(nums)
+name = f"run{first:05d}-{last:05d}" + ("" if len(set(nums)) == last - first + 1 else f"_{len(nums)}runs")
+root = os.path.dirname(os.path.realpath(keep[0]))
+if os.path.basename(root) == "raw":
+    root = os.path.dirname(root)
+comb = os.path.join(root, mc.COMBINED_DIR, name)
+print(f"COMBINED\t{comb}")
+listing = os.path.join(comb, mc.RUNS_LIST)
+if os.path.isfile(listing):
+    with open(listing, encoding="utf-8") as fh:
+        before = [os.path.realpath(mc.current_path(line.strip())) for line in fh if line.strip()]
+    if before != [os.path.realpath(f) for f in keep]:
+        print(f"CONFLICT\t{listing}")
+
+
+def alone(n, f):            # does the number alone give this run folder?
+    try:
+        return [os.path.realpath(x) for x in mc.parse_runs([str(n)])] == [f]
+    except ValueError:
+        return False
+
+
+items = [(mc.run_number(f), f, alone(mc.run_number(f), f)) for f in keep]
+i = 0
+while i < len(items):                             # numbers, consecutive ones as ranges; paths where needed
+    n, f, ok = items[i]
+    j = i
+    while ok and j + 1 < len(items) and items[j + 1][2] and items[j + 1][0] == items[j][0] + 1:
+        j += 1
+    print("WORD\t" + (f if not ok else str(n) if j == i else f"{n}-{items[j][0]}"))
+    i = j + 1
+PYEOF
+find_runs() {                   # find_runs <words>: RUNS, NAMES, LEFT, ARGS, COMB, ABSENT, TITLE of these runs
+    local hout kind a b
+    hout=$("$PY" -c "$FIND_RUNS" "$DAQ" "$@") || exit 1
+    RUNS=() NAMES=() LEFT=() ARGS=() COMB="" CONFLICT="" ABSENT=""
+    while IFS=$'\t' read -r kind a b; do
+        case $kind in
+            RUN) NAMES+=("$a"); RUNS+=("$b") ;;
+            LEFT) LEFT+=("$a") ;;
+            ABSENT) ABSENT=$a ;;
+            COMBINED) COMB=$a ;;
+            WORD) ARGS+=("$a") ;;
+            CONFLICT) CONFLICT=$a ;;
+        esac
+    done <<<"$hout"
+    [ -n "$COMB" ] && [ ${#RUNS[@]} -ge 2 ] && [ ${#ARGS[@]} -ge 1 ] || die "could not work out the runs"
+    [ -z "$CONFLICT" ] || die "$(dirname -- "$CONFLICT") was made for other runs (see $CONFLICT): move it away, or choose other runs"
+    TITLE="${COMB##*/} (${#RUNS[@]} runs)"
+}
+find_runs "${WORDS[@]}"
+ALL_RUNS=("${RUNS[@]}") ALL_NAMES=("${NAMES[@]}")   # every run asked for (the final table), also those left out
+
+# ---- what a run has
+res() {                         # res <run> <path>: a result of the run (in the run folder, or runNNNNN_analysis)
+    local b; for b in "$1" "${1}_analysis"; do [ -e "$b/$2" ] && { echo "$b/$2"; return 0; }; done; return 1
+}
+have() {                        # have <run> <step 1-3>: is the step's result there, and finished?
+    local main sum
+    case $2 in                  # finished = the file written last is not older than the one written before it
+        1) main=$(res "$1" L0/l0.root) && sum=$(res "$1" L0/l0_summary.txt) && ! [ "$sum" -ot "$main" ] ;;
+        2) main=$(res "$1" L1/l1.root) && sum=$(res "$1" L1/l1_summary.txt) && ! [ "$sum" -ot "$main" ] ;;
+        3) sum=$(res "$1" LYSO/pqrs/summary.txt) && main=$(res "$1" LYSO/pqrs/lyso_events.root) && ! [ "$main" -ot "$sum" ] ;;
+    esac
+}
+mark() {                        # y there, - missing, ! started but not finished (made again)
+    if have "$1" "$2"; then echo y; return; fi
+    case $2 in 1) res "$1" L0/l0.root ;; 2) res "$1" L1/l1.root ;; 3) res "$1" LYSO/pqrs/lyso_events.root ;; esac \
+        >/dev/null && echo '!' || echo -
+}
+missing() { local s out=""; for s in 1 2 3; do in_range "$s" && ! have "$1" "$s" && out+="$s "; done; echo "${out% }"; }
+raw_state() {                   # ready | empty | converting N | recording N | missing N  (N: .dat without .root)
+    local dat n=0 full=0 recent=0
+    for dat in "$1"/dat/*.dat; do
+        [ -s "$dat" ] || continue
+        full=$((full + 1))
+        if [ ! -s "$1/root/$(basename -- "${dat%.dat}").root" ]; then
+            n=$((n + 1))
+            [ -n "$(find "$dat" -mmin -2 2>/dev/null)" ] && recent=1
+        fi
+    done
+    if [ "$full" -eq 0 ] && ! compgen -G "$1/root/*.root" >/dev/null; then echo empty
+    elif [ "$n" -eq 0 ]; then echo ready
+    elif compgen -G "$1/root/.*.part" >/dev/null; then echo "converting $n"
+    elif [ "$recent" -eq 1 ]; then echo "recording $n"
+    else echo "missing $n"; fi
+}
+lock_file() {                   # the run's lock: its single_run_analysis.log, as single_run_analysis.sh holds it
+    if [ -w "$1" ]; then echo "$1/single_run_analysis.log"; else echo "${1}_analysis/single_run_analysis.log"; fi
+}
+busy() { local f; f=$(lock_file "$1"); [ -e "$f" ] || return 1; ( exec 7<"$f"; ! flock -n -s 7 ); }
+
+# ---- what the combined results are made from (OUT in the order they are written; INP = the inputs)
+outputs_of() {
+    local r f p; OUT=() INP=()
+    case $1 in
+        4) OUT=("$COMB/L1/constants_by_run.txt")
+           for r in "${RUNS[@]}"; do f=$(res "$r" L1/calibration.json) && INP+=("$f"); done ;;
+        5) OUT=("$COMB/LYSO/pqrs/channel_spectra.png" "$COMB/LYSO/pqrs/summary.txt")
+           for r in "${RUNS[@]}"; do for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done; done ;;
+        6) OUT=("$COMB/L2/muonic/muonic_summary.txt" "$COMB/L2/muonic/muonic.root")
+           for r in "${RUNS[@]}"; do
+               for p in L0/l0.root L0/work/events.root L1/l1.root LYSO/pqrs/lyso_events.root; do
+                   f=$(res "$r" "$p") && INP+=("$f")
+               done
+           done ;;
+        7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt"); INP=("$COMB/L2/muonic/muonic.root") ;;
+        8) OUT=("$COMB/L2/muons/tracks.root" "$COMB/L2/muons/muons_summary.txt")
+           for r in "${RUNS[@]}"; do
+               for p in L0/l0.root L1/l1.root L1/calibration.json; do f=$(res "$r" "$p") && INP+=("$f"); done
+           done ;;
+    esac
+}
+combined_state() {              # done | missing | unfinished | older N (N inputs newer than the results)
+    local k n
+    outputs_of "$1"
+    for k in "${!OUT[@]}"; do
+        [ -s "${OUT[$k]}" ] || { echo missing; return; }
+        [ "$k" -gt 0 ] && [ "${OUT[$k]}" -ot "${OUT[$((k - 1))]}" ] && { echo unfinished; return; }
+    done
+    if [ "$1" -eq 8 ] && [ -z "$(find "$COMB/L2/muons/event_displays" -name '*event_*.png' -newer "${OUT[1]}" 2>/dev/null | head -n 1)" ]; then
+        echo unfinished; return
+    fi
+    n=0; [ ${#INP[@]} -gt 0 ] && n=$(find "${INP[@]}" -maxdepth 0 -newer "${OUT[0]}" 2>/dev/null | wc -l)
+    if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
+}
+step5_gib() {                   # step 5 keeps every run's LYSO records in memory: ~0.25 GiB per million (2.3 GiB for
+    local r f                   # runs 109-111, 9.9 million records); counted in the runs' LYSO summaries
+    for r in "${RUNS[@]}"; do f=$(res "$r" LYSO/pqrs/summary.txt) && grep -E 'ch[0-9]+: +[0-9,]+ records' "$f"; done |
+        awk -F'records' '{ n = split($1, w, " "); gsub(",", "", w[n]); s += w[n] } END { printf "%.1f", 0.3 + s * 0.25 / 1e6 }'
+}
+state_text() {
+    case $1 in
+        done) echo "up to date: kept" ;;
+        missing) echo "not made yet" ;;
+        unfinished) echo "not finished last time: made again" ;;
+        older*) echo "older than ${1#older } of its inputs: made again" ;;
+    esac
+}
+
+cmd_of() {                      # CMD = the command of step $1 (run $2 for steps 1-3)
+    case $1 in
+        1) CMD=("$PY" "$DAQ/L0/run_l0.py" "$2" --keep-work) ;;
+        2) CMD=("$PY" "$DAQ/L1/run_l1.py" "$2") ;;
+        3) CMD=("$PY" "$DAQ/scripts/pqrs_area.py" "$2") ;;
+        4) CMD=("$PY" -c "$L1_TABLE" "$DAQ" "${RUNS[@]}") ;;
+        5) CMD=("$PY" "$DAQ/scripts/pqrs_area.py" "${ARGS[@]}" --combined-only) ;;
+        6) CMD=("$PY" "$DAQ/L2/muonic/muonic_select.py" --multi "${ARGS[@]}") ;;
+        7) CMD=("$PY" "$DAQ/L3/muonic_xray/muonic_xray.py" --multi "${ARGS[@]}") ;;
+        8) CMD=("$PY" "$DAQ/L2/muons/run_muons.py" --multi "${ARGS[@]}" --to 3) ;;
+    esac
+}
+show_cmd() {                    # the command as text (step 4: what the inline Python does)
+    if [ "$1" -eq 4 ]; then echo "$PY -c 'constants_table() of L1/run_l1.py, as run_l1.py --multi writes it' ${ARGS[*]}"
+    else printf '%q ' "${CMD[@]}"; echo; fi
+}
+IFS= read -r -d '' L1_TABLE <<'PYEOF'
+import contextlib, io, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "L1"))
+import run_l1                   # constants_table: the table of run_l1.py --multi, read from each run's L1 results
+runs = sys.argv[2:]
+out = run_l1.mc.combined_out(runs, "L1")
+with contextlib.redirect_stdout(io.StringIO()):
+    path = run_l1.constants_table(runs, out)
+print(f"{len(runs)} runs: every paddle's L1 constants run by run -> {path}")
+PYEOF
+
+run_table() {                   # the runs and their results
+    local i r todo note
+    printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' run "raw data" L0 work L1 LYSO "steps to make"
+    for i in "${!RUNS[@]}"; do
+        r=${RUNS[$i]}; todo=$(missing "$r"); note=""
+        busy "$r" && note="  (single_run_analysis.sh works on it now: waited for)"
+        printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' "${NAMES[$i]}" "$(raw_state "$r")" "$(mark "$r" 1)" \
+            "$(res "$r" L0/work/events.root >/dev/null && echo y || echo -)" "$(mark "$r" 2)" "$(mark "$r" 3)" \
+            "${todo:--}$note"
+    done
+    echo "  (y there, - missing, ! started but not finished; steps 1-3 make only what is missing)"
+}
+notes() {                       # what the results of the runs lack (kept as they are)
+    local i r a b nowork=() older=()
+    for i in "${!RUNS[@]}"; do
+        r=${RUNS[$i]}
+        have "$r" 1 && ! res "$r" L0/work/events.root >/dev/null && nowork+=("${NAMES[$i]}")
+        a=$(res "$r" L1/l1.root) && b=$(res "$r" L0/l0.root) && [ "$a" -ot "$b" ] && older+=("${NAMES[$i]}")
+    done
+    [ ${#nowork[@]} -eq 0 ] || echo "Note: no L0/work/ (L0 made without --keep-work) for ${nowork[*]}: step 6 has no delayed hits from them (redo: single_run_analysis.sh <run> --to 1)"
+    [ ${#older[@]} -eq 0 ] || echo "Note: L1 older than L0 for ${older[*]}: kept as it is (redo: single_run_analysis.sh <run> --from 2 --to 2)"
+    [ ${#LEFT[@]} -eq 0 ] || echo "Left out: ${LEFT[*]}"
+    return 0
+}
+
+# ---- dry run: what is there and what would run
+if [ "$DRY" = 1 ]; then
+    echo "Runs     : $TITLE: ${ARGS[*]}"
+    [ -z "$ABSENT" ] || echo "Not found: run $ABSENT (no run folder: not taken yet?); the combined folder is named after the runs found"
+    echo "Combined : $COMB"
+    echo "Steps    : $FROM-$TO, dry run (nothing is started)"
+    if [ "$FROM" -le 3 ]; then echo; run_table; fi
+    echo
+    for i in "${!RUNS[@]}"; do
+        for s in $(missing "${RUNS[$i]}"); do
+            cmd_of "$s" "${RUNS[$i]}"; printf '  %d %-15s ' "$s" "${SHORT[$s]}"; show_cmd "$s"
+        done
+    done
+    for s in 4 5 6 7 8; do
+        in_range "$s" || continue
+        st=$(combined_state "$s"); txt=$(state_text "$st")
+        [ "$FORCE" = 1 ] && [ "$st" = done ] && txt="up to date, made again (--force)"
+        [ "$s" -eq 7 ] && [ "${made6:-0}" = 1 ] && [ "$st" = done ] && txt="made again after step 6, its input"
+        [ "$s" -eq 6 ] && { [ "$st" != done ] || [ "$FORCE" = 1 ]; } && made6=1
+        [ "$s" -eq 5 ] && txt="$txt  (needs ~$(step5_gib) GiB of memory)"
+        cmd_of "$s"; printf '  %d %-15s %s\n      ' "$s" "${SHORT[$s]}" "$txt"; show_cmd "$s"
+    done
+    echo; notes
+    exit 0
+fi
+
+# ---- log (one line per step) and lock (one copy of this script per combined folder at a time)
+mkdir -p -- "$COMB" || die "cannot make $COMB"
+LOG=$COMB/combine_run_analysis.log
+exec 9>>"$LOG" || die "cannot write $LOG"
+flock -n 9 || die "combine_run_analysis.sh is already running on $TITLE (it holds $LOG)"
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >&9; }
+rlog() { printf '%s %s combine_run_analysis.sh (%s): %s\n' "$(date '+%F %T')" "$1" "${COMB##*/}" "$2" >&8; }
+mem() { awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{s=$2} /^SwapFree/{f=$2}
+             END{u = int(100*(t-a)/t); printf "%d mem_used=%d%% avail=%.1fGiB swap_used=%dMiB", u, u, a/1048576, (s-f)/1024}' /proc/meminfo; }
+
+T0=$(date +%s)
+echo "combine_run_analysis.sh  ·  $(date '+%F %T')"
+echo "Runs     : $TITLE: ${ARGS[*]}"
+[ -z "$ABSENT" ] || echo "Not found: run $ABSENT (no run folder: not taken yet?); the combined folder is named after the runs found"
+echo "Combined : $COMB"
+echo "Steps    : $FROM-$TO  (per run, only what is missing: 1 L0, 2 L1, 3 LYSO; all runs together: 4 L1 table,"
+echo "           5 LYSO all runs, 6 L2 muonic, 7 L3 muonic_xray, 8 L2 muons)"
+echo "Python   : $PY;  code in $DAQ"
+echo "Log      : $LOG"
+log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --force'), code in $DAQ"
+if [ "$FROM" -le 3 ]; then echo; run_table; fi
+notes
+
+CUR="" GO=$FROM
+trap 'echo; log "interrupted${CUR:+ during $CUR}";
+      echo "Interrupted${CUR:+ during $CUR}. Go on with (what is finished is kept):" >&2; again "$GO" >&2; exit 130' INT TERM
+
+declare -A DID=()               # DID[<run>,<step>]: what was made for a run;  DID[all,<step>]: for the combined steps
+declare -A FAILED=()            # FAILED[<run>]: why the run is left out of the combined steps
+drop() {                        # drop <run> <why>: report the run and leave it out; the other runs go on
+    FAILED[$1]=$2
+    log "$1: LEFT OUT of the combined steps: $2"
+    echo "LEFT OUT: $1: $2. The other runs go on." >&2
+}
+retire() {                      # retire <step> <folder>: removes the step's retired plots there
+    local pat f n=0
+    for pat in ${RETIRED[$1]}; do
+        for f in $2/$pat; do [ -f "$f" ] && rm -f -- "$f" && n=$((n + 1)); done
+    done
+    if [ "$n" -gt 0 ]; then echo "(removed $n old plot file(s) that this step no longer makes)"; log "step $1: removed $n retired plot file(s) in $2"; fi
+    return 0
+}
+table() {
+    local i name s r v
+    echo
+    echo "==== $TITLE: steps $FROM-$TO, $(hms $(( $(date +%s) - T0 ))) ===="
+    if [ "$FROM" -le 3 ]; then
+        printf '  %-17s %-16s %-16s %s\n' "per run" "1 L0" "2 L1" "3 LYSO"
+        for i in "${!ALL_RUNS[@]}"; do
+            name=${ALL_NAMES[$i]} r=${ALL_RUNS[$i]}; v=()
+            for s in 1 2 3; do
+                if ! in_range "$s"; then v+=("-")
+                elif [ -n "${DID[$name,$s]:-}" ]; then v+=("${DID[$name,$s]}")
+                elif have "$r" "$s"; then v+=("kept")
+                elif [ -n "${FAILED[$name]:-}" ]; then v+=("not run")
+                else v+=("missing"); fi
+            done
+            printf '  %-17s %-16s %-16s %s\n' "$name" "${v[@]}"
+        done
+    fi
+    for s in 4 5 6 7 8; do
+        in_range "$s" && printf '  %d %-15s %s\n' "$s" "${SHORT[$s]}" "${DID[all,$s]:-not run}"
+    done
+    for name in $(printf '%s\n' "${!FAILED[@]}" | sort); do printf '  LEFT OUT %-8s %s\n' "$name" "${FAILED[$name]}"; done
+}
+step() {                        # step <step> <name> <folders for RETIRED...>: runs CMD; stops the script if it fails
+    local s=$1 name=$2 used memtxt t rc dt f r=${3:-}
+    shift 2
+    read -r used memtxt <<<"$(mem)"
+    if [ "$used" -ge 85 ]; then
+        log "$name: step $s ${SHORT[$s]} not started: $memtxt"
+        echo "STOP before step $s (${SHORT[$s]}, $name): $memtxt (85 % or more in use). The 5 biggest memory users:" >&2
+        ps -eo user,pid,rss,etime,comm --sort=-rss | head -n 6 >&2
+        echo "Go on when there is room again (what is finished is kept):" >&2; again "$GO" >&2
+        exit 3
+    fi
+    echo
+    echo "==== step $s ${SHORT[$s]}, $name: ${WHAT[$s]} ===="
+    show_cmd "$s"; echo "  ($memtxt)"
+    log "$name: step $s ${SHORT[$s]} start ($memtxt)"
+    [ "$s" -le 3 ] && rlog "$name" "step $s ${SHORT[$s]} start ($memtxt)"
+    for f in "$@"; do retire "$s" "$f"; done
+    CUR="step $s ${SHORT[$s]} ($name)"; t=$(date +%s)
+    (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&-
+    rc=$?
+    CUR=""; dt=$(hms $(( $(date +%s) - t )))
+    if [ "$s" -le 3 ]; then f=$name; else f=all; fi
+    if [ "$rc" -ne 0 ]; then
+        DID[$f,$s]="FAILED ($rc)"
+        log "$name: step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
+        if [ "$s" -le 3 ]; then
+            rlog "$name" "step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
+            drop "$name" "step $s ${SHORT[$s]} failed (exit code $rc; its messages are above; redo: sh $DAQ/scripts/single_run_analysis.sh $(printf %q "$r") --from $s)"
+            return 1
+        fi
+        table
+        echo "Step $s (${SHORT[$s]}, $name) failed with exit code $rc: its messages are above. When it is fixed, go on with" >&2
+        echo "(what is finished is kept):" >&2; again "$GO" >&2
+        exit "$rc"
+    fi
+    DID[$f,$s]="made, $dt"
+    log "$name: step $s ${SHORT[$s]} ok, $dt"
+    [ "$s" -le 3 ] && rlog "$name" "step $s ${SHORT[$s]} ok, $dt"
+    return 0
+}
+
+# ---- steps 1-3: each run, only what it lacks
+if [ "$FROM" -le 3 ]; then
+    for i in "${!RUNS[@]}"; do
+        r=${RUNS[$i]} name=${NAMES[$i]}
+        todo=$(missing "$r"); lf=$(lock_file "$r")
+        if [ -n "$todo" ]; then             # something to make: the run's lock is ours (single_run_analysis.sh waits)
+            mkdir -p -- "$(dirname -- "$lf")" 2>/dev/null; exec 8>>"$lf" || die "cannot write $lf"; mode=-x
+        elif [ -e "$lf" ]; then exec 8<"$lf" || continue; mode=-s     # nothing to make: wait while another works on it
+        else continue; fi
+        waited=0
+        until flock -n "$mode" 8; do
+            [ $((waited % 300)) -eq 0 ] && echo "Waiting: another analysis works on $name (single_run_analysis.sh or a second combine; $(hms "$waited") so far, at most 2 h; Ctrl-C stops)"
+            if [ "$waited" -ge 7200 ]; then drop "$name" "another analysis has worked on it for 2 h (see $lf)"; break; fi
+            sleep 20; waited=$((waited + 20))
+        done
+        [ -n "${FAILED[$name]:-}" ] && { exec 8>&-; continue; }
+        [ "$waited" -gt 0 ] && log "$name: waited $(hms "$waited") for the other analysis to finish"
+        todo=$(missing "$r")                # what it still lacks now
+        if [ -z "$todo" ]; then exec 8>&-; continue; fi
+        if [ "$mode" = -s ]; then exec 8>&-; exec 8>>"$lf" && flock -x 8 || die "cannot lock $lf"; fi
+        if [[ " $todo " == *" 1 "* || " $todo " == *" 3 "* ]]; then   # L0 and LYSO read the raw data
+            st=$(raw_state "$r") waited=0
+            while [[ $st == converting* || $st == recording* ]]; do
+                if [ $((waited % 300)) -eq 0 ]; then
+                    [[ $st == recording* ]] && what="still being recorded" || what="being converted to ROOT by the DAQ"
+                    echo "Waiting: $name is $what (${st#* } .dat without its .root; $(hms "$waited") so far, at most 1 h; Ctrl-C stops)"
+                fi
+                [ "$waited" -ge 3600 ] && break
+                sleep 20; waited=$((waited + 20)); st=$(raw_state "$r")
+            done
+            if [ "$st" != ready ]; then
+                case $st in
+                    converting*|recording*) why="raw data still not ready after 1 h ($st; see the DAQ page)" ;;
+                    empty) why="no raw data" ;;
+                    *) why="${st#missing } .dat file(s) without a ROOT file, and none is being recorded or converted (did the conversion fail? see the DAQ page)" ;;
+                esac
+                drop "$name" "$why"; exec 8>&-; continue
+            fi
+            [ "$waited" -gt 0 ] && log "$name: raw data ready after $(hms "$waited") of waiting"
+        fi
+        for s in $todo; do cmd_of "$s" "$r"; step "$s" "$name" "$r" "${r}_analysis" || break; done
+        exec 8>&-
+    done
+fi
+
+# ---- runs left out: a step 1-3 failed, or a run lacks what the combined steps read; the others go on
+if [ "$TO" -ge 4 ]; then
+    need=""; in_range 4 && need+=" 2"; in_range 6 && need+=" 1 2 3"; in_range 8 && need+=" 1 2"
+    raw5=0; in_range 5 && { [ "$FORCE" = 1 ] || [ "$(combined_state 5)" != done ]; } && raw5=1
+    for i in "${!RUNS[@]}"; do
+        name=${NAMES[$i]} r=${RUNS[$i]}
+        [ -n "${FAILED[$name]:-}" ] && continue
+        for s in 1 2 3; do
+            if [[ " $need " == *" $s "* ]] && ! have "$r" "$s"; then
+                drop "$name" "no finished ${SHORT[$s]} result (make it: sh $DAQ/scripts/single_run_analysis.sh $(printf %q "$r") --from $s --to $s)"; break
+            fi
+        done
+        [ -z "${FAILED[$name]:-}" ] && [ "$raw5" = 1 ] && rs=$(raw_state "$r") && [ "$rs" != ready ] &&
+            drop "$name" "step 5 reads the raw data, which are not ready ($rs)"
+    done
+    if [ ${#FAILED[@]} -gt 0 ]; then
+        kept=(); for i in "${!RUNS[@]}"; do [ -z "${FAILED[${NAMES[$i]}]:-}" ] && kept+=("${RUNS[$i]}"); done
+        if [ ${#kept[@]} -lt 2 ]; then
+            table; log "stopped: ${#kept[@]} run(s) left for the combined steps"
+            die "only ${#kept[@]} run(s) left after leaving out $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')(see above): nothing to combine"
+        fi
+        old=$COMB left0=("${LEFT[@]}")
+        find_runs "${kept[@]}"; LEFT=("${left0[@]}")      # the runs without data stay in the notes
+        echo; echo "${#FAILED[@]} run(s) left out (listed at the end); the combined steps go on with $TITLE: ${ARGS[*]}"
+        echo "Combined : $COMB"
+        log "left out $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')-> the combined steps go on with $TITLE in $COMB"
+        if [ "$COMB" != "$old" ]; then          # the folder is named after the runs in it: its own log and lock
+            mkdir -p -- "$COMB" || die "cannot make $COMB"
+            exec 9>&-; LOG=$COMB/combine_run_analysis.log
+            exec 9>>"$LOG" || die "cannot write $LOG"
+            flock -n 9 || die "combine_run_analysis.sh is already running on $TITLE (it holds $LOG)"
+            log "start: $TITLE (${ARGS[*]}), steps $(( FROM > 4 ? FROM : 4 ))-$TO$([ "$FORCE" = 1 ] && echo ', --force'), for the call on ${old##*/} with runs left out (see $old/combine_run_analysis.log)"
+        fi
+    fi
+fi
+
+# ---- steps 4-8: all the runs together, when the results are missing or older than their inputs
+GO=4; [ "$FROM" -gt 4 ] && GO=$FROM
+for s in 4 5 6 7 8; do
+    in_range "$s" || continue
+    GO=$s
+    st=$(combined_state "$s")
+    if [ "$st" = done ] && [ "$FORCE" = 0 ]; then
+        DID[all,$s]="kept (up to date)"; echo; echo "==== step $s ${SHORT[$s]}: up to date, kept"; continue
+    fi
+    if [ "$s" -eq 5 ]; then                 # reads every run's raw data and keeps their LYSO records in memory
+        for i in "${!RUNS[@]}"; do
+            rs=$(raw_state "${RUNS[$i]}")
+            [ "$rs" = ready ] || die "step 5 reads the raw data, but ${NAMES[$i]} is not ready ($rs): wait for the DAQ, or leave step 5 out (--from 6)"
+        done
+        need=$(step5_gib)
+        read -r tot avail <<<"$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf "%.1f %.1f", t/1048576, a/1048576}' /proc/meminfo)"
+        if awk -v t="$tot" -v a="$avail" -v n="$need" 'BEGIN { exit !((t - a + n) / t >= 0.85) }'; then
+            log "step 5 not started: needs ~$need GiB, $avail of $tot GiB available"
+            echo "STOP before step 5: it keeps all the runs' LYSO records in memory, ~$need GiB, which would bring the memory" >&2
+            echo "in use to 85 % or more ($avail of $tot GiB available now). The 5 biggest memory users:" >&2
+            ps -eo user,pid,rss,etime,comm --sort=-rss | head -n 6 >&2
+            echo "Go on later, with fewer runs, or without step 5: $(again 6)" >&2
+            exit 3
+        fi
+        echo; echo "(step 5 needs ~$need GiB of memory: 0.25 GiB per million LYSO records; $avail GiB available)"
+    fi
+    case $st in done) why="--force" ;; missing) why="new" ;; unfinished) why="last one unfinished" ;; *) why="inputs newer" ;; esac
+    log "step $s: ${SHORT[$s]} $why ($st)"
+    cmd_of "$s"; step "$s" "all runs" "$COMB"
+    DID[all,$s]="${DID[all,$s]} ($why)"
+done
+
+# ---- the end: what ran, the main numbers, where to look
+table
+log "done: steps $FROM-$TO in $(hms $(( $(date +%s) - T0 )))"
+first_line() { [ -f "$1" ] || return 0; grep -m1 -E -- "$2" "$1" | sed -E 's/^ +//; s/ {2,}/ /g' | cut -c1-150; }
+last_word() { [ -f "$1" ] || return 0; grep -m1 -- "$2" "$1" | awk '{ print $NF }'; }
+if [ "$TO" -ge 5 ]; then
+    echo
+    echo "Main numbers ($TITLE):"
+    for s in 5 6 7 8; do
+        in_range "$s" || continue
+        f=$COMB/${SUMMARY[$s]}
+        case $s in
+            5) printf '  %-15s %s\n' "LYSO all runs" "$(first_line "$f" '^All [0-9]+ runs:')"
+               printf '  %-15s %s\n' "" "$(first_line "$f" 'peak \(energy_peak')" ;;
+            6) printf '  %-15s %s\n' "L2 muonic" "$(first_line "$f" 'offset t_LYSO|no LYSO events|no clear peak')" ;;
+            7) printf '  %-15s stop candidates %s, with a prompt LYSO event %s, with all four corners %s\n' "L3" \
+                   "$(last_word "$f" 'stop candidates')" "$(last_word "$f" 'with a prompt LYSO event')" "$(last_word "$f" 'all four corners')" ;;
+            8) printf '  %-15s %s\n' "L2 muons" "$(first_line "$f" 'measured / expected')" ;;
+        esac
+    done
+fi
+if [ "$TO" -ge 4 ]; then
+    echo "Start with:"
+    for s in 4 5 6 7 8; do
+        in_range "$s" && [ -f "$COMB/${SUMMARY[$s]}" ] && printf '  %d %-15s %s\n' "$s" "${SHORT[$s]}" "$COMB/${SUMMARY[$s]}"
+    done
+fi
+notes
+echo "Log: $LOG"
+if [ ${#FAILED[@]} -gt 0 ]; then
+    log "done with $(printf '%s\n' "${!FAILED[@]}" | sort | tr '\n' ' ')left out"
+    echo "WARNING: ${#FAILED[@]} run(s) left out (LEFT OUT lines above). Redo them, then this again for all the runs:" >&2
+    again "$FROM" >&2
+    exit 4
+fi

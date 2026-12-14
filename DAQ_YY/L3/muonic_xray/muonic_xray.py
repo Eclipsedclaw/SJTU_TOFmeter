@@ -64,6 +64,8 @@ folder given: the L3/muonic_xray beside its L2; or --out):
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
         stop_spectrum_all                every prompt LYSO event of the stop candidates with a charge, four
                                          corners or not, as a line (the four-corner ones also drawn on their own)
+        stop_spectrum_xray               the same at 20-500 keV in 10 keV bins (the simulation's spectra's range),
+                                         the muonic Al lines marked (only with the keV scale)
         stop_crystals                    where every prompt event with a charge hit the panel: X, Y of its
                                          corners' charges, a marker for each kind (four clean corners in a
                                          crystal or not, a bad corner, three, two, one corner), on the crystal
@@ -94,7 +96,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -108,6 +110,10 @@ STRAIGHT_SIGMA = 3.0            # straight through-going: the bottom point withi
 PARTIAL_EVENTS = os.path.join("pqrs", "partial_events.npz")   # in runNNNNN/LYSO: the run's spectra (pqrs_area.py)
 SUM_KEYS = ("s_edges", "s_plot", "n_en", "s_full", "s_max", "n_low")   # its sum spectra: the only arrays read
 LU_FILE = os.path.join("lyso_energy", "lyso_calibration.json")   # in an L3 folder: the Lu-176 scale (lyso_energy.py)
+XRAY_VIEW = (20.0, 500.0, 10.0)   # stop_spectrum_xray: keV from, to, bin width (the simulation's 20-500 keV spectra)
+AL_LINES = ((r"L$_\alpha$", 66.1), (r"L$_\beta$", 89.2),     # the muonic Al lines, keV (measured energies)
+            (r"K$_\alpha$", 346.8), (r"K$_\beta$", 412.9))
+AL_MODEL = "65.7, 88.7, 354.9 and 420.6 keV"   # the same lines in Geant4's cascade model (the TOFmeter simulation)
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -224,13 +230,13 @@ def read_spots(info):
 
 
 def runs_text(runs):
-    """Runs for a label: run 113, runs 113 and 118, runs 102, 105 and 107, or runs 102-118 (16 runs)."""
+    """Runs for a label: run 113, runs 113 and 118, runs 102, 105 and 107, or 16 runs 102-118."""
     found = (re.match(r"run(\d+)", os.path.basename(os.path.normpath(str(r)))) for r in runs)
     nums = sorted({int(m.group(1)) for m in found if m})
     if not nums:
         return f"{len(runs)} run{'s' if len(runs) != 1 else ''}"
     if len(nums) > 3:
-        return f"runs {nums[0]}-{nums[-1]} ({len(nums)} runs)"
+        return f"{len(nums)} runs {nums[0]}-{nums[-1]}"
     words = [str(n) for n in nums]
     return ("run " if len(words) == 1 else "runs ") + (", ".join(words[:-1]) + " and " if len(words) > 1 else "") \
         + words[-1]
@@ -489,9 +495,12 @@ def scale_text(E):
 
 # ---- plots (one per file) ----
 
-def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False):
+def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False, marks=None,
+             legend=None):
     """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink; part = (values, label):
-    a subset as a blue line on top. In keV with the keV scale, else in ADC x ns (ticks x 10^3)."""
+    a subset as a blue line on top; marks = (legend, ((name, keV), ...)): lines drawn dotted and named at the top;
+    legend: where the legend goes (matplotlib's keywords; default upper left). In keV with the keV scale, else in
+    ADC x ns (ticks x 10^3); the muon peak marked when inside the bins."""
     f, _, xlabel = unit(E)
     fig, ax = mc.figure(6.4, 4.2)
     if line:
@@ -507,10 +516,14 @@ def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None
     if part is not None:
         mc.stairs(ax, part[0] * f, bins, CATEGORICAL[0], label=part[1])
     peak = muon_peak(E)
-    if np.isfinite(peak):
+    if np.isfinite(peak) and bins[0] <= peak <= bins[-1]:
         ax.axvline(peak, color=MUTED, lw=0.9, ls=":",
                    label=(f"muon peak, set to the simulated {peak:,.0f} keV" if E.ok else
                           f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"))
+    for j, (text, e) in enumerate(marks[1] if marks else ()):
+        ax.axvline(e, color=INK2, lw=0.9, ls=":", label=marks[0] if j == 0 else None)
+        ax.text(e + 0.006 * (bins[-1] - bins[0]), 0.97, f"Al {text}", transform=ax.get_xaxis_transform(), rotation=90,
+                ha="left", va="top", fontsize=7, color=INK2)
     ax.set_xlim(bins[0], bins[-1])
     ax.set_ylim(0, max(3.0, 1.45 * top))
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
@@ -518,7 +531,7 @@ def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None
     ax.set_ylabel(f"events per {step:g} keV" if E.ok else f"events per {step:,.0f} ADC × ns")
     if not E.ok:
         kilo(ax)
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
+    ax.legend(fontsize=7, frameon=False, **(legend or {"loc": "upper left"}))
     mc.title(ax, title, sub)
     mc.caption(ax, cap)
     ctx.save(fig, name)
@@ -896,7 +909,7 @@ def report(out, path, T, info, S, E, names, made, sums, lus):
         + ("" if "stop_crystals" in made else " (no prompt event with a charge: no stop_crystals.png)")
         + ("" if "lyso_mip_fit" in made else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)")
         + ("" if E.ok else " (no keV scale: no energy_calibration.png, lyso_sum_spectrum.png, "
-                           "lyso_sum_spectrum_full.png)")
+                           "lyso_sum_spectrum_full.png, stop_spectrum_xray.png)")
         + ("" if not E.ok or "lyso_sum_spectrum" in made else " (no LYSO panel spectrum, see above)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
@@ -989,6 +1002,27 @@ def main():
              f"with all four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their "
              "sum is too low (stop_spectrum_missing_corners)." + scale,
              part=(q4, f"of them four corners: {len(q4)}"), line=True)
+    if E.ok:                                    # the muonic X-ray range, as the simulation's spectra
+        lo, hi, width = XRAY_VIEW
+        e4, e_all = q4 * E.k, np.concatenate([q4, qp]) * E.k
+        n_in, n4_in = int(((e_all >= lo) & (e_all <= hi)).sum()), int(((e4 >= lo) & (e4 <= hi)).sum())
+        lu = lus[0]
+        spectrum(ctx, np.concatenate([q4, qp]), np.arange(lo, hi + 0.5 * width, width), width, E, "stop_spectrum_xray",
+                 f"LYSO energy of the stop candidates, {lo:.0f}–{hi:.0f} keV: the muonic X-ray range",
+                 "prompt events with a charge (black), with four corners (blue); dotted: muonic Al lines",
+                 f"prompt events with a charge: {n_in}",
+                 base + f" This view: {lo:.0f}–{hi:.0f} keV in bins of {width:g} keV, the range of the simulation's "
+                 f"spectra: {n_in} prompt events, {n4_in} of them with four corners; {int((e_all < lo).sum())} below "
+                 f"and {int((e_all > hi).sum())} above are outside it (stop_spectrum_all). Without four clean corners "
+                 "the sum is too low, so those events' true energy is higher. Dotted: the measured energies of muonic "
+                 f"Al, Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV (Geant4's cascade model in the simulation: "
+                 f"{AL_MODEL})."
+                 + (f" If the Lu-176 scale of {lu['runs']} is the right one at these energies, a line of energy E "
+                    f"shows at {E.k / lu['k']:.2f} × E on this axis (Kα at {346.8 * E.k / lu['k']:.0f} keV)."
+                    if lu is not None else "") + scale,
+                 part=(q4, f"of them four corners: {n4_in}"), line=True, marks=("muonic Al lines", AL_LINES),
+                 legend={"loc": "upper left",          # right of the L lines' names, left of the K lines
+                         "bbox_to_anchor": ((AL_LINES[1][1] - lo) / (hi - lo) + 0.06, 1.0)})
     plot_crystals(ctx, T, S, names, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
     report(out, path, T, info, S, E, names, made, sums, lus)

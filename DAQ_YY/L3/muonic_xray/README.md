@@ -64,6 +64,8 @@ spectrum of every complete event, mostly Lu-176, in keV: pqrs_area.py's `sum_spe
 each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read) and `lyso_sum_spectrum_full` (the same from 0
 up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
 (every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
+`stop_spectrum_xray` (the same at 20–500 keV in 10 keV bins, the range of the simulation's spectra, with the muonic Al
+lines marked at their measured energies Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV; only with the keV scale),
 `stop_crystals` (where
 every prompt event with a charge hit the panel: X, Y of its corners' charges on the flood map's axes, X down and Y
 across as in the crystal maps, a marker for each kind (four clean corners in a crystal, four clean corners outside

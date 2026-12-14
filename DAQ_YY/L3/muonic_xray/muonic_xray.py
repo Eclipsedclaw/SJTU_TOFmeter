@@ -66,6 +66,8 @@ folder given: the L3/muonic_xray beside its L2; or --out):
                                          corners or not, as a line (the four-corner ones also drawn on their own)
         stop_spectrum_xray               the same at 20-500 keV in 10 keV bins (the simulation's spectra's range),
                                          the muonic Al lines marked (only with the keV scale)
+        stop_spectrum_logx               the same on a log energy axis from 10 keV (bins of equal width in log E):
+                                         the X-ray range and the muon peak in one view
         stop_crystals                    where every prompt event with a charge hit the panel: X, Y of its
                                          corners' charges, a marker for each kind (four clean corners in a
                                          crystal or not, a bad corner, three, two, one corner), on the crystal
@@ -96,7 +98,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -105,6 +107,8 @@ MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.
 STEPS_ADC = (10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3)   # bin widths to choose from (ADC x ns)
 STEPS_KEV = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)   # the same in keV
 MAX_BINS = 80
+LOGX_PER_DECADE = 20            # stop_spectrum_logx: bins of equal width in log E, this many a decade
+LOGX_FROM = (10.0, 5e3)         # its lower end: 10 keV, or 5,000 ADC x ns without the keV scale
 MIP_BINS = 80                   # lyso_mip_fit: at most this many bins up to the axis' end
 STRAIGHT_SIGMA = 3.0            # straight through-going: the bottom point within this many sigma of the line
 PARTIAL_EVENTS = os.path.join("pqrs", "partial_events.npz")   # in runNNNNN/LYSO: the run's spectra (pqrs_area.py)
@@ -495,6 +499,14 @@ def scale_text(E):
 
 # ---- plots (one per file) ----
 
+def mark_lines(ax, legend, lines):
+    """Lines ((name, x), ...) drawn dotted, each named at the top just right of it; one legend entry for them."""
+    for j, (text, e) in enumerate(lines):
+        ax.axvline(e, color=INK2, lw=0.9, ls=":", label=legend if j == 0 else None)
+        ax.annotate(f"Al {text}", (e, 0.97), xycoords=ax.get_xaxis_transform(), xytext=(2, 0),
+                    textcoords="offset points", rotation=90, ha="left", va="top", fontsize=7, color=INK2)
+
+
 def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False, marks=None,
              legend=None):
     """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink; part = (values, label):
@@ -520,10 +532,8 @@ def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None
         ax.axvline(peak, color=MUTED, lw=0.9, ls=":",
                    label=(f"muon peak, set to the simulated {peak:,.0f} keV" if E.ok else
                           f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"))
-    for j, (text, e) in enumerate(marks[1] if marks else ()):
-        ax.axvline(e, color=INK2, lw=0.9, ls=":", label=marks[0] if j == 0 else None)
-        ax.text(e + 0.006 * (bins[-1] - bins[0]), 0.97, f"Al {text}", transform=ax.get_xaxis_transform(), rotation=90,
-                ha="left", va="top", fontsize=7, color=INK2)
+    if marks:
+        mark_lines(ax, *marks)
     ax.set_xlim(bins[0], bins[-1])
     ax.set_ylim(0, max(3.0, 1.45 * top))
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
@@ -709,6 +719,44 @@ def plot_sum(ctx, L, E, lu, full=False):
                f"{', ...' if len(L.stale) > 6 else ''}." if L.stale else ""))
     mc.caption(ax, cap)
     ctx.save(fig, "lyso_sum_spectrum_full" if full else "lyso_sum_spectrum")
+    return True
+
+
+def plot_logx(ctx, q_all, q4, E, cap):
+    """stop_spectrum_logx: every prompt event with a charge (black line) and the four-corner ones (blue) on a log
+    energy axis (bins of equal width in log E, LOGX_PER_DECADE a decade, from LOGX_FROM): the muonic X-ray range and
+    the muon peak in one view; the Al lines (with the keV scale) and the muon peak marked."""
+    f, _, xlabel = unit(E)
+    lo, vals, peak = LOGX_FROM[0] if E.ok else LOGX_FROM[1], q_all * f, muon_peak(E)
+    top = max([10.0 * lo] + ([1.15 * float(np.max(vals))] if len(vals) else []) + ([1.6 * peak] if np.isfinite(peak)
+                                                                                    else []))
+    bins = lo * 10.0 ** (np.arange(int(math.ceil(LOGX_PER_DECADE * math.log10(top / lo))) + 1) / LOGX_PER_DECADE)
+    fig, ax = mc.figure(6.4, 4.2)
+    counts, _ = mc.stairs(ax, vals, bins, INK, label=f"prompt events: {len(q_all)}", lw=1.6)
+    mc.stairs(ax, q4 * f, bins, CATEGORICAL[0], label=f"four corners: {len(q4)}")
+    if np.isfinite(peak):
+        ax.axvline(peak, color=MUTED, lw=0.9, ls="--", label=f"muon peak{f': {peak:,.0f} keV' if E.ok else ''}")
+    if E.ok:
+        mark_lines(ax, None, AL_LINES)          # named at the top: no legend entry
+    ax.set_xscale("log")
+    ax.set_xlim(bins[0], bins[-1])
+    ax.set_ylim(0, max(3.0, 1.45 * float(counts.max()) if len(counts) else 3.0))
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.set_xlabel(xlabel + ", log scale")
+    ax.set_ylabel(f"events per bin ({LOGX_PER_DECADE} bins per decade)")
+    ax.legend(loc="upper right", fontsize=7, frameon=True, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
+    mc.title(ax, f"LYSO {'energy' if E.ok else 'signal'} of the stop candidates, log scale: X-ray range and muon peak",
+             "prompt events with a charge (black), with four corners (blue)"
+             + ("; dotted: muonic Al lines" if E.ok else ""))
+    n_low = int((vals < lo).sum())
+    width = 10.0 ** (1.0 / LOGX_PER_DECADE) - 1.0
+    mc.caption(ax, cap + f" Log axis: bins of equal width in log {'E' if E.ok else 's'}, {LOGX_PER_DECADE} a decade "
+               f"(each {100 * width:.0f} % of its value wide"
+               + (f": 12 keV at 100 keV, 240 keV at 2 MeV" if E.ok else "") + "), so the X-ray range"
+               + (" (the Al lines dotted)" if E.ok else "") + " and the muon peak (dashed) show together"
+               + (f"; {n_low} event{'s' if n_low != 1 else ''} below {lo:,.0f} {'keV' if E.ok else 'ADC × ns'} "
+                  "not shown." if n_low else "."))
+    ctx.save(fig, "stop_spectrum_logx")
     return True
 
 
@@ -1023,6 +1071,10 @@ def main():
                  part=(q4, f"of them four corners: {n4_in}"), line=True, marks=("muonic Al lines", AL_LINES),
                  legend={"loc": "upper left",          # right of the L lines' names, left of the K lines
                          "bbox_to_anchor": ((AL_LINES[1][1] - lo) / (hi - lo) + 0.06, 1.0)})
+    plot_logx(ctx, np.concatenate([q4, qp]), q4, E,
+              base + f" Black line: all {len(q4) + len(qp)} prompt events with a charge; blue line: the {len(q4)} "
+              f"with all four corners. The other {len(qp)} lack a corner or have a bad one, so their sum is too low "
+              "(stop_spectrum_missing_corners)." + scale)
     plot_crystals(ctx, T, S, names, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
     report(out, path, T, info, S, E, names, made, sums, lus)

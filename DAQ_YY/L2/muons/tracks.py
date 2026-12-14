@@ -7,8 +7,8 @@ layers or more, from L1's physical hits (each run with its own calibration): the
 point in each layer, the track's zenith and azimuth angles, its path length, time
 of flight and speed. Also predicts, with a toy cosmic-muon simulation of the
 setup's geometry, the rates and angle distributions expected for fully efficient
-paddles. One run or several (--multi in run_muons.py): the tracks of all runs in
-one file, with the run's line in runs.txt in the column 'run'.
+paddles. One run or several (--multi in run_muons.py): several runs are added up
+one run at a time (track_sums.py), so the memory does not grow with the runs.
 
 Usage (normally through run_muons.py):
     python3 tracks.py /path/run00073                 # output run00073/L2/muons
@@ -43,11 +43,16 @@ towards its A end):
                  averaged (weighted by their hits) for the toy's resolutions
 
 Outputs (in the L2 muons folder):
-    tracks.root          tree 'tracks' (one entry per reconstructed muon; 'run' = its run's line
-                         in runs.txt, from 0), tree 'points' (every two-end hit of the tracks'
-                         layers, each at its own paddle; used = 1 if it went into the track's
-                         point), tree 'toy' (the toy muons that cross two layers, with weights in
-                         Hz), and 'info'
+    track_sums.npz       the tracks added up (track_sums.py): fine histograms, counters, 2000 random
+                         tracks for the 3D plot, and the info record; muon_plots.py reads it
+    tracks.root          one run only: tree 'tracks' (one entry per reconstructed muon), tree 'points'
+                         (every two-end hit of the tracks' layers, each at its own paddle; used = 1 if
+                         it went into the track's point), tree 'toy' (the toy muons that cross two
+                         layers, with weights in Hz), and 'info'
+    toy.root             several runs: the tree 'toy'. Several runs have no joined tracks.root (its
+                         size grew with every run): each run's tracks are in its own
+                         runNNNNN/L2/muons/partial_tracks.npz (made when missing or out of date, also
+                         by a one-run analysis) and are added up one run at a time
     mean_calibration.json   the calibration the toy and the plots use for reference values
     tracks_summary.txt   tracks, angles, speed, measured against expected rates
 """
@@ -66,6 +71,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "common"))
 import muon_common as mc  # noqa: E402
 import tracking  # noqa: E402
+import track_sums as ts  # noqa: E402
 
 KIND = "muons"
 MEAN_CALIB = "mean_calibration.json"
@@ -128,7 +134,7 @@ def weighted_mean(v, w=None):
     return m, 0.0
 
 
-def map_check(cols, toy, setup, calib):
+def map_check(S, toy, setup):
     """Is the channel map (which paddle is where, which end is A) consistent with the tracks?
 
     Where a muon crosses a layer along its paddles depends on the paddle it crosses
@@ -143,7 +149,6 @@ def map_check(cols, toy, setup, calib):
     rows = []
     if toy is None:
         return rows
-    ok = (cols["flags"] & mc.TRACK_ADJACENT) == 0
     for L in setup.layers:
         axes = {p.axis for p in L.paddles}
         if len(axes) != 1:
@@ -153,24 +158,15 @@ def map_check(cols, toy, setup, calib):
         for M in setup.layers:
             if M is L or len(M.paddles) < 2 or {q.axis for q in M.paddles} == {axis}:   # parallel: M's order is not along L
                 continue
-            for method in ("timing", "light"):
-                if method == "timing":
-                    data = cols[coord]
-                else:   # position from ln(hA / hB): centre + a_sign x u_amp along the axis
-                    data = np.full(len(cols[coord]), np.nan)
-                    for p in L.paddles:
-                        sel = cols[f"paddle_{L.name}"] == p.index
-                        centre = p.x if axis == "x" else p.y
-                        data[sel] = centre + p.a_sign * cols[f"uamp_{L.name}"][sel]
+            for method in ("timing", "light"):   # light: position from ln(hA / hB), centre + a_sign x u_amp
                 d_m, d_e, t_m, names = [], [], [], []
                 for q in M.paddles:
-                    sel = ok & (cols[f"paddle_{M.name}"] == q.index) & np.isfinite(data)
+                    k, m, e = S.map_rows(L.name, M.name, method, q.name)    # tracks without ADJACENT
                     tsel = (toy[f"paddle_{M.name}"] == q.index) & (toy[f"paddle_{L.name}"] >= 0)   # toy muons that cross L
-                    if sel.sum() < 5 or not tsel.any():
+                    if k < 5 or not tsel.any():
                         continue
-                    m, e = weighted_mean(data[sel])
                     tm, _ = weighted_mean(toy[coord][tsel], toy["weight_hz"][tsel])
-                    d_m.append(m), d_e.append(e), t_m.append(tm), names.append((q.name, int(sel.sum())))
+                    d_m.append(m), d_e.append(e), t_m.append(tm), names.append((q.name, int(k)))
                 if len(d_m) < 2:
                     continue
                 d_m, d_e, t_m = np.array(d_m), np.array(d_e), np.array(t_m)
@@ -205,32 +201,82 @@ def map_check(cols, toy, setup, calib):
     return rows
 
 
-def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
-    """Step 1 of L2 muons for the runs (their run folders, or L1 folders); returns the path of tracks.root."""
+def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None, remake=False):
+    """Step 1 of L2 muons for the runs (their run folders, or L1 folders); returns the path of track_sums.npz.
+    One run: also its tracks.root (tracks, points, toy) as before. Several runs: no joined tracks.root; each run's
+    tracks go into its partial (track_sums.py) and are added up one run at a time (toy in toy.root)."""
     l1s = [mc.l1_of(r) for r in runs]
     l0s = [mc.l0_of(r) for r in runs]
     setup = mc.setup_of(l0s[0], setup_path)
-    infos0 = [mc.read_info(mc.need_file(l0, mc.L0_FILE, "../../L0/run_l0.py")) for l0 in l0s]
-    infos1 = [mc.read_info(mc.need_file(l1, mc.L1_FILE, "../../L1/run_l1.py")) for l1 in l1s]
-    for l0, info in zip(l0s[1:], infos0[1:]):
-        if info.get("setup", {}).get("name") != setup.name:
-            sys.exit(f"ERROR: {l0} was analysed with setup {info.get('setup', {}).get('name')}, the first run with "
-                     f"{setup.name}: give runs of one setup")
-    calib_paths = calib_paths or [mc.calibration_of(l1, i1) for i1, l1 in zip(infos1, l1s)]
-    calibs = [mc.read_json(p) for p in calib_paths]
-    if len(calibs) > 1:
-        share_poor(calibs)
-    spans = [i["span_ns"] * 1e-9 for i in infos0]
-    span_s = float(sum(spans))
     nl = len(setup.layers)
     names = [layer.name for layer in setup.layers]
-    label = mc.combined_name(runs) if len(runs) > 1 else infos0[0]["run"]
+    label = mc.combined_name(runs) if len(runs) > 1 else os.path.basename(mc.run_folder_of(runs[0]) or runs[0])
+    single = len(runs) == 1
+    mc.make_output_folder(out)
 
     lines = []
 
     def report(text=""):
         print(text)
         lines.append(text)
+
+    # the calibrations first (small files): poor timing in any run = poor in all, and the mean calibration
+    if calib_paths is None:
+        calib_paths = []
+        for l1 in l1s:
+            calib_paths.append(mc.calibration_of(l1, mc.read_info(mc.need_file(l1, mc.L1_FILE,
+                                                                               "../../L1/run_l1.py"))))
+    mean = ts.MeanCalibration(AVERAGED)
+    for p in calib_paths:
+        mean.add(mc.read_json(p))
+    poor_names = mean.poor_names()
+    calib = mean.result()
+    mc.write_json(os.path.join(out, MEAN_CALIB), calib)
+
+    S = ts.Sums(setup, poor_names)
+    metas = []
+    tracks_path = os.path.join(out, mc.TRACKS_FILE)
+    if single:      # one run: tracks.root as before, and its partial for later combinations
+        info0 = mc.read_info(mc.need_file(l0s[0], mc.L0_FILE, "../../L0/run_l0.py"))
+        if info0.get("setup", {}).get("name") != setup.name and setup_path is None:
+            sys.exit(f"ERROR: {l0s[0]} was analysed with setup {info0.get('setup', {}).get('name')}")
+        own = mc.read_json(calib_paths[0])
+        cols, pts = tracking.run_tracks(l1s[0], setup, own, 0)
+        mc.write_tree(tracks_path, "tracks", cols)
+        mc.write_tree(tracks_path, "points", pts, update=True)
+        key, cal = ts.partial_key(runs[0], setup)
+        if os.path.realpath(cal) == os.path.realpath(calib_paths[0]) and setup_path is None:
+            _, meta = ts.save_partial(runs[0], setup, cols, pts, info0, cal, key)
+        else:          # another calibration or setup than the run's own: no partial (it would not match its key)
+            meta = {"run": os.path.realpath(runs[0]), "name": label, "number": mc.run_number(runs[0]),
+                    "span_s": float(info0["span_ns"]) * 1e-9, "calibration": calib_paths[0],
+                    "n_tracks": int(len(cols["event"])),
+                    "ab": {p.name: int(info0.get("paddles", {}).get(p.name, {}).get("AB", 0)) for p in setup.paddles}}
+        cols["hilo"] = ts.hilo_mask(cols, pts, setup)
+        S.add(cols, meta["number"])
+        metas.append(meta)
+        del cols, pts
+    else:           # several runs: one at a time from their partials
+        if setup_path is not None:
+            sys.exit("ERROR: --setup with several runs: the partials are made with each run's own setup file")
+        bar = mc.Progress("Runs (partials, sums)", len(runs))
+        made = 0
+        for r, cp in zip(runs, calib_paths):
+            path, meta, new, cal = ts.ensure_partial(r, setup, remake)
+            if meta.get("setup") != setup.name:
+                sys.exit(f"ERROR: {r} was analysed with setup {meta.get('setup')}, the first run with {setup.name}: "
+                         "give runs of one setup")
+            if os.path.realpath(cal) != os.path.realpath(cp):
+                sys.exit(f"ERROR: {r}: calibration {cp} given, its partial uses {cal}")
+            made += new
+            S.add(ts.load_partial(path, setup), meta["number"])
+            metas.append(meta)
+            bar.update(1, meta["name"] + (" (partial made)" if new else ""))
+        bar.close()
+        print(f"Partials ({ts.PARTIAL} in each run's L2/muons): {made} made, {len(runs) - made} up to date")
+    spans = [m["span_s"] for m in metas]
+    span_s = float(sum(spans))
+    n = S.n
 
     report(f"L2 muons folder : {out}")
     report(f"Runs            : {label}, {span_s:.3f} s")
@@ -240,22 +286,9 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
     report(f"Setup           : {setup.name}")
     report(f"Track points    : {setup.tracks['points']} (setup [tracks] points: \"measured\" = from tA - tB as it is, "
            f"\"inside\" = the best estimate inside the paddle)")
-
-    parts = [tracking.run_tracks(l1, setup, cal, k) for k, (l1, cal) in enumerate(zip(l1s, calibs))]
-    cols = {k: np.concatenate([p[0][k] for p in parts]) for k in parts[0][0]}
-    pts = {k: np.concatenate([p[1][k] for p in parts]) for k in parts[0][1]}
-    offsets = np.cumsum([0] + [len(p[0]["event"]) for p in parts])[:-1]
-    pts["track"] = pts["track"] + np.repeat(offsets, [len(p[1]["track"]) for p in parts]).astype(np.int64)
-    del parts
-    n = len(cols["event"])
-    theta, sig_theta, tof, s, inv_beta = (cols[k] for k in ("theta_deg", "sigma_theta_deg", "tof_ns", "s_cm",
-                                                             "inv_beta"))
-    mc.make_output_folder(out)
-    calib = mean_calibration(calibs)
-    mc.write_json(os.path.join(out, MEAN_CALIB), calib)
-    tracks_path = os.path.join(out, mc.TRACKS_FILE)
-    mc.write_tree(tracks_path, "tracks", cols)
-    mc.write_tree(tracks_path, "points", pts, update=True)
+    if not single:
+        report(f"Several runs    : added up one run at a time ({ts.PARTIAL} per run); medians and percentiles from "
+               f"fine histograms (to within a bin: 0.01 deg, 1 ps, 0.01 cm, 1e-4 in 1/beta)")
 
     # ---- toy expectation ----
     print("Toy cosmic muons for the expectation ...")
@@ -270,31 +303,31 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
             tcols[f"x_{layer.name}"] = toy["x"][:, layer.index]
             tcols[f"y_{layer.name}"] = toy["y"][:, layer.index]
             tcols[f"u_true_{layer.name}"] = toy["u_true"][:, layer.index]   # true position along its paddle
-        mc.write_tree(tracks_path, "toy", tcols, update=True)
+        if single:
+            mc.write_tree(tracks_path, "toy", tcols, update=True)
+        else:
+            mc.write_tree(os.path.join(out, ts.TOY_FILE), "toy", tcols)
 
     # ---- summary ----
-    ok = np.isfinite(theta)
+    th, sig, tof, s, ib, dt = (S.h[k] for k in ("theta", "sig_theta", "tof", "s", "inv_beta", "dt"))
     report()
     report(f"{n} tracks (events with two-end hits in {'two' if nl == 2 else 'two or more'} layers), "
            f"{n / span_s:.4f} +- {math.sqrt(n) / span_s:.4f} Hz")
     for bit, name, text in mc.TRACK_FLAGS:
-        k = int(((cols["flags"] & bit) != 0).sum())
+        k = S.flag_counts.get(bit, 0)
         if k:
             report(f"  {name:<10}{k:>6}  {text}")
-    report("  by L1 tag: " + ", ".join(f"{name} {int((cols['tag'] == code).sum())}" for code, name, _ in mc.EVENT_TAGS
-                                       if (cols["tag"] == code).any()))
-    if ok.any():
-        report(f"Zenith angle    : mean {theta[ok].mean():.1f} deg, median {np.median(theta[ok]):.1f} deg, "
-               f"typical error {np.median(sig_theta[ok]):.1f} deg")
-        good_tof = np.isfinite(inv_beta)
-        if good_tof.any():
-            report(f"Time of flight  : median {np.median(tof[good_tof]):.3f} ns over a median path of "
-                   f"{np.median(s[good_tof]):.1f} cm (s/c = {np.median(s[good_tof]) / mc.C_CM_PER_NS:.3f} ns)")
-            ib = inv_beta[good_tof]
-            dt = (tof - s / mc.C_CM_PER_NS)[good_tof]
-            report(f"1/beta          : median {np.median(ib):.3f}, spread (robust sigma) "
-                   f"{1.4826 * np.median(np.abs(ib - np.median(ib))):.3f}; tof - s/c robust sigma "
-                   f"{mc.to_ps(1.4826 * np.median(np.abs(dt - np.median(dt)))):.0f} ps")
+    report("  by L1 tag: " + ", ".join(f"{name} {S.tag_counts[code]}" for code, name, _ in mc.EVENT_TAGS
+                                       if S.tag_counts.get(code)))
+    if th.total:
+        report(f"Zenith angle    : mean {S.theta_sum / th.total:.1f} deg, median {th.median():.1f} deg, "
+               f"typical error {sig.median():.1f} deg")
+        if ib.total:
+            report(f"Time of flight  : median {tof.median():.3f} ns over a median path of "
+                   f"{s.median():.1f} cm (s/c = {s.median() / mc.C_CM_PER_NS:.3f} ns)")
+            report(f"1/beta          : median {ib.median():.3f}, spread (robust sigma) "
+                   f"{1.4826 * ib.mad():.3f}; tof - s/c robust sigma "
+                   f"{mc.to_ps(1.4826 * dt.mad()):.0f} ps")
 
     expected = {}
     if toy is not None:
@@ -312,8 +345,7 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
                 a, b = (pi, pj) if pi.layer.index < pj.layer.index else (pj, pi)
                 sel = (toy["paddles"][:, a.layer.index] == a.index) & (toy["paddles"][:, b.layer.index] == b.index)
                 rate = float(w[sel].sum())
-                meas = int(((cols[f"paddle_{a.layer.name}"] == a.index) &
-                            (cols[f"paddle_{b.layer.name}"] == b.index)).sum())
+                meas = pair_count(S, a, b)
                 crossing[f"{a.name}+{b.name}"] = {"expected_hz": rate, "measured": meas,
                                                   "expected_count": rate * span_s}
                 ratio = meas / (rate * span_s) if rate > 0 else float("nan")
@@ -327,25 +359,25 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
                f"the true flux over the assumed one")
         report(f"     (vertical intensity {flux:.0f} +- {setup.flux['vertical_intensity'] * err:.0f} /(m^2 s sr) "
                f"if the paddles were fully efficient)")
-        th = toy["theta"]
-        report(f"  toy zenith angle (reconstructed like the data): mean {np.average(th, weights=w):.1f} deg; "
+        thy = toy["theta"]
+        report(f"  toy zenith angle (reconstructed like the data): mean {np.average(thy, weights=w):.1f} deg; "
                f"true mean {np.average(toy['theta_true'], weights=w):.1f} deg")
         report()
         report("Single paddles: two-end hit rate against muons expected through the paddle (any direction)")
         singles = {}
         for p in setup.paddles:
             exp_r = mc.singles_rate(p, setup)
-            n_ab = sum(i0.get("paddles", {}).get(p.name, {}).get("AB", 0) for i0 in infos0)
+            n_ab = sum(m["ab"].get(p.name, 0) for m in metas)
             meas = n_ab / span_s if span_s > 0 else float("nan")
             singles[p.name] = {"expected_hz": exp_r, "measured_hz": meas}
             report(f"  {p.name:<10}{meas:>8.3f} Hz measured, {exp_r:.3f} Hz muons expected, ratio {meas / exp_r:.2f}")
         report("  (a ratio above 1: other particles (electrons, gammas, radioactivity) or noise also give two-end hits)")
         expected = {"pairs": crossing, "total_hz": total_rate, "ratio": ratio, "ratio_err": err,
                     "flux_if_efficient": flux, "singles": singles,
-                    "toy_mean_theta_deg": float(np.average(th, weights=w)),
+                    "toy_mean_theta_deg": float(np.average(thy, weights=w)),
                     "toy_true_mean_theta_deg": float(np.average(toy["theta_true"], weights=w))}
 
-    checks = map_check(cols, tcols if toy is not None else None, setup, calib)
+    checks = map_check(S, tcols if toy is not None else None, setup)
     if checks:
         report()
         report("Channel-map check: the mean position along a layer's paddles for the tracks through each paddle of")
@@ -362,12 +394,24 @@ def run(out, runs, setup_path=None, toy_muons=None, calib_paths=None):
     info.update({"run": label, "runs": [os.path.realpath(r) for r in runs], "l0_folders": l0s, "l1_folders": l1s,
                  "span_ns": span_s * 1e9, "spans_s": spans, "setup": {"name": setup.name, "path": setup.path},
                  "calibrations": calib_paths, "calibration": os.path.join(out, MEAN_CALIB), "n_tracks": int(n),
-                 "expected": expected, "flux": setup.flux, "layers": names, "map_check": checks})
-    mc.write_info(tracks_path, info)
+                 "expected": expected, "flux": setup.flux, "layers": names, "map_check": checks,
+                 "poor_timing": poor_names, "tracks_file": mc.TRACKS_FILE if single else None})
+    if single:
+        mc.write_info(tracks_path, info)
+    sums_path = os.path.join(out, ts.SUMS_FILE)
+    S.save(sums_path, info)
     with open(os.path.join(out, "tracks_summary.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    print(f"Saved {tracks_path} and tracks_summary.txt")
-    return tracks_path
+    print(f"Saved {sums_path}" + (f", {tracks_path}" if single else f", {ts.TOY_FILE}") + " and tracks_summary.txt")
+    return sums_path
+
+
+def pair_count(S, a, b):
+    """Tracks through paddle a (higher layer index first as in the old table) and paddle b."""
+    M = S.pairs.get((a.layer.name, b.layer.name))
+    if M is not None:
+        return int(M[a.index, b.index])
+    return int(S.pairs[(b.layer.name, a.layer.name)][b.index, a.index])
 
 
 def main():
@@ -379,9 +423,10 @@ def main():
     ap.add_argument("--setup", default=None, help="Setup file (default: the one L0 used)")
     ap.add_argument("--toy-muons", type=int, default=None,
                     help="Toy muons per layer for the expectation (default: the setup's [flux] toy_muons)")
+    ap.add_argument("--remake", action="store_true", help="Several runs: make every run's partial again")
     args = ap.parse_args()
     runs, out = l2_runs_and_out(args, KIND)
-    run(out, runs, args.setup, args.toy_muons)
+    run(out, runs, args.setup, args.toy_muons, remake=args.remake)
 
 
 def l2_runs_and_out(args, kind):

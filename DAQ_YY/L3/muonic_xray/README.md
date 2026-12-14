@@ -5,7 +5,9 @@ A negative muon that stops in the Al block is caught by an Al atom and falls to 
 2 cm under the block can catch them at the time of the muon. [`muonic_xray.py`](muonic_xray.py) makes the LYSO
 spectrum of the stopped-muon candidates only.
 
-It reads only L2 muonic's results ([`../../L2/muonic`](../../L2/muonic/): `muonic.root`), which carry everything:
+It reads only L2 muonic's results ([`../../L2/muonic`](../../L2/muonic/): `muonic.root`, which holds the stop
+candidates and the tracks with a prompt LYSO event, and in its `info` the counts of all kept tracks), which carry
+everything:
 
 | Step | Rule | Made in |
 |---|---|---|

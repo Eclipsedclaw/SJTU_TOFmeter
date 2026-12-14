@@ -29,9 +29,9 @@ Method (per run; the runs of --multi taken together):
               expected vetoed = sum over the bins of slow tracks x the vetoed share of all tracks there. Stops in
               the block give an excess into the block; the control shows the excess slow-looking tracks have
               anyway (mismeasured or two-particle tracks). Per threshold group (same bottom-layer efficiency).
-    late      dt = (t_middle - t_top) - s / c, relative to the median of its (top paddle, middle paddle) pair over
-              all kept tracks with the same calibration (fast muons dominate; no speed is assumed; pairs with fewer
-              than 20 tracks: the median of all), later than --late-sigma (2) x the early side's width
+    late      dt = (t_middle - t_top) - s x <1/beta> / c, relative to the median of its (top paddle, middle paddle)
+              pair over all kept tracks with the same calibration (fast muons dominate; pairs with fewer than 20
+              tracks: the median of all), later than --late-sigma (2) x the early side's width
               (median - 16th percentile: the timing resolution, mirrored from the fast muons)
     heavy     the middle layer's signal >= --heavy-mip (1.6) x its paddle's muon peak (L1's hmip)
     delayed   hits in each layer from 100 ns to --delayed-us (10 us) after the track, from L0's list of every hit
@@ -51,8 +51,22 @@ Method (per run; the runs of --multi taken together):
               their flags lyso_flags) and its crystal on the flood map (lyso_crystal, lyso_row, lyso_col, its
               centre in the panel's own frame lyso_xp_cm, lyso_yp_cm, the map it came from lyso_map), for
               ../../L3/muonic_xray.
-No speed of light, MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as
-measured (ns, muon peaks, ADC x ns).
+    in turn   the runs are taken one at a time, so the memory does not grow with every run's LYSO events and hits.
+              Each run is read once into a partial file, runNNNNN/L2/muonic/partial.npz: its kept tracks with all
+              the numbers above that need no setting, its delayed hits, and only the LYSO events near a track
+              (-5.6 .. +15.2 us around it; ~0.02 per track instead of ~1.3 million per run). A partial is made
+              again when the run's L0, L1 or LYSO results, its calibration or setup file, the track code
+              (../../common/tracking.py), --delayed-us or the partial format change, or with --remake. The runs
+              are then read from their partials twice: first for what is measured on all runs at once (each paddle
+              pair's median dt per calibration, the early width, the board-8 offset), then for the flags of the
+              settings, the LYSO matches, the counts and the fixed-bin histograms. Only the stop candidates and the
+              tracks with a prompt LYSO event are kept to the end (~0.3 MB per 25-min run). The numbers are the
+              same as when every run is held in memory at once.
+No MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as measured (ns, muon
+peaks, ADC x ns). The one expectation used is <1/beta> in dt's path term (longer paths of inclined tracks): not
+beta = 1 but the median 1/beta of EXPACS sea-level muons through the lab's lead, from the Geant4 lead scan of
+../muons/leadscan_compare.py (simulated tracks with hits in the top and middle layers, true flight time / path;
+10 cm roof: 1.0012), read at each start (~15 s); --inv-beta sets it by hand.
 
 Usage:
     python3 muonic_select.py --multi 102-107
@@ -65,7 +79,9 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
                          against all tracks (into the block and the control, per threshold group), the LYSO offset
                          and live share, the delayed hits, the candidates
     candidates.csv       every vetoed track into the block (stop candidates) with its numbers and LYSO events
-    muonic.root          tree 'tracks': every kept track with the numbers above; 'info' (read by ../../L3/muonic_xray)
+    muonic.root          tree 'tracks': the stop candidates and every track with a prompt LYSO event (--all-rows:
+                         every kept track; the memory then grows with the runs again), with the numbers above;
+                         'info' with the counts of all kept tracks (read by ../../L3/muonic_xray)
     plots/ (one plot per file):
         no_bottom_fraction    share of tracks without a bottom hit against the distance to the bottom layer's
                               edge: into the block / control, all / heavy or late
@@ -76,6 +92,7 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
                               tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
         lyso_muon_signal      LYSO charge of the prompt LYSO events of the tracks crossing the panel
+    and in each run's L2/muonic: partial.npz (see 'in turn'; used again by the next combination of runs)
 """
 
 import os
@@ -86,8 +103,12 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import argparse
 import csv
 import datetime
+import hashlib
+import json
 import math
 import sys
+import time
+import zipfile
 
 import numpy as np
 
@@ -101,7 +122,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -113,6 +134,17 @@ LYSO_CORE_CM = 2.0         # the LYSO's live share: tracks whose line crosses th
 DELAY_MIN_NS = 100.0       # delayed hits: from 100 ns after the track (L0 events last 30 ns) ...
 SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # distance to the bottom layer's edge (sigma)
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
+PARTIAL = "partial.npz"    # each run's partial, in its own L2/muonic folder
+PARTIAL_VERSION = 2        # raise when what a partial holds changes: the older partials are then made again
+NEAR_COLS = ("t", "q", "complete", "mask", "X", "Y", "crystal", "row", "col", "xp_cm", "yp_cm", "crystal_map",
+             "flags", "n_records")   # what a partial keeps of the LYSO events near its tracks
+LYSO_COLS = ("lyso_n", "lyso_dt_ns", "lyso_q", "lyso_complete", "lyso_mask", "lyso_X", "lyso_Y", "lyso_crystal",
+             "lyso_row", "lyso_col", "lyso_xp_cm", "lyso_yp_cm", "lyso_map", "lyso_flags", "lyso_n_records",
+             "lyso_delayed_n", "lyso_delayed_dt_ns", "lyso_delayed_q", "lyso_live")   # set by match_lyso
+VETO_BINS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.5])   # plot no_bottom_fraction (sigma)
+MIDDLE_BINS = np.arange(0, 6.01, 0.2)                       # plot middle_signal (muon peaks)
+DT_BINS = np.arange(-4.0, 4.01, 0.2)                        # plot time_of_flight (ns)
+DELAYED_KEYS = ("stop", "stop_heavy", "stop_late", "through", "control")   # the rows of the delayed-hit table
 
 
 # ---- geometry ----
@@ -315,10 +347,123 @@ def read_run(run, run_index, top, mid, bot, block):
             "lyso": read_lyso(run, origin_ns), "work": read_work_hits(run)}
 
 
+# ---- one run's partial ----
+
+def file_id(path):
+    """[name, size, mtime_ns] of a file; None if it is missing."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
+
+
+def tracking_id():
+    """sha1 of ../../common/tracking.py: the track fit the partials hold."""
+    with open(os.path.splitext(tracking.__file__)[0] + ".py", "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def near_range(args):
+    """The LYSO events (ns from the track's middle-layer time) a partial keeps: all the merge can ask for with these
+    settings. Measured offset: its peak lies within +-(SEARCH_US + FINE_HALF_NS), the window is <= 3 x
+    FINE_HALF_NS wide on each side; given offset (--offset-ns): that offset; --window-ns: that window."""
+    if args.offset_ns is None:
+        off_lo, off_hi = -SEARCH_US * 1e3 - FINE_HALF_NS, SEARCH_US * 1e3 + FINE_HALF_NS
+        w = args.window_ns if args.window_ns is not None else 3.0 * FINE_HALF_NS
+    else:
+        off_lo = off_hi = float(args.offset_ns)
+        w = args.window_ns if args.window_ns is not None else MIN_WINDOW_NS
+    return (float(min(-SEARCH_US * 1e3, off_lo - w)),
+            float(max(SEARCH_US * 1e3, off_hi + w, off_hi + args.delayed_us * 1e3)))
+
+
+def partial_path(run):
+    return os.path.join(mc.level_of(run, "L2"), "muonic", PARTIAL)
+
+
+def partial_key(run, args):
+    """What a partial is made from; it is made again when any of it changes. Also returns the calibration file."""
+    l0, l1 = mc.l0_of(run), mc.l1_of(run)
+    info1 = mc.read_info(os.path.join(l1, mc.L1_FILE))
+    cal = mc.calibration_of(l1, info1)
+    key = {"partial_version": PARTIAL_VERSION, "tracking": tracking_id(),
+           "l0": file_id(os.path.join(l0, mc.L0_FILE)),
+           "work": file_id(os.path.join(l0, mc.WORK_DIR, mc.EVENTS_FILE)),
+           "l1": file_id(os.path.join(l1, mc.L1_FILE)), "calibration": file_id(cal),
+           "lyso": file_id(os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)),
+           "setup": file_id(mc.setup_of(l0).path), "delayed_us": float(args.delayed_us)}
+    return key, cal
+
+
+def read_meta(path):
+    """The partial's record (JSON), None if there is no readable partial."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with np.load(path) as Z:
+            return json.loads(str(Z["meta"]))
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return None
+
+
+def make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near):
+    """Read one run completely (as before), keep what the merge needs, write it to `path`; returns its record."""
+    R = read_run(run, 0, top, mid, bot, block)
+    derive(R, top, mid, bot, block, lyso_obj)
+    match_delayed([R], mid, bot, args)
+    T = R["tracks"]
+    n = len(T["event"])
+    cols = [k for k, v in T.items() if isinstance(v, np.ndarray) and len(v) == n and v.dtype.kind in "biuf"]
+    arrays = {f"T.{k}": T[k] for k in cols}
+    L = R["lyso"]
+    lyso = None
+    if L is not None:
+        t0 = T[f"t_{mid}"]
+        a = np.searchsorted(L["t"], t0 + near[0], "left")
+        b = np.searchsorted(L["t"], t0 + near[1], "right")
+        d = np.zeros(len(L["t"]) + 1, np.int64)
+        np.add.at(d, a, 1)
+        np.add.at(d, b, -1)
+        keep = np.cumsum(d)[:-1] > 0               # every LYSO event near at least one track, still sorted by time
+        arrays.update({f"N.{k}": np.asarray(L[k])[keep] for k in NEAR_COLS})
+        lyso = {"busy": L["busy"], "span_s": L["span_s"], "n": int(len(L["t"])), "near": int(keep.sum()),
+                "path": L["path"]}
+    poor = sorted(nm for nm, v in (mc.read_json(R["calibration"]).get("paddles") or {}).items()
+                  if (v or {}).get("timing_poor"))
+    meta = {"partial_version": PARTIAL_VERSION, "script": f"muonic_select.py {VERSION}", "created": mc.now_text(),
+            "key": key, "name": R["name"], "run": run, "setup": R["setup"].name, "calibration": R["calibration"],
+            "span_s": R["span_s"], "thresholds": R["thresholds"], "note": R["note"],
+            "middle_share": [int(x) for x in R["middle_share"]], "poor": poor, "lyso": lyso,
+            "work": {"path": R["work"]["path"]} if R["work"] is not None else None,
+            "chance": R["chance"], "chance_ab": R["chance_ab"], "delayed_us": float(args.delayed_us),
+            "near_ns": list(near), "n_tracks": int(n), "columns": cols}
+    arrays["meta"] = np.array(json.dumps(meta, default=float))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.writing"          # own name per process: two at once never mix
+    with open(tmp, "wb") as f:
+        np.savez_compressed(f, **arrays)
+    os.replace(tmp, path)
+    return meta
+
+
+def ensure_partial(run, top, mid, bot, block, lyso_obj, args, near):
+    """The run's partial (path, record, made now?, calibration file), made first if missing or out of date."""
+    path = partial_path(run)
+    key, cal = partial_key(run, args)
+    meta = read_meta(path)
+    fresh = (meta is not None and not args.remake and meta.get("key") == key
+             and meta["near_ns"][0] <= near[0] and meta["near_ns"][1] >= near[1])
+    if fresh:
+        return path, meta, False, cal
+    return path, make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near), True, cal
+
+
 # ---- the selection ----
 
-def derive(R, top, mid, bot, block, lyso_obj, args):
-    """The line's numbers and the selection flags of every track of one run (added to R['tracks'])."""
+def derive(R, top, mid, bot, block, lyso_obj):
+    """The line's numbers and the flags that need no setting, for every track of one run (added to R['tracks']);
+    the flags of the settings (accepted, control, heavy) are set by setting_flags."""
     T = R["tracks"]
     setup = R["setup"]
     line = Line(T, top, mid)
@@ -350,29 +495,65 @@ def derive(R, top, mid, bot, block, lyso_obj, args):
         s = (line.zt - line.zm) * line.stretch
         T["s_tm_cm"] = s
         T["tof_tm_ns"] = T[f"t_{mid}"] - T[f"t_{top}"]
-        T["dt_tm_ns"] = T["tof_tm_ns"] - s / mc.C_CM_PER_NS
+        T["dt_tm_ns"] = np.full(len(s), np.nan)   # set in the merge: tof - s x <1/beta> / c (expected_inv_beta)
     T["clean"] = ((T[f"n_groups_{top}"] == 1) & (T[f"n_groups_{mid}"] == 1) & (T[f"outside_{top}"] == 0)
                   & (T[f"outside_{mid}"] == 0)).astype(np.int32)
     T["bottom_hits"] = (T[f"n_ab_{bot}"] + T[f"n_one_{bot}"]).astype(np.int32)
     T["vetoed"] = (T["bottom_hits"] == 0).astype(np.int32)
-    T["accepted"] = (T["clean"].astype(bool) & (T["bottom_sigma"] >= args.bottom_sigma)).astype(np.int32)
     T["into"] = (T["path_block_cm"] > 0).astype(np.int32)
+
+
+def expected_inv_beta(args):
+    """<1/beta> for dt's path term and how it was found: --inv-beta, else the weighted median of c x tof / s of the
+    Geant4 lead scan's tracks with hits in the top and middle layers (EXPACS sea-level muons through --lead cm of
+    lead; bars above half the simulated muon peak, the setup's event window). Not beta = 1 (no known muon value
+    in the processing); the threshold changes it by < 1e-4 (0.3 .. 0.7 muon peaks: 1.00123 .. 1.00116)."""
+    if args.inv_beta is not None:
+        return float(args.inv_beta), f"{args.inv_beta:g} (--inv-beta)"
+    sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "muons")))
+    import leadscan_compare as lc
+    points, _ = lc.scan_files(args.scan, args.lead) if os.path.isdir(args.scan) else ([], None)
+    if not points:
+        sys.exit(f"ERROR: no lead scan for {args.lead:g} cm in {args.scan} (leadscan_t{args.lead:g}_E*.root): "
+                 "give --scan, or --inv-beta by hand")
+    peak = lc.sim_peak(lc.read_sim(points, args.lead, "Lead scan, muon peak", lc.PEAK_THR, 30.0, 3))
+    sim = lc.read_sim(points, args.lead, "Lead scan, expected 1/beta", 0.5 * peak, 30.0, 3)
+    tm = ((sim["layers"] & 3) == 3) & (sim["s"] > 0) & np.isfinite(sim["tof"])
+    if not tm.any():
+        sys.exit(f"ERROR: no simulated track in the top and middle layers in {args.scan}")
+    k = lc.weighted_quantile(mc.C_CM_PER_NS * sim["tof"][tm] / sim["s"][tm], sim["w"][tm], 0.5)
+    return k, (f"{k:.5f}: median 1/beta of EXPACS muons through {args.lead:g} cm lead (Geant4 lead scan "
+               f"{args.scan}, {int(tm.sum())} tracks in the top and middle layers)")
+
+
+def flight_dt(tof, s, inv_beta):
+    """dt = tof - s x <1/beta> / c (ns): the flight time beyond what a typical muon of the expected flux needs."""
+    return tof - s * inv_beta / mc.C_CM_PER_NS
+
+
+def setting_flags(T, mid, args):
+    """The flags that follow from the settings: accepted, control, heavy."""
+    T["accepted"] = (T["clean"].astype(bool) & (T["bottom_sigma"] >= args.bottom_sigma)).astype(np.int32)
     T["control"] = ((T["path_block_cm"] <= 0) & (T["edge_block_cm"] > args.outside_cm)).astype(np.int32)
     T["heavy"] = (T[f"hmip_{mid}"] >= args.heavy_mip).astype(np.int32)
 
 
-def centre_dt(runs, top, mid, args):
-    """dt relative to its paddle pair's median (per calibration file), the early side's width, and 'late'."""
-    groups = {}
-    for R in runs:
-        groups.setdefault(os.path.realpath(R["calibration"]), []).append(R)
-    poor_any = {n for R in runs for n, v in (mc.read_json(R["calibration"]).get("paddles") or {}).items()
-                if (v or {}).get("timing_poor")}          # poor in any run of the set: poor in all (as L2 muons)
-    widths = []
-    for members in groups.values():
-        dt = np.concatenate([R["tracks"]["dt_tm_ns"][R["tracks"]["clean"] == 1] for R in members])
-        pair = np.concatenate([(R["tracks"][f"paddle_{top}"] * 1000 + R["tracks"][f"paddle_{mid}"])
-                               [R["tracks"]["clean"] == 1] for R in members])
+def by_pair(key, med, glob_med):
+    """The median of each track's (top, middle) pair (the group's median where the pair has too few tracks), and
+    whether the pair had its own."""
+    u, inv = np.unique(key, return_inverse=True)
+    ref = np.array([med.get(int(k), glob_med) for k in u], dtype=float)[inv]
+    own = np.array([int(k) in med for k in u], dtype=np.int32)[inv]
+    return ref, own
+
+
+def pair_medians(groups):
+    """For each calibration group (runs with the same calibration file): the median dt of all its clean tracks and
+    of each (top, middle) paddle pair with at least PAIR_MIN of them."""
+    out = {}
+    for gk, g in groups.items():
+        dt = np.concatenate(g["dt"]) if g["dt"] else np.zeros(0)
+        pair = np.concatenate(g["pair"]) if g["pair"] else np.zeros(0, np.int64)
         ok = np.isfinite(dt)
         glob_med = float(np.median(dt[ok])) if ok.any() else 0.0
         med = {}
@@ -380,25 +561,33 @@ def centre_dt(runs, top, mid, args):
             m = ok & (pair == p)
             if m.sum() >= PAIR_MIN:
                 med[int(p)] = float(np.median(dt[m]))
-        for R in members:                            # paddles with poor timing (L1): no 'late' judgement
-            T = R["tracks"]
-            poor = [p.index for p in R["setup"].paddles if p.name in poor_any]
-            T["poor_time"] = (np.isin(T[f"paddle_{top}"], poor) | np.isin(T[f"paddle_{mid}"], poor)).astype(np.int32)
-            R["poor_names"] = [R["setup"].paddles[i].name for i in poor]
-            key = T[f"paddle_{top}"] * 1000 + T[f"paddle_{mid}"]
-            ref = np.array([med.get(int(k), glob_med) for k in key], dtype=float)
-            T["dt_rel_ns"] = T["dt_tm_ns"] - ref
-            T["pair_median"] = np.array([int(k) in med for k in key], dtype=np.int32)
-        widths.append(np.concatenate([R["tracks"]["dt_rel_ns"][(R["tracks"]["clean"] == 1)
-                                                               & (R["tracks"]["poor_time"] == 0)] for R in members]))
+        out[gk] = (glob_med, med)
+    return out
+
+
+def early_width(groups, medians, poor_idx):
+    """The early side's width of dt_rel (median - 16th percentile) of the clean tracks of all runs, without the
+    paddles of poor timing."""
+    widths = []
+    for gk, g in groups.items():
+        glob_med, med = medians[gk]
+        for dt, pair in zip(g["dt"], g["pair"]):
+            ref, _ = by_pair(pair, med, glob_med)
+            poor = np.isin(pair // 1000, poor_idx) | np.isin(pair % 1000, poor_idx)
+            widths.append((dt - ref)[~poor])
     allrel = np.concatenate(widths) if widths else np.zeros(0)
     allrel = allrel[np.isfinite(allrel)]
-    sigma = float(np.median(allrel) - np.percentile(allrel, 16)) if len(allrel) > 20 else float("nan")
-    for R in runs:
-        T = R["tracks"]
-        with np.errstate(invalid="ignore"):
-            T["late"] = ((T["dt_rel_ns"] > args.late_sigma * sigma) & (T["poor_time"] == 0)).astype(np.int32)
-    return sigma, len(groups)
+    return float(np.median(allrel) - np.percentile(allrel, 16)) if len(allrel) > 20 else float("nan")
+
+
+def centre_run(T, top, mid, glob_med, med, poor_idx, sigma, args):
+    """dt relative to its paddle pair's median, the poor-timing flag and 'late' for one run's tracks."""
+    T["poor_time"] = (np.isin(T[f"paddle_{top}"], poor_idx) | np.isin(T[f"paddle_{mid}"], poor_idx)).astype(np.int32)
+    ref, own = by_pair(T[f"paddle_{top}"] * 1000 + T[f"paddle_{mid}"], med, glob_med)
+    T["dt_rel_ns"] = T["dt_tm_ns"] - ref
+    T["pair_median"] = own
+    with np.errstate(invalid="ignore"):
+        T["late"] = ((T["dt_rel_ns"] > args.late_sigma * sigma) & (T["poor_time"] == 0)).astype(np.int32)
 
 
 # ---- the LYSO panel ----
@@ -439,26 +628,10 @@ def fit_gauss_flat(x, a, b, mu0, sig0):
     return q, np.linalg.inv(H)
 
 
-def lyso_offset(runs, mid, args):
-    """The board-8 offset: t_LYSO - t_middle of all kept tracks (the coincidences come from the tracks through
-    the panel; the line's error blurs its edges by 2-4 cm). Returns a dict with the offset, its sigma, the window
-    and the differences (coarse and fine)."""
-    diffs = []
-    n_tracks = 0
-    for R in runs:
-        L = R["lyso"]
-        if L is None:
-            continue
-        T = R["tracks"]
-        sel = np.where(T["clean"] == 1)[0]
-        n_tracks += len(sel)
-        t0 = T[f"t_{mid}"][sel]
-        a = np.searchsorted(L["t"], t0 - SEARCH_US * 1e3, "left")
-        b = np.searchsorted(L["t"], t0 + SEARCH_US * 1e3, "right")
-        for i, j, t in zip(a, b, t0):
-            if j > i:
-                diffs.append(L["t"][i:j] - t)
-    d = np.concatenate(diffs) if diffs else np.zeros(0)
+def lyso_offset(d, n_tracks, args):
+    """The board-8 offset: from d = t_LYSO - t_middle of all kept tracks (the coincidences come from the tracks
+    through the panel; the line's error blurs its edges by 2-4 cm). Returns a dict with the offset, its sigma, the
+    window and the differences (coarse and fine)."""
     res = {"tracks": n_tracks, "diffs": d, "found": False}
     if args.offset_ns is not None:
         res.update(found=True, offset=args.offset_ns, sigma=float("nan"), given=True)
@@ -470,7 +643,6 @@ def lyso_offset(runs, mid, args):
             peak = 0.5 * (e[k] + e[k + 1])
             fb = np.arange(peak - FINE_HALF_NS, peak + FINE_HALF_NS + FINE_NS, FINE_NS)
             hf, ef = np.histogram(d, fb)
-            cf = 0.5 * (ef[1:] + ef[:-1])
             m = d[np.abs(d - peak) < 50]
             mu0 = float(np.median(m))
             sig0 = max(1.4826 * float(np.median(np.abs(m - mu0))), 1.0)
@@ -495,45 +667,43 @@ def lyso_offset(runs, mid, args):
     return res
 
 
-def match_lyso(runs, mid, off, args):
-    """The prompt and the delayed LYSO events of every kept track (columns added to the tracks)."""
-    for R in runs:
-        T = R["tracks"]
-        n = len(T["event"])
-        cols = {"lyso_n": np.zeros(n, np.int32), "lyso_dt_ns": np.full(n, np.nan), "lyso_q": np.full(n, np.nan),
-                "lyso_complete": np.zeros(n, np.int32), "lyso_mask": np.zeros(n, np.int32),
-                "lyso_X": np.full(n, np.nan), "lyso_Y": np.full(n, np.nan), "lyso_crystal": np.zeros(n, np.int32),
-                "lyso_row": np.zeros(n, np.int32), "lyso_col": np.zeros(n, np.int32),
-                "lyso_xp_cm": np.full(n, np.nan), "lyso_yp_cm": np.full(n, np.nan), "lyso_map": np.zeros(n, np.int32),
-                "lyso_flags": np.zeros(n, np.int32), "lyso_n_records": np.zeros(n, np.int32),
-                "lyso_delayed_n": np.zeros(n, np.int32), "lyso_delayed_dt_ns": np.full(n, np.nan),
-                "lyso_delayed_q": np.full(n, np.nan), "lyso_live": np.full(n, -1, np.int32)}
-        L = R["lyso"]
-        if L is not None and off["found"]:
-            t0 = T[f"t_{mid}"]
-            lo, hi = off["window"]
-            a = np.searchsorted(L["t"], t0 + lo, "left")
-            b = np.searchsorted(L["t"], t0 + hi, "right")
-            cols["lyso_n"] = (b - a).astype(np.int32)
-            for r in np.where(b > a)[0]:
-                k = a[r] + int(np.argmin(np.abs(L["t"][a[r]:b[r]] - t0[r] - off["offset"])))
-                cols["lyso_dt_ns"][r] = L["t"][k] - t0[r]
-                cols["lyso_q"][r] = L["q"][k]
-                cols["lyso_complete"][r] = L["complete"][k]
-                cols["lyso_mask"][r] = L["mask"][k]
-                cols["lyso_X"][r], cols["lyso_Y"][r] = L["X"][k], L["Y"][k]
-                cols["lyso_crystal"][r] = L["crystal"][k]
-                for c, key in (("lyso_row", "row"), ("lyso_col", "col"), ("lyso_xp_cm", "xp_cm"),
-                               ("lyso_yp_cm", "yp_cm"), ("lyso_map", "crystal_map"), ("lyso_flags", "flags"),
-                               ("lyso_n_records", "n_records")):
-                    cols[c][r] = L[key][k]
-            d0 = np.searchsorted(L["t"], t0 + hi, "right")
-            d1 = np.searchsorted(L["t"], t0 + off["offset"] + args.delayed_us * 1e3, "right")
-            cols["lyso_delayed_n"] = (d1 - d0).astype(np.int32)
-            for r in np.where(d1 > d0)[0]:
-                cols["lyso_delayed_dt_ns"][r] = L["t"][d0[r]] - t0[r]
-                cols["lyso_delayed_q"][r] = L["q"][d0[r]]
-        T.update(cols)
+def match_lyso(T, L, mid, off, args):
+    """The prompt and the delayed LYSO events of every kept track of one run (columns added to the tracks); L: the
+    run's LYSO events near its tracks (the partial's), sorted by time, or None."""
+    n = len(T["event"])
+    cols = {"lyso_n": np.zeros(n, np.int32), "lyso_dt_ns": np.full(n, np.nan), "lyso_q": np.full(n, np.nan),
+            "lyso_complete": np.zeros(n, np.int32), "lyso_mask": np.zeros(n, np.int32),
+            "lyso_X": np.full(n, np.nan), "lyso_Y": np.full(n, np.nan), "lyso_crystal": np.zeros(n, np.int32),
+            "lyso_row": np.zeros(n, np.int32), "lyso_col": np.zeros(n, np.int32),
+            "lyso_xp_cm": np.full(n, np.nan), "lyso_yp_cm": np.full(n, np.nan), "lyso_map": np.zeros(n, np.int32),
+            "lyso_flags": np.zeros(n, np.int32), "lyso_n_records": np.zeros(n, np.int32),
+            "lyso_delayed_n": np.zeros(n, np.int32), "lyso_delayed_dt_ns": np.full(n, np.nan),
+            "lyso_delayed_q": np.full(n, np.nan), "lyso_live": np.full(n, -1, np.int32)}
+    if L is not None and off["found"]:
+        t0 = T[f"t_{mid}"]
+        lo, hi = off["window"]
+        a = np.searchsorted(L["t"], t0 + lo, "left")
+        b = np.searchsorted(L["t"], t0 + hi, "right")
+        cols["lyso_n"] = (b - a).astype(np.int32)
+        for r in np.where(b > a)[0]:
+            k = a[r] + int(np.argmin(np.abs(L["t"][a[r]:b[r]] - t0[r] - off["offset"])))
+            cols["lyso_dt_ns"][r] = L["t"][k] - t0[r]
+            cols["lyso_q"][r] = L["q"][k]
+            cols["lyso_complete"][r] = L["complete"][k]
+            cols["lyso_mask"][r] = L["mask"][k]
+            cols["lyso_X"][r], cols["lyso_Y"][r] = L["X"][k], L["Y"][k]
+            cols["lyso_crystal"][r] = L["crystal"][k]
+            for c, key in (("lyso_row", "row"), ("lyso_col", "col"), ("lyso_xp_cm", "xp_cm"),
+                           ("lyso_yp_cm", "yp_cm"), ("lyso_map", "crystal_map"), ("lyso_flags", "flags"),
+                           ("lyso_n_records", "n_records")):
+                cols[c][r] = L[key][k]
+        d0 = np.searchsorted(L["t"], t0 + hi, "right")
+        d1 = np.searchsorted(L["t"], t0 + off["offset"] + args.delayed_us * 1e3, "right")
+        cols["lyso_delayed_n"] = (d1 - d0).astype(np.int32)
+        for r in np.where(d1 > d0)[0]:
+            cols["lyso_delayed_dt_ns"][r] = L["t"][d0[r]] - t0[r]
+            cols["lyso_delayed_q"][r] = L["q"][d0[r]]
+    T.update(cols)
 
 
 def match_delayed(runs, mid, bot, args):
@@ -581,44 +751,52 @@ def match_delayed(runs, mid, bot, args):
 
 # ---- counting ----
 
-def self_matched(T_all, sub):
-    """Vetoed tracks expected among the subset `sub` of a sample T_all if they lost their bottom hit as often as
-    all of the sample's tracks at the same distance to the bottom layer's edge (bins of SIGMA_BINS; geometry and
-    the bottom layer's inefficiency cancel). Returns (tracks, observed, expected, error of expected)."""
-    k, v = T_all["bottom_sigma"], T_all["vetoed"] == 1
+def subsets(args):
+    """The slow-track subsets of the stop test: (label, flag function)."""
+    return ((f"heavy (>= {args.heavy_mip:g} peaks)", lambda T: T["heavy"] == 1),
+            (f"late (> {args.late_sigma:g} sigma)", lambda T: T["late"] == 1),
+            ("heavy and late", lambda T: (T["heavy"] == 1) & (T["late"] == 1)),
+            ("heavy or late", lambda T: (T["heavy"] == 1) | (T["late"] == 1)),
+            ("neither", lambda T: (T["heavy"] == 0) & (T["late"] == 0)))
+
+
+def self_matched(g, label):
+    """Vetoed tracks expected among the subset `label` of a sample if they lost their bottom hit as often as all of
+    the sample's tracks at the same distance to the bottom layer's edge (bins of SIGMA_BINS; geometry and the
+    bottom layer's inefficiency cancel), from the sample's sums g. Returns (tracks, observed, expected, error of
+    expected)."""
+    n_bin_sub, n_sub, o_sub = g["sub"][label]
     exp = var = 0.0
-    for lo, hi in zip(SIGMA_BINS[:-1], SIGMA_BINS[1:]):
-        b = (k >= lo) & (k < hi)
-        n_s = int((b & sub).sum())
+    for j in range(len(SIGMA_BINS) - 1):
+        n_s = int(n_bin_sub[j])
         if n_s == 0:
             continue
-        n_a = int(b.sum())
+        n_a = int(g["n_bin"][j])
         if n_a < 10:                                   # too few tracks here: the sample's overall share
-            b = np.ones(len(k), bool)
-            n_a = len(k)
-        f = float((b & v).sum()) / n_a
+            n_a, v_a = g["n_tot"], g["v_tot"]
+        else:
+            v_a = int(g["v_bin"][j])
+        f = float(v_a) / n_a
         exp += n_s * f
         var += n_s ** 2 * f * (1 - f) / n_a
-    return int(sub.sum()), int((sub & v).sum()), exp, math.sqrt(var)
+    return int(n_sub), int(o_sub), exp, math.sqrt(var)
+
+
+def threshold_name(R, top, mid, bot):
+    th = R["thresholds"]
+    return f"{th[top]}/{th[mid]}/{th[bot]}"
 
 
 def threshold_groups(runs, top, mid, bot):
     """Runs with the same trigger thresholds (their bottom layers are equally efficient), the biggest first."""
     groups = {}
     for R in runs:
-        th = R["thresholds"]
-        groups.setdefault(f"{th[top]}/{th[mid]}/{th[bot]}", []).append(R)
-    return sorted(groups.items(), key=lambda kv: -sum(len(R["tracks"]["event"]) for R in kv[1]))
+        groups.setdefault(threshold_name(R, top, mid, bot), []).append(R)
+    return sorted(groups.items(), key=lambda kv: -sum(R["n_rows"] for R in kv[1]))
 
 
 def subset(T, mask):
     return {k: v[mask] for k, v in T.items() if isinstance(v, np.ndarray) and len(v) == len(mask)}
-
-
-def joined(runs):
-    keys = runs[0]["tracks"].keys()
-    return {k: np.concatenate([R["tracks"][k] for R in runs]) for k in keys
-            if isinstance(runs[0]["tracks"][k], np.ndarray)}
 
 
 def poisson_sig(obs, exp, err):
@@ -627,12 +805,109 @@ def poisson_sig(obs, exp, err):
     return (obs - exp) / math.sqrt(d) if d > 0 else float("nan")
 
 
+class Sums:
+    """What the summary and the plots need from ALL kept tracks, added run by run: counts (per run, per threshold
+    group and sample for the stop test) and fixed-bin histograms. Rows are kept only for the stop candidates and
+    the tracks with a prompt LYSO event (all rows with --all-rows)."""
+
+    def __init__(self, top, mid, bot, args):
+        self.top, self.mid, self.bot, self.args = top, mid, bot, args
+        self.groups = {}             # threshold group -> sample ('into', 'cont') -> sums for self_matched
+        self.veto = {}               # threshold group -> set -> [tracks per bin, vetoed per bin, tracks]
+        self.shape = {}              # (column, sample) -> [counts, values, below the bins, above]
+        self.control_x, self.control_y = [], []
+        self.delayed_bins = np.logspace(np.log10(DELAY_MIN_NS), np.log10(args.delayed_us * 1e3), 11)
+        self.thr_n, self.thr_hist = 0, np.zeros(len(self.delayed_bins) - 1, np.int64)
+        self.dly = {k: {"n": 0, "mid": 0, "bot": 0, "any": 0} for k in DELAYED_KEYS}
+        self.core = self.core_live = self.poor_clean = 0
+        self.rows = []
+
+    def add(self, R, T):
+        """One run's tracks (all flags and LYSO matches set): add them up and keep the rows needed later."""
+        top, mid, bot, args = self.top, self.mid, self.bot, self.args
+        acc = T["accepted"] == 1
+        into, ctl, vet = T["into"] == 1, T["control"] == 1, T["vetoed"] == 1
+        clean = T["clean"] == 1
+        R["counts"] = {"rows": int(len(T["event"])), "clean": int(clean.sum()), "accepted": int(acc.sum()),
+                       "into": int((acc & into).sum()), "into_vetoed": int((acc & into & vet).sum()),
+                       "control": int((acc & ctl).sum()), "control_vetoed": int((acc & ctl & vet).sum())}
+        self.poor_clean += int(((T["poor_time"] == 1) & clean).sum())
+        core = clean & (T["lyso_core"] == 1)
+        self.core += int(core.sum())
+        self.core_live += int((core & (T["lyso_n"] > 0)).sum())
+        # the stop test: per threshold group and sample, tracks per bin of distance to the bottom layer's edge
+        gname = threshold_name(R, top, mid, bot)
+        nb = len(SIGMA_BINS) - 1
+        G = self.groups.setdefault(gname, {s: {"n_tot": 0, "v_tot": 0, "n_bin": np.zeros(nb, np.int64),
+                                               "v_bin": np.zeros(nb, np.int64), "sub": {}} for s in ("into", "cont")})
+        for s, m in (("into", acc & into), ("cont", acc & ctl)):
+            g = G[s]
+            k, v = T["bottom_sigma"][m], vet[m]
+            idx = np.searchsorted(np.asarray(SIGMA_BINS), k, side="right") - 1
+            ok = (idx >= 0) & (idx < nb)
+            g["n_tot"] += int(m.sum())
+            g["v_tot"] += int(v.sum())
+            g["n_bin"] += np.bincount(idx[ok], minlength=nb)
+            g["v_bin"] += np.bincount(idx[ok & v], minlength=nb)
+            for lab, fn in subsets(args):
+                sub = fn(T)[m]
+                c = g["sub"].setdefault(lab, [np.zeros(nb, np.int64), 0, 0])
+                c[0] += np.bincount(idx[ok & sub], minlength=nb)
+                c[1] += int(sub.sum())
+                c[2] += int((sub & v).sum())
+        # plot no_bottom_fraction (each threshold group; the biggest is drawn)
+        slow = (T["heavy"] == 1) | (T["late"] == 1)
+        V = self.veto.setdefault(gname, {})
+        for key, m, dx in (("into_all", acc & into, -0.06), ("into_slow", acc & into & slow, -0.02),
+                           ("control_all", acc & ctl, 0.02), ("control_slow", acc & ctl & slow, 0.06)):
+            x = T["bottom_sigma"][m] + dx
+            c = V.setdefault(key, [np.zeros(len(VETO_BINS) - 1, np.int64), np.zeros(len(VETO_BINS) - 1, np.int64), 0])
+            c[0] += np.histogram(x, VETO_BINS + dx)[0]
+            c[1] += np.histogram(x[vet[m]], VETO_BINS + dx)[0]
+            c[2] += int(m.sum())
+        # plots middle_signal and time_of_flight
+        masks = sample_masks(T)
+        for key, bins in ((f"hmip_{mid}", MIDDLE_BINS), ("dt_rel_ns", DT_BINS)):
+            for s in ("through", "control", "stop"):
+                v = T[key][masks[s]]
+                v = v[np.isfinite(v)]
+                c = self.shape.setdefault((key, s), [np.zeros(len(bins) - 1, np.int64), 0, 0, 0])
+                c[0] += np.histogram(v, bins)[0]
+                c[1] += len(v)
+                c[2] += int((v < bins[0]).sum())
+                c[3] += int((v >= bins[-1]).sum())
+        # plot candidates_top_view: the control tracks without a bottom hit
+        self.control_x.append(T["x_block"][masks["control"]])
+        self.control_y.append(T["y_block"][masks["control"]])
+        # delayed hits: plot delayed_hits (tracks that went through) and the table
+        have = T[f"dly_{mid}"] >= 0
+        thr = masks["through"] & have
+        self.thr_n += int(thr.sum())
+        self.thr_hist += np.histogram(T["dly_first_ns"][thr & np.isfinite(T["dly_first_ns"])], self.delayed_bins)[0]
+        stop = masks["stop"]
+        R["dly_n"] = {}
+        for key, m in (("stop", stop), ("stop_heavy", stop & (T["heavy"] == 1)), ("stop_late", stop & (T["late"] == 1)),
+                       ("through", masks["through"]), ("control", masks["control"])):
+            m = m & have
+            D = self.dly[key]
+            R["dly_n"][key] = int(m.sum())
+            D["n"] += int(m.sum())
+            D["mid"] += int((T[f"dly_ab_{mid}"][m] > 0).sum())
+            D["bot"] += int((T[f"dly_ab_{bot}"][m] > 0).sum())
+            D["any"] += int(((T[f"dly_{mid}"][m] > 0) | (T[f"dly_{bot}"][m] > 0)).sum())
+        keep = np.ones(len(T["event"]), bool) if args.all_rows else (stop | (T["lyso_n"] > 0))
+        self.rows.append({k: v[keep] for k, v in T.items()})
+
+    def table(self):
+        """The kept rows of all runs, joined."""
+        keys = self.rows[0].keys()
+        return {k: np.concatenate([F[k] for F in self.rows]) for k in keys}
+
+
 # ---- plots ----
 
-def fraction_points(ax, x, flag, bins, color, label, marker="o"):
-    """Share of flag among the tracks in each bin of x, with binomial 68 % errors (Wilson)."""
-    n, _ = np.histogram(x, bins)
-    k, _ = np.histogram(x[flag], bins)
+def fraction_points(ax, n, k, bins, color, label, marker="o"):
+    """Share k / n of the tracks in each bin (counts n, of them flagged k), with binomial 68 % errors (Wilson)."""
     c = 0.5 * (bins[1:] + bins[:-1])
     m = n > 0
     p = np.where(m, k / np.maximum(n, 1), np.nan)
@@ -646,22 +921,19 @@ def fraction_points(ax, x, flag, bins, color, label, marker="o"):
     return n, k
 
 
-def plot_veto_share(ctx, A, runs, top, mid, bot, args):
+def plot_veto_share(ctx, sums, runs, top, mid, bot, args):
     """Share of tracks without a bottom hit against the distance to the bottom layer's edge: into the block and
     outside it, all tracks and the slow ones (heavy or late); the biggest threshold group."""
     gname, members = threshold_groups(runs, top, mid, bot)[0]
-    ing = np.isin(A["run"], [R["index"] for R in members])
-    acc = (A["accepted"] == 1) & ing
-    bins = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.5])
-    slow = (A["heavy"] == 1) | (A["late"] == 1)
+    V = sums.veto[gname]
     fig, ax = mc.figure(6.4, 4.2)
-    for k, (lab, m, color, marker, dx) in enumerate((
-            ("into the block: all", acc & (A["into"] == 1), INK, "o", -0.06),
-            ("into the block: heavy or late", acc & (A["into"] == 1) & slow, CATEGORICAL[1], "s", -0.02),
-            (f"control (> {args.outside_cm:g} cm outside): all", acc & (A["control"] == 1), CATEGORICAL[0], "o", 0.02),
-            ("control: heavy or late", acc & (A["control"] == 1) & slow, CATEGORICAL[2], "s", 0.06))):
-        n, _ = fraction_points(ax, A["bottom_sigma"][m] + dx, A["vetoed"][m] == 1, bins + dx, color,
-                               f"{lab} ({int(m.sum())})", marker=marker)
+    for key, lab, color, marker, dx in (
+            ("into_all", "into the block: all", INK, "o", -0.06),
+            ("into_slow", "into the block: heavy or late", CATEGORICAL[1], "s", -0.02),
+            ("control_all", f"control (> {args.outside_cm:g} cm outside): all", CATEGORICAL[0], "o", 0.02),
+            ("control_slow", "control: heavy or late", CATEGORICAL[2], "s", 0.06)):
+        n, k, cnt = V[key]
+        fraction_points(ax, n, k, VETO_BINS + dx, color, f"{lab} ({cnt})", marker=marker)
     n_mid, k_mid = (sum(R["middle_share"][i] for R in runs) for i in (0, 1))
     miss = 1.0 - k_mid / n_mid if n_mid else float("nan")
     if np.isfinite(miss):
@@ -697,32 +969,23 @@ SAMPLE_LABEL = {"through": "into the block, bottom hit (went through)",
                 "control": "outside the block, no bottom hit (control)"}
 
 
-def plot_shapes(ctx, A, args, key, bins, xlabel, name, ttl, cap, transform=None, cut=None):
-    masks = sample_masks(A)
+def plot_shapes(ctx, sums, args, key, bins, xlabel, name, ttl, cap, cut=None):
     fig, ax = mc.figure(6.4, 4.2)
     outside = []
+    centres = 0.5 * (bins[1:] + bins[:-1])
     for s in ("through", "control"):
-        v = A[key][masks[s]]
-        v = v[np.isfinite(v)]
-        if transform:
-            v = transform(v)
-        if len(v):
-            w = np.full(len(v), 1.0 / len(v))
-            mc.stairs(ax, v, bins, SAMPLE_COLORS[s], label=f"{SAMPLE_LABEL[s]}: {len(v)}", weights=w)
-            outside.append((s, int((v < bins[0]).sum()), int((v >= bins[-1]).sum())))
-    v = A[key][masks["stop"]]
-    v = v[np.isfinite(v)]
-    if transform:
-        v = transform(v)
-    if len(v):
-        cnt, e = np.histogram(v, bins)
-        c = 0.5 * (e[1:] + e[:-1])
+        cnt, n, below, above = sums.shape[(key, s)]
+        if n:
+            mc.stairs(ax, centres, bins, SAMPLE_COLORS[s], label=f"{SAMPLE_LABEL[s]}: {n}", weights=cnt / n)
+            outside.append((s, below, above))
+    cnt, n, below, above = sums.shape[(key, "stop")]
+    if n:
         down, up = mc.poisson_band(cnt)
         m = cnt > 0
-        ax.errorbar(c[m], cnt[m] / len(v), yerr=[down[m] / len(v), up[m] / len(v)], fmt="o", ms=4, color=INK,
-                    mec="white", mew=0.8, elinewidth=0.9, capsize=0, label=f"{SAMPLE_LABEL['stop']}: {len(v)}",
+        ax.errorbar(centres[m], cnt[m] / n, yerr=[down[m] / n, up[m] / n], fmt="o", ms=4, color=INK,
+                    mec="white", mew=0.8, elinewidth=0.9, capsize=0, label=f"{SAMPLE_LABEL['stop']}: {n}",
                     zorder=5)
-        outside.append(("stop", int((v < bins[0]).sum()), int((v >= bins[-1]).sum())))
+        outside.append(("stop", below, above))
     if cut is not None:
         ax.axvline(cut[0], color=MUTED, lw=0.9, ls="--", label=cut[1])
     ax.set_xlabel(xlabel)
@@ -738,7 +1001,7 @@ def plot_shapes(ctx, A, args, key, bins, xlabel, name, ttl, cap, transform=None,
     ctx.save(fig, name)
 
 
-def plot_top_view(ctx, A, block, lyso_obj, args, setup):
+def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
     masks = sample_masks(A)
     top = mc.TopView(setup)
     P = lambda m: top.page(A["x_block"][m], A["y_block"][m])          # noqa: E731  (page coordinates)
@@ -754,9 +1017,9 @@ def plot_top_view(ctx, A, block, lyso_obj, args, setup):
         llo, lhi = box(lyso_obj)
         rect(llo, lhi, ec=mc.OBJECT_COLOR["detector"], lw=1.2, ls="--",
              label=f"LYSO panel, {lo[2] - lhi[2]:.1f} cm below the block")
-    c = masks["control"]
-    ax.plot(*P(c), "o", ms=2.2, color=CATEGORICAL[1], alpha=0.6, mec="none",
-            label=f"outside the block, no bottom hit (control): {int(c.sum())}")
+    cx, cy = np.concatenate(sums.control_x), np.concatenate(sums.control_y)
+    ax.plot(*top.page(cx, cy), "o", ms=2.2, color=CATEGORICAL[1], alpha=0.6, mec="none",
+            label=f"outside the block, no bottom hit (control): {len(cx)}")
     s = masks["stop"]
     slow = s & ((A["heavy"] == 1) | (A["late"] == 1))
     ax.plot(*P(s & ~slow), "o", ms=3.2, color=MUTED, mec="none",
@@ -780,7 +1043,7 @@ def plot_top_view(ctx, A, block, lyso_obj, args, setup):
     ctx.save(fig, "candidates_top_view")
 
 
-def plot_delayed(ctx, A, runs, mid, bot, args):
+def plot_delayed(ctx, A, sums, runs, mid, bot, args):
     """When the first later hit in the middle or bottom layer came: stop candidates against the tracks that went
     through (scaled to the same number of tracks) and the chance level."""
     if not any(R["work"] is not None for R in runs):
@@ -788,16 +1051,15 @@ def plot_delayed(ctx, A, runs, mid, bot, args):
     masks = sample_masks(A)
     first_mb = np.isfinite(A["dly_first_ns"])          # the first two-end hit in the middle or bottom layer
     have = A[f"dly_{mid}"] >= 0
-    bins = np.logspace(np.log10(DELAY_MIN_NS), np.log10(args.delayed_us * 1e3), 11)
+    bins = sums.delayed_bins
     c = np.sqrt(bins[1:] * bins[:-1])
     n_stop = int((masks["stop"] & have).sum())
     if n_stop == 0:
         return
     fig, ax = mc.figure(6.4, 4.2)
-    thr = masks["through"] & have
-    n_thr = int(thr.sum())
+    n_thr = sums.thr_n
     if n_thr:
-        h, _ = np.histogram(A["dly_first_ns"][thr & first_mb], bins)
+        h = sums.thr_hist
         ax.stairs(h * n_stop / n_thr, bins, color=SAMPLE_COLORS["through"], lw=1.1,
                   label=f"into the block, bottom hit (went through), scaled to {n_stop} tracks")
     rate = 0.0
@@ -896,11 +1158,14 @@ def fmt(v, spec="{:.2f}"):
     return spec.format(v) if v is not None and np.isfinite(v) else "-"
 
 
-def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, bot, args):
+def totals(runs):
+    return {k: sum(R["counts"][k] for R in runs) for k in runs[0]["counts"]}
+
+
+def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setup, top, mid, bot, args):
     lines = []
     say = lines.append
     span = sum(R["span_s"] for R in runs if np.isfinite(R["span_s"]))
-    setup = runs[0]["setup"]
     lo, hi = box(block)
     say(f"muonic_select.py {VERSION}  ·  {datetime.datetime.now():%Y-%m-%d %H:%M}")
     say(f"Runs      : {', '.join(R['name'] for R in runs)} ({len(runs)} run{'s' if len(runs) > 1 else ''}, "
@@ -913,40 +1178,37 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
     say(f"Settings  : bottom >= {args.bottom_sigma:g} sigma inside; control > {args.outside_cm:g} cm outside the "
         f"block; heavy >= {args.heavy_mip:g} muon peaks; late > {args.late_sigma:g} x the early width "
         f"({fmt(sigma * mc.PS_PER_NS, '{:.0f}')} ps, from {n_cal} calibration file{'s' if n_cal > 1 else ''})")
+    say(f"            dt = (t_middle - t_top) - path x <1/beta> / c, <1/beta> = {args.inv_beta_text}")
     poor_names = sorted({n for R in runs for n in R.get("poor_names", [])})
     if poor_names:
         say(f"            tracks through {', '.join(poor_names)} (poor timing, L1) are never 'late' and not in the "
-            f"early width: {int(((A['poor_time'] == 1) & (A['clean'] == 1)).sum())} kept tracks")
+            f"early width: {sums.poor_clean} kept tracks")
     say("")
     say("Runs (thresholds from the .conf, ADC; LYSO busy = board 8's dead share):")
     say(f"  {'run':10s} {'min':>6s} {'thr top/mid/bot':>16s} {'kept':>7s} {'accepted':>9s} {'into':>6s} "
         f"{'vetoed':>7s} {'control':>8s} {'vetoed':>7s} {'LYSO busy':>10s}  calibration")
     for R in runs:
-        T = R["tracks"]
-        acc = T["accepted"] == 1
+        c = R["counts"]
         th = R["thresholds"]
         L = R["lyso"]
         say(f"  {R['name']:10s} {R['span_s'] / 60:6.1f} {th[top] + '/' + th[mid] + '/' + th[bot]:>16s} "
-            f"{int((T['clean'] == 1).sum()):7d} {int(acc.sum()):9d} {int((acc & (T['into'] == 1)).sum()):6d} "
-            f"{int((acc & (T['into'] == 1) & (T['vetoed'] == 1)).sum()):7d} "
-            f"{int((acc & (T['control'] == 1)).sum()):8d} "
-            f"{int((acc & (T['control'] == 1) & (T['vetoed'] == 1)).sum()):7d} "
+            f"{c['clean']:7d} {c['accepted']:9d} {c['into']:6d} {c['into_vetoed']:7d} {c['control']:8d} "
+            f"{c['control_vetoed']:7d} "
             f"{(fmt(100 * L['busy'], '{:.0f}') + ' %') if L is not None else 'no LYSO':>10s}  "
             f"{os.path.relpath(R['calibration'], mc.DATA_ROOT) if R['calibration'].startswith(mc.DATA_ROOT) else R['calibration']}")
     for R in runs:
         if R["note"]:
             say(f"  note {R['name']}: {R['note']}")
     say("")
-    clean = A["clean"] == 1
-    acc = A["accepted"] == 1
+    tot = totals(runs)
     say("Selection (all runs):")
-    rows = [("events with a two-end hit in the top and the middle layer", len(A["event"])),
-            ("  one particle in each, both points inside their paddles (kept)", int(clean.sum())),
-            (f"    the line crosses the bottom layer {accept_text(args)} (accepted)", int(acc.sum())),
-            ("      into the block (path in it > 0)", int((acc & (A["into"] == 1)).sum())),
-            ("        no bottom hit: stop candidates", int((acc & (A["into"] == 1) & (A["vetoed"] == 1)).sum())),
-            (f"      control: > {args.outside_cm:g} cm outside the block", int((acc & (A["control"] == 1)).sum())),
-            ("        no bottom hit", int((acc & (A["control"] == 1) & (A["vetoed"] == 1)).sum()))]
+    rows = [("events with a two-end hit in the top and the middle layer", tot["rows"]),
+            ("  one particle in each, both points inside their paddles (kept)", tot["clean"]),
+            (f"    the line crosses the bottom layer {accept_text(args)} (accepted)", tot["accepted"]),
+            ("      into the block (path in it > 0)", tot["into"]),
+            ("        no bottom hit: stop candidates", tot["into_vetoed"]),
+            (f"      control: > {args.outside_cm:g} cm outside the block", tot["control"]),
+            ("        no bottom hit", tot["control_vetoed"])]
     for text, n in rows:
         say(f"  {text:66s} {n:7d}")
     n_mid = sum(R["middle_share"][0] for R in runs)
@@ -963,26 +1225,18 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
         "tracks do anyway (mismeasured or two-particle tracks, stops in the support plate). Per threshold group "
         "(runs with the same thresholds, so the same bottom-layer efficiency):")
     results = {}
-    subsets = ((f"heavy (>= {args.heavy_mip:g} peaks)", lambda T: T["heavy"] == 1),
-               (f"late (> {args.late_sigma:g} sigma)", lambda T: T["late"] == 1),
-               ("heavy and late", lambda T: (T["heavy"] == 1) & (T["late"] == 1)),
-               ("heavy or late", lambda T: (T["heavy"] == 1) | (T["late"] == 1)),
-               ("neither", lambda T: (T["heavy"] == 0) & (T["late"] == 0)))
     for gname, members in threshold_groups(runs, top, mid, bot):
-        idx = [R["index"] for R in members]
-        ing = np.isin(A["run"], idx)
+        G = sums.groups[gname]
         say(f"  runs {', '.join(R['name'] for R in members)} (thresholds {top}/{mid}/{bot} {gname} ADC):")
         say(f"    {'sample':38s} {'tracks':>7s} {'vetoed':>7s} {'share':>7s} {'expected':>14s} {'excess':>14s} "
             f"{'signif.':>8s}")
         per = {}
-        for sname, smask in (("into the block", acc & (A["into"] == 1) & ing),
-                             (f"control (> {args.outside_cm:g} cm outside)", acc & (A["control"] == 1) & ing)):
-            S_ = subset(A, smask)
-            n_all = len(S_["event"])
-            v_all = int(S_["vetoed"].sum())
+        for skey, sname in (("into", "into the block"), ("cont", f"control (> {args.outside_cm:g} cm outside)")):
+            g = G[skey]
+            n_all, v_all = g["n_tot"], g["v_tot"]
             say(f"    {sname + ': all':38s} {n_all:7d} {v_all:7d} {fmt(100 * v_all / max(n_all, 1), '{:6.1f}')}%")
-            for lab, fn in subsets:
-                n, o, e, err = self_matched(S_, fn(S_))
+            for lab, _ in subsets(args):
+                n, o, e, err = self_matched(g, lab)
                 ex_err = math.sqrt(max(e, 0) + err ** 2)
                 per[(sname[:4], lab)] = (n, o, e, err)
                 say(f"      {lab:36s} {n:7d} {o:7d} {fmt(100 * o / max(n, 1), '{:6.1f}')}% {e:8.1f} ± {err:4.1f} "
@@ -1000,6 +1254,8 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
     say("  (expected = sum over the bins of distance to the bottom layer's edge of the subset's tracks x the vetoed "
         "share of all the sample's tracks there; signif. = excess / sqrt(expected + its error^2))")
     say("")
+    clean = A["clean"] == 1
+    acc = A["accepted"] == 1
     say("LYSO (board 8):")
     if not any(R["lyso"] is not None for R in runs):
         say("  no LYSO events (run ../../scripts/pqrs_area.py first)")
@@ -1015,11 +1271,11 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
                 f"{off['tracks']} kept tracks, {len(off['diffs'])} pairs within +-{SEARCH_US:g} us)")
         w0, w1 = off["window"]
         say(f"  prompt window {w0:.1f} .. {w1:.1f} ns; delayed: after it, up to {args.delayed_us:g} us")
-        cr = clean & (A["lyso_core"] == 1)
-        k = int((cr & (A["lyso_n"] > 0)).sum())
+        k = sums.core_live
         say(f"  kept tracks whose line crosses the panel {LYSO_CORE_CM:g} cm inside its edges, with a prompt LYSO "
-            f"event: {k} of {int(cr.sum())} ({fmt(100 * k / max(cr.sum(), 1), '{:.1f}')} %: the LYSO's live share "
+            f"event: {k} of {sums.core} ({fmt(100 * k / max(sums.core, 1), '{:.1f}')} %: the LYSO's live share "
             "for muons, times its trigger efficiency)")
+        cr = clean & (A["lyso_core"] == 1)
         q = A["lyso_q"][cr & (A["lyso_n"] > 0) & (A["lyso_complete"] == 1)]
         if len(q):
             say(f"  their LYSO signal (four-corner events, {len(q)}): median {np.median(q):,.0f} ADC x ns, "
@@ -1029,7 +1285,7 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
         say(f"  all kept tracks whose line crosses the panel (plot lyso_muon_signal): {int(cx.sum())} with a prompt "
             f"LYSO event and a charge, {len(qa)} of them with all four corners"
             + (f", median {np.median(qa):,.0f} ADC x ns" if len(qa) else ""))
-        rate = sum(len(R["lyso"]["t"]) for R in runs if R["lyso"] is not None) / max(
+        rate = sum(R["lyso"]["n"] for R in runs if R["lyso"] is not None) / max(
             sum(R["lyso"]["span_s"] for R in runs if R["lyso"] is not None), 1e-9)
         stop = acc & (A["into"] == 1) & (A["vetoed"] == 1)
         n_stop = int(stop.sum())
@@ -1054,22 +1310,19 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
         say(f"  {'sample':44s} {'tracks':>7s} {'two-end hit in ' + mid:>20s} {'two-end hit in ' + bot:>20s} "
             f"{'any hit, ' + mid + '/' + bot:>20s}")
         say(f"  {'':44s} {'':>7s} {'seen (chance)':>20s} {'seen (chance)':>20s} {'seen (chance)':>20s}")
-        for label, m in (("stop candidates (into block, no bottom hit)", stop),
-                         (f"  heavy (>= {args.heavy_mip:g} peaks)", stop & (A["heavy"] == 1)),
-                         (f"  late (> {args.late_sigma:g} sigma)", stop & (A["late"] == 1)),
-                         ("into the block, bottom hit (went through)", acc & (A["into"] == 1) & (A["vetoed"] == 0)),
-                         ("control (outside the block), no bottom hit", acc & (A["control"] == 1) & (A["vetoed"] == 1))):
-            m = m & (A[f"dly_{mid}"] >= 0)
+        for key, label in (("stop", "stop candidates (into block, no bottom hit)"),
+                           ("stop_heavy", f"  heavy (>= {args.heavy_mip:g} peaks)"),
+                           ("stop_late", f"  late (> {args.late_sigma:g} sigma)"),
+                           ("through", "into the block, bottom hit (went through)"),
+                           ("control", "control (outside the block), no bottom hit")):
+            D = sums.dly[key]
             cells = []
-            for nm in (mid, bot):
-                k = int((A[f"dly_ab_{nm}"][m] > 0).sum())
-                ch = sum(int((m & (A["run"] == R["index"])).sum()) * R["chance_ab"].get(nm, 0.0) for R in runs)
-                cells.append(f"{k:12d} ({ch:5.2f})")
-            k = int(((A[f"dly_{mid}"][m] > 0) | (A[f"dly_{bot}"][m] > 0)).sum())
-            ch = sum(int((m & (A["run"] == R["index"])).sum()) * (R["chance"].get(mid, 0.0) + R["chance"].get(bot, 0.0))
-                     for R in runs)
-            cells.append(f"{k:12d} ({ch:5.2f})")
-            say(f"  {label:44s} {int(m.sum()):7d} " + " ".join(f"{c:>20s}" for c in cells))
+            for nm, part in ((mid, "mid"), (bot, "bot")):
+                ch = sum(R["dly_n"][key] * R["chance_ab"].get(nm, 0.0) for R in runs)
+                cells.append(f"{D[part]:12d} ({ch:5.2f})")
+            ch = sum(R["dly_n"][key] * (R["chance"].get(mid, 0.0) + R["chance"].get(bot, 0.0)) for R in runs)
+            cells.append(f"{D['any']:12d} ({ch:5.2f})")
+            say(f"  {label:44s} {D['n']:7d} " + " ".join(f"{c:>20s}" for c in cells))
         say("  (tracks with at least one such hit in the window; chance = the layer's rate of such hits x the window, "
             "summed over the tracks; one-end hits are mostly noise and afterpulses, a particle gives a two-end hit; "
             f"tracks that went through can also have a muon that stopped below the {bot} layer)")
@@ -1136,24 +1389,45 @@ def report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, 
     return results
 
 
-def write_root(out, A, runs, off, sigma, args):
+def write_root(out, A, runs, sums, off, sigma, setup, args):
     keep = {k: v for k, v in A.items() if isinstance(v, np.ndarray) and v.dtype.kind in "iuf"}
     path = os.path.join(out, "muonic.root")
     mc.write_tree(path, "tracks", keep)
+    tot = totals(runs)
     info = {"step": "L2 muonic", "script": f"muonic_select.py {VERSION}", "created": mc.now_text(),
             "runs": [R["run"] for R in runs], "run_index": {R["name"]: R["index"] for R in runs},
-            "setup": runs[0]["setup"].name, "layers": [layer.name for layer in runs[0]["setup"].layers],
+            "setup": setup.name, "layers": [layer.name for layer in setup.layers],
             "calibrations": [R["calibration"] for R in runs],
             "settings": {"bottom_sigma": args.bottom_sigma, "outside_cm": args.outside_cm,
                          "heavy_mip": args.heavy_mip, "late_sigma": args.late_sigma, "delayed_us": args.delayed_us,
-                         "early_width_ns": sigma},
-            "lyso_offset": {k: v for k, v in off.items() if not isinstance(v, np.ndarray)}}
+                         "early_width_ns": sigma, "inv_beta": args.inv_beta_value,
+                         "inv_beta_from": args.inv_beta_text},
+            "lyso_offset": {k: v for k, v in off.items() if not isinstance(v, np.ndarray)},
+            "rows": "all kept tracks" if args.all_rows else
+                    "stop candidates (accepted, into, vetoed) and tracks with a prompt LYSO event",
+            "counts": {"tracks": tot["rows"], "kept": tot["clean"], "accepted": tot["accepted"], "into": tot["into"],
+                       "stop": tot["into_vetoed"], "core": sums.core, "core_live": sums.core_live}}
     have = [R["lyso"] for R in runs if R["lyso"] is not None]          # for the chance coincidences of L3
-    info["lyso_rate_hz"] = sum(len(L["t"]) for L in have) / sum(L["span_s"] for L in have) if have else None
+    info["lyso_rate_hz"] = sum(L["n"] for L in have) / sum(L["span_s"] for L in have) if have else None
     mc.write_info(path, info)
 
 
 # ---- main ----
+
+def ordered(T, stored):
+    """One run's columns in the order of the tree (as muonic_select.py 0.2.0 wrote them)."""
+    base = [c for c in stored if not c.startswith("dly_")]
+    order = []
+    for c in base:
+        if c == "into":
+            order.append("accepted")
+        order.append(c)
+        if c == "into":
+            order += ["control", "heavy"]
+    order += ["poor_time", "dt_rel_ns", "pair_median", "late"] + list(LYSO_COLS) + \
+        [c for c in stored if c.startswith("dly_")]
+    return {c: T[c] for c in order}
+
 
 def run(runs_paths, out, args):
     os.makedirs(out, exist_ok=True)
@@ -1164,46 +1438,97 @@ def run(runs_paths, out, args):
                  f"setup {first.name} has {len(names)}")
     top, mid, bot = names
     block, lyso_obj = find_objects(first)
-    runs = []
+    near = near_range(args)
+    args.inv_beta_value, args.inv_beta_text = expected_inv_beta(args)
+    print(f"<1/beta> in dt: {args.inv_beta_text}")
+    # pass 1: each run's partial (made first where missing or out of date) and what is measured on all runs at once
+    print(f"Pass 1 of 2: the runs' partials ({PARTIAL} in each run's L2/muonic) and what all runs measure together")
+    runs, groups, diffs = [], {}, []
+    n_off_tracks = made = 0
     for i, p in enumerate(runs_paths):
-        print(f"---- {os.path.basename(p)} ----")
-        R = read_run(p, i, top, mid, bot, block)
-        if R["setup"].name != first.name:
-            sys.exit(f"ERROR: {R['name']} has setup {R['setup'].name}, {os.path.basename(runs_paths[0])} has "
+        t_start = time.time()
+        path, meta, new, cal = ensure_partial(p, top, mid, bot, block, lyso_obj, args, near)
+        if meta["setup"] != first.name:
+            sys.exit(f"ERROR: {meta['name']} has setup {meta['setup']}, {os.path.basename(runs_paths[0])} has "
                      f"{first.name}: take runs of one setup")
-        if R["lyso"] is None:
-            print(f"  no LYSO events for {R['name']} ({os.path.join(mc.level_dir(p, 'LYSO'), LYSO_EVENTS)})")
-        if R["work"] is None:
-            print(f"  no L0 work files for {R['name']}: no delayed hits (rerun ../../L0/run_l0.py with --keep-work)")
-        derive(R, top, mid, bot, block, lyso_obj, args)
-        runs.append(R)
-    sigma, n_cal = centre_dt(runs, top, mid, args)
-    off = lyso_offset(runs, mid, args)
-    match_lyso(runs, mid, off, args)
-    match_delayed(runs, mid, bot, args)
-    A = joined(runs)
-    results = report_and_save(out, runs, A, sigma, n_cal, off, block, lyso_obj, top, mid, bot, args)
-    write_root(out, A, runs, off, sigma, args)
+        made += new
+        notes = []
+        if meta["lyso"] is None:
+            notes.append(f"no LYSO events ({os.path.join(mc.level_dir(p, 'LYSO'), LYSO_EVENTS)})")
+        if meta["work"] is None:
+            notes.append("no L0 work files: no delayed hits (rerun ../../L0/run_l0.py with --keep-work)")
+        print(f"  {meta['name']}: {meta['n_tracks']} tracks, partial {'made' if new else 'up to date'}"
+              + (f" ({time.time() - t_start:.1f} s)" if new else "") + "".join(f"; {x}" for x in notes))
+        with np.load(path) as Z:
+            clean = Z["T.clean"] == 1
+            pair = (Z[f"T.paddle_{top}"] * 1000 + Z[f"T.paddle_{mid}"])[clean]
+            g = groups.setdefault(os.path.realpath(cal), {"dt": [], "pair": []})
+            g["dt"].append(flight_dt(Z["T.tof_tm_ns"][clean], Z["T.s_tm_cm"][clean], args.inv_beta_value))
+            g["pair"].append(pair)
+            if meta["lyso"] is not None:
+                t0 = Z[f"T.t_{mid}"][clean]
+                Lt = Z["N.t"]
+                n_off_tracks += len(t0)
+                a = np.searchsorted(Lt, t0 - SEARCH_US * 1e3, "left")
+                b = np.searchsorted(Lt, t0 + SEARCH_US * 1e3, "right")
+                for i0, j0, t in zip(a, b, t0):
+                    if j0 > i0:
+                        diffs.append(Lt[i0:j0] - t)
+        runs.append({"index": i, "run": p, "name": meta["name"], "path": path, "calibration": cal,
+                     "group": os.path.realpath(cal), "span_s": float(meta["span_s"]),
+                     "thresholds": meta["thresholds"], "note": meta["note"],
+                     "middle_share": tuple(meta["middle_share"]), "poor": meta["poor"], "lyso": meta["lyso"],
+                     "work": meta["work"], "chance": meta["chance"], "chance_ab": meta["chance_ab"],
+                     "n_rows": int(meta["n_tracks"]), "columns": meta["columns"]})
+    print(f"  partials: {made} made, {len(runs) - made} up to date")
+    poor_any = {n for R in runs for n in R["poor"]}     # poor in any run of the set: poor in all (as L2 muons)
+    poor_idx = [q.index for q in first.paddles if q.name in poor_any]
+    for R in runs:
+        R["poor_names"] = [first.paddles[i].name for i in poor_idx]
+    medians = pair_medians(groups)
+    sigma = early_width(groups, medians, poor_idx)
+    n_cal = len(groups)
+    del groups
+    off = lyso_offset(np.concatenate(diffs) if diffs else np.zeros(0), n_off_tracks, args)
+    del diffs
+    # pass 2: the flags, the LYSO matches, the counts and histograms; the rows kept to the end
+    print("Pass 2 of 2: flags, LYSO matches, counts")
+    sums = Sums(top, mid, bot, args)
+    for R in runs:
+        with np.load(R["path"]) as Z:
+            T = {c: Z[f"T.{c}"] for c in R["columns"]}
+            L = {c: Z[f"N.{c}"] for c in NEAR_COLS} if R["lyso"] is not None else None
+        T["run"] = np.full(len(T["run"]), R["index"], dtype=T["run"].dtype)
+        T["dt_tm_ns"] = flight_dt(T["tof_tm_ns"], T["s_tm_cm"], args.inv_beta_value)
+        setting_flags(T, mid, args)
+        glob_med, med = medians[R["group"]]
+        centre_run(T, top, mid, glob_med, med, poor_idx, sigma, args)
+        match_lyso(T, L, mid, off, args)
+        sums.add(R, ordered(T, R["columns"]))
+    A = sums.table()
+    results = report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, first, top, mid, bot, args)
+    write_root(out, A, runs, sums, off, sigma, first, args)
     foot = f"{mc.combined_name(runs_paths)}  ·  {first.name}  ·  muonic_select.py {VERSION}  ·  " \
            f"{datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
-    plot_veto_share(ctx, A, runs, top, mid, bot, args)
-    plot_shapes(ctx, A, args, f"hmip_{mid}", np.arange(0, 6.01, 0.2), "middle-layer signal (× the paddle's muon peak)",
+    plot_veto_share(ctx, sums, runs, top, mid, bot, args)
+    plot_shapes(ctx, sums, args, f"hmip_{mid}", MIDDLE_BINS, "middle-layer signal (× the paddle's muon peak)",
                 "middle_signal", "Signal in the middle layer: stop candidates against tracks that went through",
                 f"Each sample scaled to one. Muons that stop in the 4 cm of Al are slow at the middle layer and "
                 f"leave a bigger signal there; 'heavy' = ≥ {args.heavy_mip:g} muon peaks. The control (no bottom hit "
                 "outside the block) is mostly muons the bottom layer missed. Saturated pulses count at their "
                 "(too low) measured height.", cut=(args.heavy_mip, f"'heavy': ≥ {args.heavy_mip:g} muon peaks"))
-    plot_shapes(ctx, A, args, "dt_rel_ns", np.arange(-4.0, 4.01, 0.2), "dt: late (+) or early (−) arrival in the middle "
+    plot_shapes(ctx, sums, args, "dt_rel_ns", DT_BINS, "dt: late (+) or early (−) arrival in the middle "
                 "layer (ns)", "time_of_flight", "Time of flight from the top to the middle layer",
-                f"Each sample scaled to one. dt = (t_middle − t_top) − path/c, minus the median of its (top, middle) "
+                f"Each sample scaled to one. dt = (t_middle − t_top) − path × ⟨1/β⟩/c, minus the median of its (top, middle) "
                 f"paddle pair, so the fast muons sit at 0 with the timing resolution (early side: "
                 f"{sigma * mc.PS_PER_NS:.0f} ps); slow muons can only come late. 'Late' = dt > "
-                f"{args.late_sigma:g} × {sigma * mc.PS_PER_NS:.0f} ps. path/c corrects inclined tracks' longer "
-                "path assuming the speed of light (β = 1), an assumption (open question).",
+                f"{args.late_sigma:g} × {sigma * mc.PS_PER_NS:.0f} ps. The path term corrects inclined tracks' "
+                f"longer path with ⟨1/β⟩ = {args.inv_beta_value:.4f}, the median of EXPACS sea-level muons through "
+                f"the lab's lead (Geant4 lead scan), not β = 1.",
                 cut=(args.late_sigma * sigma, f"'late': dt > {args.late_sigma:g} σ"))
-    plot_top_view(ctx, A, block, lyso_obj, args, first)
-    plot_delayed(ctx, A, runs, mid, bot, args)
+    plot_top_view(ctx, A, sums, block, lyso_obj, args, first)
+    plot_delayed(ctx, A, sums, runs, mid, bot, args)
     plot_offset(ctx, off)
     plot_lyso_signal(ctx, A)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
@@ -1230,6 +1555,15 @@ def main():
                     help="Half width of the prompt LYSO window (ns); default 3 sigma of the offset peak, >= 10 ns")
     ap.add_argument("--delayed-us", type=float, default=10.0, help="Delayed LYSO events up to this time (10 us)")
     ap.add_argument("--list", type=int, default=60, help="Stop candidates listed in the summary (60)")
+    ap.add_argument("--all-rows", action="store_true",
+                    help="muonic.root keeps every kept track, not only the stop candidates and the tracks with a "
+                         "prompt LYSO event (the memory then grows with the runs)")
+    ap.add_argument("--inv-beta", type=float, default=None,
+                    help="<1/beta> of dt's path term; default: the median of EXPACS muons from the lead scan")
+    ap.add_argument("--scan", default="/data/data/jiancheng/JC_local_data/leadscan_thick",
+                    help="Geant4 lead scan folder (leadscan_t<cm>_E*.root) for <1/beta>")
+    ap.add_argument("--lead", type=float, default=10.0, help="Lead roof of the lead scan, cm (10: the lab's)")
+    ap.add_argument("--remake", action="store_true", help="Make every run's partial again, even if up to date")
     args = ap.parse_args()
     if args.multi is not None:
         runs = mc.select_runs(([args.run] if args.run else []) + args.multi, need="L1")

@@ -14,8 +14,12 @@
 #   7  L3 muonic_xray  L3/muonic_xray/muonic_xray.py --multi <runs>            LYSO spectrum of the stop candidates
 #   8  L2 muons        L2/muons/run_muons.py --multi <runs> --to 3             tracks, angles, 1/beta, event pages
 # Times for runs 109-111 (3 x 30 min, everything per run there): steps 4-8 took 0:03, 2:08, 0:53, 0:08 and 2:07
-# (~5 min); they grow about in proportion to the runs (109-118: ~17 min). Step 5 keeps every run's LYSO records in
-# memory, ~0.25 GiB per million (2.3 GiB for 109-111, ~8 GiB for 109-118): the script estimates it first.
+# (~5 min); they grow about in proportion to the runs (109-118: ~17 min). Steps 5, 6 and 8 take the runs one at a
+# time and keep small partial files in each run (LYSO/pqrs/partial_*.npz, L2/muonic/partial.npz,
+# L2/muons/partial_tracks.npz; made once, used again by the next combination; after a code change: --force), so their memory does not grow with the runs: step 5 needs ~0.25 GiB per million LYSO
+# records of the biggest run (without the setup's crystal ID map: of all the runs together; the script estimates it
+# first). Step 5 sums the runs in the setup's frozen energy range (setups/frozen/<setup>.toml): if there is none
+# yet, the script freezes it first from the runs of this combination (pqrs_area.py --freeze; logged).
 #
 # Usage:
 #   sh combine_run_analysis.sh 109-118               # runs 109 to 118, steps 1-8
@@ -245,7 +249,9 @@ outputs_of() {
         4) OUT=("$COMB/L1/constants_by_run.txt")
            for r in "${RUNS[@]}"; do f=$(res "$r" L1/calibration.json) && INP+=("$f"); done ;;
         5) OUT=("$COMB/LYSO/pqrs/channel_spectra.png" "$COMB/LYSO/pqrs/summary.txt")
-           for r in "${RUNS[@]}"; do for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done; done ;;
+           for r in "${RUNS[@]}"; do for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done; done
+           f=$(idmap_of); [ -n "$f" ] && INP+=("$f")
+           f=$(frozen_of); [ -n "$f" ] && [ -f "$f" ] && INP+=("$f") ;;
         6) OUT=("$COMB/L2/muonic/muonic_summary.txt" "$COMB/L2/muonic/muonic.root")
            for r in "${RUNS[@]}"; do
                for p in L0/l0.root L0/work/events.root L1/l1.root LYSO/pqrs/lyso_events.root; do
@@ -253,7 +259,7 @@ outputs_of() {
                done
            done ;;
         7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt"); INP=("$COMB/L2/muonic/muonic.root") ;;
-        8) OUT=("$COMB/L2/muons/tracks.root" "$COMB/L2/muons/muons_summary.txt")
+        8) OUT=("$COMB/L2/muons/track_sums.npz" "$COMB/L2/muons/muons_summary.txt")
            for r in "${RUNS[@]}"; do
                for p in L0/l0.root L1/l1.root L1/calibration.json; do f=$(res "$r" "$p") && INP+=("$f"); done
            done ;;
@@ -272,10 +278,29 @@ combined_state() {              # done | missing | unfinished | older N (N input
     n=0; [ ${#INP[@]} -gt 0 ] && n=$(find "${INP[@]}" -maxdepth 0 -newer "${OUT[0]}" 2>/dev/null | wc -l)
     if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
 }
-step5_gib() {                   # step 5 keeps every run's LYSO records in memory: ~0.25 GiB per million (2.3 GiB for
-    local r f                   # runs 109-111, 9.9 million records); counted in the runs' LYSO summaries
-    for r in "${RUNS[@]}"; do f=$(res "$r" LYSO/pqrs/summary.txt) && grep -E 'ch[0-9]+: +[0-9,]+ records' "$f"; done |
-        awk -F'records' '{ n = split($1, w, " "); gsub(",", "", w[n]); s += w[n] } END { printf "%.1f", 0.3 + s * 0.25 / 1e6 }'
+step5_gib() {                   # step 5's memory, ~0.25 GiB per million LYSO records held (counted in the runs' LYSO
+    local r f idm               # summaries): one run at a time with the setup's crystal ID map (the biggest run
+    for r in "${RUNS[@]}"; do   # counts), every run's records together without it (pqrs_area.py before 1.4.0)
+        f=$(res "$r" LYSO/pqrs/summary.txt) || continue
+        idm=$(sed -n 's/^  ID map *: *//p' "$f" | head -n 1)
+        { [ -n "$idm" ] && [ -f "$idm" ]; } || echo "nomap"
+        grep -E 'ch[0-9]+: +[0-9,]+ records' "$f" |
+            awk -F'records' '{ n = split($1, w, " "); gsub(",", "", w[n]); s += w[n] } END { printf "run %d\n", s }'
+    done | awk '$1 == "nomap" { nomap = 1 } $1 == "run" { s += $2; if ($2 > m) m = $2 }
+                END { printf "%.1f", 0.3 + (nomap ? s : m) * 0.25 / 1e6 }'
+}
+idmap_of() {                    # the setup's crystal ID map, as the runs' LYSO summaries name it; nothing without one
+    local r f idm
+    for r in "${RUNS[@]}"; do
+        f=$(res "$r" LYSO/pqrs/summary.txt) || continue
+        idm=$(sed -n 's/^  ID map *: *//p' "$f" | head -n 1)
+        [ -n "$idm" ] && [ -f "$idm" ] && { echo "$idm"; return; }
+    done
+}
+frozen_of() {                   # the setup's frozen-range file, setups/frozen/<setup>.toml (beside its ID map)
+    local idm
+    idm=$(idmap_of)
+    [ -n "$idm" ] && echo "$(dirname -- "$idm")/frozen/$(basename -- "$idm" _lyso_id_map.csv).toml"
 }
 state_text() {
     case $1 in
@@ -569,13 +594,20 @@ for s in 4 5 6 7 8; do
         read -r tot avail <<<"$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf "%.1f %.1f", t/1048576, a/1048576}' /proc/meminfo)"
         if awk -v t="$tot" -v a="$avail" -v n="$need" 'BEGIN { exit !((t - a + n) / t >= 0.85) }'; then
             log "step 5 not started: needs ~$need GiB, $avail of $tot GiB available"
-            echo "STOP before step 5: it keeps all the runs' LYSO records in memory, ~$need GiB, which would bring the memory" >&2
+            echo "STOP before step 5: it needs ~$need GiB of memory for the LYSO records, which would bring the memory" >&2
             echo "in use to 85 % or more ($avail of $tot GiB available now). The 5 biggest memory users:" >&2
             ps -eo user,pid,rss,etime,comm --sort=-rss | head -n 6 >&2
             echo "Go on later, with fewer runs, or without step 5: $(again 6)" >&2
             exit 3
         fi
-        echo; echo "(step 5 needs ~$need GiB of memory: 0.25 GiB per million LYSO records; $avail GiB available)"
+        echo; echo "(step 5 needs ~$need GiB of memory: 0.25 GiB per million LYSO records held; $avail GiB available)"
+        frz=$(frozen_of)
+        if [ -n "$frz" ] && [ ! -f "$frz" ]; then          # the setup's first combination: freeze its energy range
+            log "step 5: no frozen energy range for the setup yet: pqrs_area.py --freeze with these runs -> $frz"
+            echo; echo "==== the setup's LYSO energy range is not frozen yet: freezing it with these runs ($frz)"
+            "$PY" "$DAQ/scripts/pqrs_area.py" "${ARGS[@]}" --freeze ||
+                log "step 5: pqrs_area.py --freeze failed: step 5 takes the range of these runs instead"
+        fi
     fi
     case $st in done) why="--force" ;; missing) why="new" ;; unfinished) why="last one unfinished" ;; *) why="inputs newer" ;; esac
     log "step $s: ${SHORT[$s]} $why ($st)"

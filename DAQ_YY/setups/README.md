@@ -107,3 +107,22 @@ python3 ../scripts/lyso_id_map.py 109-118 --check    # plots and summary of the 
 ```
 
 A new setup file has no ID map until one is built for it; until then pqrs_area.py falls back to each run's own map.
+
+## LYSO energy range frozen per setup
+
+`frozen/<setup>.toml` holds the LYSO energy range every run of that setup is summed in (`[lyso] en_min, en_max,
+en_bin`, ADC × ns: the bottom and top of the crystal spectra and their bin); in the subfolder `frozen/`, because
+every `.toml` file in `setups/` itself is taken for a setup file. With it (and the ID map above),
+[`../scripts/pqrs_area.py`](../scripts/pqrs_area.py) `--combined-only` adds the runs one after the other from small
+partial files in each run's `LYSO/pqrs/` (`partial_records.npz`, `partial_events.npz`), so its memory does not grow
+with the number of runs. [`../scripts/combine_run_analysis.sh`](../scripts/combine_run_analysis.sh) freezes it by
+itself at a setup's first combination (from those runs; logged). By hand:
+
+```bash
+python3 ../scripts/pqrs_area.py 109-118 --freeze           # writes frozen/three_layer_2026-12-10.toml
+python3 ../scripts/pqrs_area.py 109-134 --freeze --force   # replace it (the old file is kept with a date)
+```
+
+The file may be edited by hand; the runs' `partial_events.npz` are then made again by themselves. The combined
+summary prints the share of complete events above `en_max`; outside 0.1–1.5 % it warns that the runs drifted from
+the frozen range (gain change, new threshold): freeze again for the new runs, or make a new setup file.

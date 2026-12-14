@@ -62,7 +62,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 L2_FILE = "muonic.root"
 NPIX = 20                       # crystals per side of the LYSO panel
 K = 1000.0                      # spectra in 1000 ADC x ns
@@ -149,6 +149,11 @@ def numbers(T, info):
     S.part_q = S.part & np.isfinite(T["lyso_q"]) & (T["lyso_q"] > 0)
     core = S.clean & (T["lyso_core"] == 1)
     S.n_core, S.n_core_live = int(core.sum()), int((core & (T["lyso_n"] > 0)).sum())
+    S.n_clean, S.n_accepted, S.n_into = int(S.clean.sum()), int(S.accepted.sum()), int(S.into.sum())
+    cnt = info.get("counts")
+    if cnt:     # L2 muonic 0.3.0 keeps only the stop candidates and the tracks with a prompt LYSO event as rows
+        S.n_core, S.n_core_live = int(cnt["core"]), int(cnt["core_live"])
+        S.n_clean, S.n_accepted, S.n_into = int(cnt["kept"]), int(cnt["accepted"]), int(cnt["into"])
     S.live = S.n_core_live / S.n_core if S.n_core else float("nan")
     through = S.clean & (T["crosses_lyso"] == 1) & (T["vetoed"] == 0) & (T["lyso_n"] > 0) & \
         (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])
@@ -256,15 +261,15 @@ def report(out, path, T, info, S, names, made_crystals):
         f"{st.get('heavy_mip', '?')} muon peaks; late > {st.get('late_sigma', '?')} x the early width")
     say("")
     say("Selection (L2 muonic's flags):")
-    flow = [(f"kept tracks: one particle in the {top} and the {mid} layer, both points inside", S.clean),
-            (f"  the line meets the {bot} layer inside its edges (accepted)", S.accepted),
-            ("    the line has a path in the Al block (into)", S.into),
-            (f"      no hit at all in the {bot} layer: stop candidates", S.stop),
-            ("        with a prompt LYSO event", S.prompt),
-            ("          all four corners: plot stop_spectrum", S.four),
-            ("          corners missing or bad: plot stop_spectrum_missing_corners", S.part)]
-    for text, m in flow:
-        say(f"  {text:78s} {int(m.sum()):7d}")
+    flow = [(f"kept tracks: one particle in the {top} and the {mid} layer, both points inside", S.n_clean),
+            (f"  the line meets the {bot} layer inside its edges (accepted)", S.n_accepted),
+            ("    the line has a path in the Al block (into)", S.n_into),
+            (f"      no hit at all in the {bot} layer: stop candidates", int(S.stop.sum())),
+            ("        with a prompt LYSO event", int(S.prompt.sum())),
+            ("          all four corners: plot stop_spectrum", int(S.four.sum())),
+            ("          corners missing or bad: plot stop_spectrum_missing_corners", int(S.part.sum()))]
+    for text, n in flow:
+        say(f"  {text:78s} {n:7d}")
     n_noq = int((S.part & ~S.part_q).sum())
     if n_noq:
         say(f"  {'            of them without any charge (not in the plot)':78s} {n_noq:7d}")

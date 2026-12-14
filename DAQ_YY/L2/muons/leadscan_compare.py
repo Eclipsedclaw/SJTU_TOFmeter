@@ -67,6 +67,7 @@ import muon_common as mc  # noqa: E402
 from muon_common import SURFACE, CATEGORICAL, figure  # noqa: E402
 import muon_plots as mp  # noqa: E402
 import tracks as tk  # noqa: E402
+import track_sums as ts  # noqa: E402
 
 DEFAULT_SCAN = "/data/data/jiancheng/JC_local_data/leadscan_thick"
 DEFAULT_LEAD = 10.0        # cm: the lab's roof
@@ -341,26 +342,25 @@ def weighted_quantile(x, w, q):
 
 # ---- the comparison ----
 
-def analyse(folder, setup, info, calib, beta, s_cm, scan=DEFAULT_SCAN, lead=DEFAULT_LEAD, extras=False):
+def analyse(folder, setup, info, calib, beta, s_cm, scan=DEFAULT_SCAN, lead=DEFAULT_LEAD, extras=False, data=None):
     """The data's energy spectrum and the lead scan's two lines for one L2 muons folder (see the header), as a
     namespace for plot(), write_csv() and write_summary(); None without a track at 0 < beta < 1. Without the
     scan (or without mean-time resolutions) .sim is None and only the data are drawn. extras (the script on its
-    own): also the threshold check, the check run and the time-shift diagnostic, with progress bars."""
-    ok = np.isfinite(beta) & np.isfinite(s_cm)
-    b, s = np.asarray(beta)[ok], np.asarray(s_cm)[ok]
-    slow = (b > 0) & (b < 1)
-    if not slow.any():
+    own): also the threshold check, the check run and the time-shift diagnostic, with progress bars. data: the
+    data side already summed (track_sums.lead_data, several runs) instead of beta and s_cm (then None); the median
+    path and the energy histogram come from fine histograms in both cases."""
+    d = data if data is not None else ts.lead_data_from_arrays(beta, s_cm)
+    if not d.n_slow:
         return None
-    r = types.SimpleNamespace(folder=folder, scan=scan, lead=lead, info=info, setup=setup, n_data=len(b),
-                              span=info["span_ns"] * 1e-9, slow=int(slow.sum()), s_med=float(np.median(s)),
+    r = types.SimpleNamespace(folder=folder, scan=scan, lead=lead, info=info, setup=setup, n_data=d.n,
+                              span=info["span_ns"] * 1e-9, slow=int(d.n_slow), s_med=float(d.s_med),
                               nst=len(setup.layers), sim=None, ratios=np.zeros(0), shifted=None, variants=[],
                               check_line=None)
     r.sigma = mp.resolution_tof(types.SimpleNamespace(calib=calib, setup=setup))
     r.poor = poor_paddles(calib, setup)                   # named in the notes; the data lack their tracks (no beta)
     r.area = mp.effective_area(folder, setup)              # ideal detector: every paddle (the user, 2026-12-12)
     r.points, r.check = scan_files(scan, lead) if os.path.isdir(scan) else ([], None)
-    t_data = mp.kinetic_energy(b[slow])
-    top_hi = t_data.max()
+    top_hi = d.t_max
     if r.points and np.isfinite(r.sigma):
         r.ratios = threshold_ratios(info, calib, setup)
         r.ratio = float(np.median(r.ratios)) if len(r.ratios) else 0.5
@@ -374,16 +374,17 @@ def analyse(folder, setup, info, calib, beta, s_cm, scan=DEFAULT_SCAN, lead=DEFA
         has = r.sim["top"] >= 0
         if has.any():
             top_hi = max(top_hi, weighted_quantile(r.sim["top"][has], r.sim["w"][has], 0.999))
-    lo, hi = math.floor(math.log10(t_data.min())), math.ceil(math.log10(top_hi))
+    lo, hi = math.floor(math.log10(d.t_min)), math.ceil(math.log10(top_hi))
     r.edges = np.logspace(lo, hi, 10 * (hi - lo) + 1)          # MeV, 10 bins per decade
-    r.k_data, _ = np.histogram(t_data, bins=r.edges)
+    r.k_data = d.slow_t.rebin(r.edges).astype(np.int64)        # 100 fine bins per bin (1000 per decade)
 
     # classes of beta: the data, and the simulation measured like it (scaled to the data's tracks)
     b2 = 1.0 / (1.0 + 2 * r.sigma * mc.C_CM_PER_NS / r.s_med)    # flight s / c + 2 sigma at the median path
     r.t2 = float(mp.kinetic_energy(b2)) if np.isfinite(b2) else float("nan")
     b10 = float(beta_of(10.0))
-    r.data_cls = {"fast": int((b >= 1).sum()), "back": int((b <= 0).sum()),
-                  "low": int(((b > 0) & (b < b2)).sum()), "low10": int(((b > 0) & (b < b10)).sum())}
+    r.data_cls = {"fast": int(d.n_ge1), "back": int(d.n_le0),
+                  "low": int(d.beta.count(lambda x: (x > 0) & (x < b2))) if np.isfinite(b2) else 0,
+                  "low10": int(d.n_low10)}
     if r.sim is None:
         return r
     tof, ss, w = r.sim["tof"], r.sim["s"], r.sim["w"]
@@ -582,15 +583,22 @@ def write_summary(path, r):
 
 def run(folder, scan, lead):
     """The comparison for one L2 muons folder; returns the plot's path."""
-    tp = mc.need_file(folder, mc.TRACKS_FILE, "tracks.py")
-    info = mc.read_info(tp)
     setup = mc.setup_of(folder)
+    sp = os.path.join(folder, ts.SUMS_FILE)
+    if os.path.isfile(sp):                 # the tracks added up (several runs: no tracks.root)
+        S, info = ts.Sums.load(sp, setup)
+        beta = s_cm = None
+        data = S.lead_data()
+    else:
+        tp = mc.need_file(folder, mc.TRACKS_FILE, "tracks.py")
+        info = mc.read_info(tp)
+        tr = mc.read_tree(tp, "tracks", ["beta", "s_cm"])
+        beta, s_cm, data = tr["beta"], tr["s_cm"], None
     cal = os.path.join(folder, tk.MEAN_CALIB)
     calib = mc.read_json(cal if os.path.isfile(cal) else mc.current_path(info["calibrations"][0]))
-    tr = mc.read_tree(tp, "tracks", ["beta", "s_cm"])
-    r = analyse(folder, setup, info, calib, tr["beta"], tr["s_cm"], scan, lead, extras=True)
+    r = analyse(folder, setup, info, calib, beta, s_cm, scan, lead, extras=True, data=data)
     if r is None:
-        sys.exit(f"ERROR: no track at 0 < beta < 1 in {tp}")
+        sys.exit(f"ERROR: no track at 0 < beta < 1 in {folder}")
     if r.sim is None:
         sys.exit(f"ERROR: no leadscan_t{lead:g}_E*.root in {scan}, or no mean-time resolutions in the calibration")
     print(f"Data      : {r.n_data} tracks, {r.span:.0f} s, sigma(tof) {mc.to_ps(r.sigma):.0f} ps, thresholds / muon "
@@ -614,7 +622,7 @@ def run(folder, scan, lead):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("folder", help="L2 muons folder with tracks.root")
+    ap.add_argument("folder", help="L2 muons folder with track_sums.npz (or tracks.root)")
     ap.add_argument("--scan", default=DEFAULT_SCAN, help=f"lead scan folder (default {DEFAULT_SCAN})")
     ap.add_argument("--lead", type=float, default=DEFAULT_LEAD,
                     help=f"roof thickness of the scan, cm (default {DEFAULT_LEAD:g}: the lab's)")

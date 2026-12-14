@@ -48,6 +48,13 @@ sh scripts/combine_run_analysis.sh 102-107 109-118  # runs that are not continuo
 sh scripts/combine_run_analysis.sh 102,105,109-111  # ... or one comma list (no spaces); folder runAAAAA-BBBBB_<n>runs
 ```
 
+The LYSO of all runs, L2 muonic and L2 muons (steps 5, 6 and 8) take the runs one at a time, so their memory does not
+grow with the number of runs: each run keeps small partial files (`LYSO/pqrs/partial_records.npz`, `partial_events.npz`,
+`L2/muonic/partial.npz`, `L2/muons/partial_tracks.npz`), made once and used again by every later combination (made again by themselves when the
+run's results, the setup's ID map or frozen range, or the code's format change). The LYSO spectra are summed in the
+setup's frozen energy range (`setups/frozen/<setup>.toml`, frozen at the setup's first combination; see
+[`setups/README.md`](setups/README.md#lyso-energy-range-frozen-per-setup)).
+
 The LYSO's keV scale from its own Lu-176, and the stop candidates in keV (after the steps above; ~2 min):
 
 ```bash
@@ -197,10 +204,14 @@ The levels' READMEs explain each box: [L0](L0/README.md), [L1](L1/README.md), [L
 | `L0/l0.root` | L0 | trees `events` (the track events; `keep` = why), `hits` (their hits), `pulses` (their pulses, with the raw record's `channel` and `entry`), `edges` (every two-end hit of the run), `channels`, `paddles`, `templates`, `shapes`; `info` (the run: files, length, setup, settings, triggers, counts, coincidences) | L1; L2 (pulses for the pages, run information) |
 | `L1/calibration.json` | L1 | every paddle's and channel's constants, with how each was found | L1, L2 |
 | `L1/l1.root` | L1 | trees `hits` (every hit of the track events: L0's columns and the physical ones), `events` (tags, hits and groups per layer); `info` | L2 |
-| `L2/muons/tracks.root` | L2 muons | trees `tracks`, `points`, `toy`; `info` (the runs, their L0/L1 folders and calibrations) | L2 muons step 4, the event pages |
+| `L2/muons/track_sums.npz` | L2 muons | the tracks added up one run at a time: fine histograms, counters, 2000 random tracks; `info` (the runs, their L0/L1 folders and calibrations) | L2 muons plots, leadscan_compare, the event pages |
+| `L2/muons/tracks.root` | L2 muons, one run | trees `tracks`, `points`, `toy`; `info` (several runs: none, `toy.root` holds the toy) | L2 muons step 4, the event pages |
+| `L2/muons/partial_tracks.npz` | L2 muons | one run's tracks (the columns the plots need) and the paddles of each track's time of flight | L2 muons of several runs |
 | `L2/muons/correction/corrected.root` | L2 muons step 4 | every clean track corrected by each algorithm; the fitted model | L3 |
 | `LYSO/pqrs/lyso_events.root` | [`scripts/pqrs_area.py`](scripts/pqrs_area.py) | tree `events`: every LYSO event (P, Q, R, S charges, flood-map position, crystal from the setup's ID map `setups/<setup>_lyso_id_map.csv` (0 = no crystal): row, column, its centre in the panel's own frame); `info` | L2 muonic, L3 lyso_energy |
-| `L2/muonic/muonic.root` | L2 muonic | tree `tracks`: every top + middle track with the stop flags (accepted, into, vetoed, heavy, late) and its prompt and delayed LYSO events (signal, corners, crystal); `info` (runs, layers, LYSO offset and rate) | L3 muonic_xray, lyso_energy |
+| `L2/muonic/muonic.root` | L2 muonic | tree `tracks`: the stop candidates and the top + middle tracks with a prompt LYSO event (`--all-rows`: every top + middle track), with the stop flags (accepted, into, vetoed, heavy, late) and their prompt and delayed LYSO events (signal, corners, crystal); `info` (runs, layers, LYSO offset and rate, the counts of all kept tracks) |
+| `LYSO/pqrs/partial_records.npz`, `partial_events.npz` | `scripts/pqrs_area.py` | one run's share of the LYSO of all runs: channel charge histograms; flood map, crystal spectra and sum spectrum in the setup's frozen range | `pqrs_area.py --combined-only` |
+| `L2/muonic/partial.npz` | L2 muonic | one run's kept tracks (the numbers that need no setting), delayed hits, and the LYSO events near its tracks | L2 muonic of several runs | L3 muonic_xray, lyso_energy |
 
 The ROOT trees can be browsed directly, e.g. `root -l l1.root` then `hits->Draw("u_meas")`.
 

@@ -43,6 +43,7 @@ folder): the paddles that fired and its two-end hits as measured in the same fou
 every hit in a table next to the waveforms (used by ../L2/trident/trident_pages.py for its examples).
 """
 
+import json
 import os
 
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -908,7 +909,7 @@ def event_page_no_track(d, e, out_dir, waveforms=False, note=None, prefix=""):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("folder", help="L2 muons folder with tracks.root (one run or several)")
+    ap.add_argument("folder", help="L2 muons folder (one run or several)")
     ap.add_argument("--run", default=None,
                     help="With several runs: the run to draw (its number or its line in runs.txt from 0; default the "
                          "first)")
@@ -925,8 +926,7 @@ def main():
     ap.add_argument("--setup", default=None, help="Setup file (default: the one L0 used)")
     args = ap.parse_args()
     folder = os.path.realpath(args.folder)
-    mc.need_file(folder, mc.TRACKS_FILE, "../L2/muons/tracks.py")
-    runs = mc.read_info(os.path.join(folder, mc.TRACKS_FILE)).get("runs", [])
+    runs, _ = folder_runs(folder)
     k = 0
     if args.run is not None:
         nums = [mc.run_number(r) for r in runs]
@@ -935,11 +935,25 @@ def main():
     run(folder, events, None if args.all else args.first, args.waveforms, args.setup, args.several, k)
 
 
+def folder_runs(folder):
+    """The runs of an L2 muons folder and whether its tracks.root holds their tracks (one run; folders made before
+    2026-12-14 also for several). Several runs now: track_sums.npz only, the pages make the run's tracks again (with
+    its own calibration)."""
+    tp, sp = os.path.join(folder, mc.TRACKS_FILE), os.path.join(folder, "track_sums.npz")
+    if os.path.isfile(tp):
+        return mc.read_info(tp).get("runs", []), True
+    if os.path.isfile(sp):
+        with np.load(sp, allow_pickle=False) as z:
+            return json.loads(str(z["info"])).get("runs", []), False
+    sys.exit(f"ERROR: no {mc.TRACKS_FILE} or track_sums.npz in {folder}: run ../L2/muons/tracks.py first")
+
+
 def run(folder, events=None, first=10, waveforms=False, setup_path=None, several=0, run_index=0):
     """Event pages of one run of an L2 muons folder (several runs: the one in line run_index of runs.txt), in
     folder/event_displays, with waveforms also the waveform pages; returns the list of event pages."""
-    runs = [mc.current_path(r) for r in mc.read_info(os.path.join(folder, mc.TRACKS_FILE)).get("runs", [])]
-    d = Data(runs[run_index], folder, run_index, setup_path)
+    runs, joined = folder_runs(folder)
+    runs = [mc.current_path(r) for r in runs]
+    d = Data(runs[run_index], folder if joined else None, run_index, setup_path)
     prefix = f"{mc.short_run(d.run)}_" if len(runs) > 1 else ""
     if events is not None:
         rows = [int(np.where(d.Tr["event"] == e)[0][0]) for e in events if (d.Tr["event"] == e).any()]

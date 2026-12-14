@@ -6,7 +6,9 @@ Runs the steps one after the other on runs that have their L1 (../../L1/run_l1.p
     1 tracks.py          a straight track for every track event with two-end hits in two layers or more
                          (L1's hits, each run with its own calibration): points, angles, path, time of
                          flight, 1/beta as measured; the toy expectation of rates and angles; the
-                         channel-map check -> tracks.root, tracks_summary.txt
+                         channel-map check -> track_sums.npz, tracks_summary.txt; one run also tracks.root,
+                         several runs toy.root and no joined tracks.root: each run's tracks go into its own
+                         runNNNNN/L2/muons/partial_tracks.npz and are added up one run at a time (track_sums.py)
     2 muon_plots.py      zenith and azimuth against the toy, time of flight, beta, energy deposit, tracks
                          per paddle pair, tracks in 3D -> plots/, muons_summary.txt
     3 event_display.py   pictures of the first 10 tracks and 5 with several paddles of one layer (of the
@@ -84,6 +86,10 @@ def main():
                     event_display.run, out, first=None if args.all_events else args.events, setup_path=args.setup,
                     several=0 if args.all_events else 5, waveforms=args.waveforms)
     step4 = args.start <= 4 <= args.stop
+    if step4 and not os.path.isfile(os.path.join(out, mc.TRACKS_FILE)):
+        print(f"\n==== step 4 skipped: the correction needs the tracks in one {mc.TRACKS_FILE}; several runs are "
+              "added up run by run without it (track_sums.py): run step 4 on each run")
+        step4 = False
     if step4:
         n_layers = len(mc.setup_of(out, args.setup).layers)
         if n_layers != 2:                    # the correction is built for two layers (correction_data.layer_names)

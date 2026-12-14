@@ -96,6 +96,8 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import argparse
 import datetime
+import hashlib
+import json
 import math
 import sys
 import warnings
@@ -112,7 +114,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -139,6 +141,15 @@ FIT_SEED = 20261210
 CLOSE_BINS = 15                        # two spots closer than this (resolved spots lie ~26 bins apart): one spot twice
 ID_MAP_SUFFIX = "_lyso_id_map.csv"     # setups/<setup>_lyso_id_map.csv: the reference crystal ID map (lyso_id_map.py)
 ID_CELL = 0.75                         # a map bin belongs to its nearest spot closer than this x the spot's spacing
+# several runs one after the other (with an ID map): each run's sums in two small files beside its lyso_events.root
+FROZEN_DIR = "frozen"                  # setups/frozen/<setup>.toml: [lyso] en_min, en_max, en_bin of every run (--freeze);
+                                       # a subfolder: every *.toml in setups/ itself is taken for a setup file
+PARTIAL_RECORDS = "partial_records.npz"   # the run's summary lines and channel charges (needs the raw records)
+PARTIAL_EVENTS = "partial_events.npz"     # flood map, crystal spectra, sum spectra (from lyso_events.root, quick)
+PARTIAL_VERSION = 1
+Q_BIN = 10.0                           # channel charges of the partials: bins of 10 ADC x ns from 0
+FREEZE_LOG_BIN = 1e-4                  # percentile of s over many runs: log bins of 0.01 %
+DRIFT_LIMITS_PCT = (0.1, 1.5)          # % of the complete events above a frozen en_max outside this: drifted?
 
 FLAG_SHORT, FLAG_NO_EDGE, FLAG_SATURATED, FLAG_CLIPPED, FLAG_LONG = 1, 2, 4, 8, 16
 FLAGS = [
@@ -673,8 +684,9 @@ def read_id_map(path):
     events, source if there). Returns a namespace: row, col, xx, yy, crystal, source (arrays), built (its 'built'
     comment line), path, lut (the crystal of every map bin) and spacing."""
     import csv
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    with open(path, "rb") as f:
+        raw = f.read()
+    lines = raw.decode("utf-8").splitlines()
     head = [ln[1:].strip() for ln in lines if ln.startswith("#")]
     body = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
     rows = list(csv.DictReader(body))
@@ -701,7 +713,7 @@ def read_id_map(path):
     return argparse.Namespace(path=path, row=row, col=col, xx=xx, yy=yy, crystal=(row - 1) * NPIX + col,
                               source=np.array([(r.get("source") or "auto").strip() for r in rows]),
                               built=next((h for h in head if h.lower().startswith("built")), ""),
-                              lut=lut, spacing=sp)
+                              lut=lut, spacing=sp, sha1=hashlib.sha1(raw).hexdigest())
 
 
 def gauss1_fit(y):
@@ -746,9 +758,28 @@ def energy_range(s_all, args):
     return float(en_min), float(en_max), float(en_bin)
 
 
+def fit_crystals(res):
+    """Each crystal's peak (its highest bin of res.spec, 1-based) and the Gaussian over +-FIT_HALF bins around it."""
+    spec = res.spec
+    nbins = spec.shape[1]
+    res.peak = np.argmax(spec, axis=1) + 1                      # energy_peak (bins, 1-based)
+    fits = []
+    for c in range(NPIX * NPIX):
+        pk = int(res.peak[c])
+        s0, e0 = max(1, pk - FIT_HALF), min(nbins, pk + FIT_HALF)
+        r = gauss1_fit(spec[c, s0 - 1:e0])
+        fits.append((s0, e0, r))
+    res.fits = fits
+    res.fit_ok = np.array([r is not None for _, _, r in fits])
+    res.c1 = np.array([r[2] if r else np.nan for _, _, r in fits])
+    res.b1_abs = np.array([(s0 - 1 + r[1]) if r else np.nan for s0, _, r in fits])
+    res.en_res = np.array([r[2] * 1.665 / res.peak[c] if r else 0.0 for c, (_, _, r) in enumerate(fits)])
+
+
 def pqrs_area(s, xx, yy, en, idm=None):
     """PQRS_area.m on the complete events (s, xx, yy). en = (en_min, en_max, en_bin); idm: the reference ID map
-    (read_id_map), else the crystals come from this map's own spots. Returns a namespace."""
+    (read_id_map), else the crystals come from this map's own spots. Returns a namespace. (With an ID map the runs
+    go through event_sums + res_from_sums instead, which give the same numbers from summable histograms.)"""
     en_min, en_max, en_bin = en
     res = argparse.Namespace(en_min=en_min, en_max=en_max, en_bin=en_bin, crystals=False, why="", idm=idm,
                              has=np.ones((NPIX, NPIX), dtype=bool))
@@ -792,18 +823,7 @@ def pqrs_area(s, xx, yy, en, idm=None):
     spec = np.zeros((NPIX * NPIX, nbins), dtype=np.int64)
     np.add.at(spec, (pix[sel] - 1, en1 - 1), 1)
     res.spec = spec
-    res.peak = np.argmax(spec, axis=1) + 1                      # energy_peak (bins, 1-based)
-    fits = []
-    for c in range(NPIX * NPIX):
-        pk = int(res.peak[c])
-        s0, e0 = max(1, pk - FIT_HALF), min(nbins, pk + FIT_HALF)
-        r = gauss1_fit(spec[c, s0 - 1:e0])
-        fits.append((s0, e0, r))
-    res.fits = fits
-    res.fit_ok = np.array([r is not None for _, _, r in fits])
-    res.c1 = np.array([r[2] if r else np.nan for _, _, r in fits])
-    res.b1_abs = np.array([(s0 - 1 + r[1]) if r else np.nan for s0, _, r in fits])
-    res.en_res = np.array([r[2] * 1.665 / res.peak[c] if r else 0.0 for c, (_, _, r) in enumerate(fits)])
+    fit_crystals(res)
     # counts per crystal: all (sc1) and within +-15 % of the crystal's own peak (sc2)
     inc = inmap & (pix > 0)                         # events in the map with a crystal (ID map: not all)
     res.n_none = int((inmap & (pix == 0)).sum())
@@ -842,48 +862,67 @@ def finish(fig, ax, path, note, foot):
     mc.save_figure(fig, path)
 
 
-def plot_channel_spectra(data, chans, path, foot, gate):
+def points_counts(ax, counts, edges, label="data"):
+    """mc.points for counts already in bins: points with approximate Poisson 68 % error bars, empty bins left out."""
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    down, up = mc.poisson_band(counts)
+    m = counts > 0
+    ax.errorbar(centres[m], counts[m], yerr=[down[m], up[m]], fmt="o", ms=4, color=INK, mec=SURFACE,
+                mew=1.0, elinewidth=0.9, capsize=0, label=label, zorder=4)
+
+
+def plot_channel_spectra(qh, chans, path, foot, gate):
+    """qh: per channel the clean records' charges in Q_BIN bins from 0 ('hist') and how many lie below 0 ('neg').
+    Up to the 99.9th percentile of all of them, in ~300 bins of a whole number of Q_BIN."""
     fig, ax = plt.subplots(figsize=(6.6, 4.2))
-    allq = np.concatenate([d["charge"][d["flags"] == 0] for d in data])
-    hi = float(np.percentile(allq, 99.9)) if len(allq) else 1.0
-    bins = np.linspace(0, hi, 301)
-    for j, (d, c) in enumerate(zip(data, chans)):
-        q = d["charge"][d["flags"] == 0]
-        mc.stairs(ax, q, bins, mc.CATEGORICAL[j], label=f"{READOUTS[j]} = ch{c}  ({len(q):,} records)", wash=False)
+    tot, below = np.zeros(0, np.int64), 0
+    for h in qh:
+        tot, below = add_hist(tot, h["hist"]), below + h["neg"]
+    hi = hist_percentile(tot, below, 0.999, Q_BIN) if int(tot.sum()) + below else 1.0
+    step = max(1, int(round(hi / 300 / Q_BIN)))
+    w = step * Q_BIN
+    edges = np.arange(max(1, int(math.ceil(hi / w))) + 1) * w
+    for j, (h, c) in enumerate(zip(qh, chans)):
+        centres = (np.arange(len(h["hist"])) + 0.5) * Q_BIN
+        mc.stairs(ax, centres, edges, mc.CATEGORICAL[j], weights=h["hist"], wash=False,
+                  label=f"{READOUTS[j]} = ch{c}  ({int(h['hist'].sum()) + h['neg']:,} records)")
     ax.set_yscale("log")
-    ax.set_xlim(0, hi)
+    ax.set_xlim(0, edges[-1])
     ax.set_xlabel(f"charge (ADC × ns), {gate_text(gate, short=True)}")
-    ax.set_ylabel(f"records per {bins[1] - bins[0]:.0f} ADC × ns")
+    ax.set_ylabel(f"records per {w:.0f} ADC × ns")
     ax.legend(loc="upper right")
     mc.title(ax, "LYSO corner channels: charge of every clean record")
     finish(fig, ax, path, "Each channel triggers on its own threshold, so these spectra include records whose event "
            "the other corners missed. No energy calibration yet.", foot)
 
 
-def plot_sum_spectrum(res, path, foot, full=None):
+def plot_sum_spectrum(res, path, foot, full=False):
+    """From the sums of spectra_sums (res.s_plot on res.s_edges, res.s_full in en_bin bins from 0, ...)."""
     fig, ax = plt.subplots(figsize=(6.6, 4.2))
-    if full is None:
-        edges = np.arange(res.en_min, res.en_max + 2.5 * res.en_bin, 5 * res.en_bin)
-        mc.points(ax, res.en / 1000.0, edges / 1000.0)
+    if not full:
+        edges = res.s_edges
+        points_counts(ax, res.s_plot, edges / 1000.0)
         ax.set_xlim(res.en_min / 1000.0, edges[-1] / 1000.0)
         ax.set_ylabel(f"events per {5 * res.en_bin:,.0f} ADC × ns")
         mc.title(ax, "LYSO: sum of the four corners, complete events",
                  f"s = P + Q + R + S in {res.en_min / 1000.0:.0f} … {res.en_max / 1000.0:.0f} × 1000 ADC × ns  "
-                 f"({len(res.en):,} events)")
+                 f"({res.n_en:,} events)")
         note = ("Bins of en_max / 200 (the crystal analysis uses en_max / 1000). Only events with all four corners "
                 "recorded have a sum. No energy calibration here (L3 lyso_energy gives keV).")
     else:
-        s = full[np.isfinite(full) & (full > 0)]
-        n_low = int((np.isfinite(full) & (full <= 0)).sum())
-        hi = float(s.max()) if len(s) else 1.0
-        edges = np.linspace(0, hi * 1.02, 201) / 1000.0
-        mc.points(ax, s / 1000.0, edges)
+        fine, n_low = res.s_full, res.n_low
+        hi = res.s_max if len(fine) else 1.0
+        step = max(1, int(round(hi * 1.02 / 200 / res.en_bin)))      # ~200 bins of a whole number of en_bin
+        nb = max(int(math.ceil(hi * 1.02 / (step * res.en_bin))), int(math.ceil(len(fine) / step)), 1)
+        counts = np.pad(fine, (0, nb * step - len(fine))).reshape(nb, step).sum(axis=1)
+        edges = np.arange(nb + 1) * step * res.en_bin / 1000.0
+        points_counts(ax, counts, edges)
         ax.set_yscale("log")
         ax.set_xlim(0, edges[-1])
         ax.axvline(res.en_max / 1000.0, color=MUTED, lw=0.8, ls=":")
         ax.set_ylabel(f"events per {1000.0 * (edges[1] - edges[0]):,.0f} ADC × ns")
         mc.title(ax, "LYSO: sum of the four corners, complete events, whole range",
-                 f"{len(s):,} events; dotted line: en_max = {res.en_max / 1000.0:.0f} × 1000 ADC × ns")
+                 f"{int(fine.sum()):,} events; dotted line: en_max = {res.en_max / 1000.0:.0f} × 1000 ADC × ns")
         note = ("Log scale, to show the tail above the range of the crystal analysis (en_max)."
                 + (f" {n_low} complete event(s) with s ≤ 0 (baseline larger than the pulse) are not drawn."
                    if n_low else ""))
@@ -1148,8 +1187,8 @@ def crystal_lines(res):
         f"  peak (highest bin)   : median {np.median(pk):.0f} ADC x ns, 10-90 % {np.percentile(pk, 10):.0f} .. "
         f"{np.percentile(pk, 90):.0f}",
         f"  Gaussian fits        : {n_ok} of {int(has.sum())} converged",
-        f"  resolution FWHM/peak : mean {res.en_res[good].mean() * 100:.1f} % (res_ave, fits that converged), "
-        f"median {np.median(res.en_res[good]) * 100:.1f} %" if good.any() else "  resolution: no fit converged",
+        f"  resolution FWHM/peak : median {np.median(res.en_res[good]) * 100:.1f} % (fits that converged)"
+        if good.any() else "  resolution: no fit converged",
     ]
     return lines
 
@@ -1206,8 +1245,253 @@ def write_summary(path, head, lines):
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(head + [""] + lines) + "\n")
 
+# =====================================================================
+# summable results: one run's sums, partial files, the frozen energy range
+# =====================================================================
 
-def outputs(out, label, foot, runs, evs, res, chan_data, chans, s_complete, args):
+def add_hist(a, b):
+    """a + b for counts that start at the same bin but may have different lengths."""
+    if len(a) < len(b):
+        a, b = b, a
+    a = np.array(a, dtype=np.int64, copy=True)
+    a[:len(b)] += b
+    return a
+
+
+def hist_percentile(hist, below, frac, width):
+    """The value with a share `frac` of the entries below it (numpy's linear rank), from counts in bins of `width`
+    from 0 and `below` entries under 0; entries spread evenly inside their bin."""
+    n = int(hist.sum()) + below
+    r = frac * (n - 1)
+    if n == 0 or r < below:
+        return 0.0
+    cum = np.cumsum(hist)
+    j = int(np.searchsorted(cum, r - below, side="right"))
+    if j >= len(hist):
+        return len(hist) * width
+    before = int(cum[j - 1]) if j else 0
+    return (j + (r - below - before + 0.5) / hist[j]) * width
+
+
+def charge_hists(chan_data):
+    """Per channel: its clean records' charges in Q_BIN bins from 0 ('hist') and how many are below 0 ('neg')."""
+    out = []
+    for d in chan_data:
+        q = d["charge"][d["flags"] == 0]
+        q = q[np.isfinite(q)]
+        qp = q[q >= 0]
+        out.append({"hist": np.bincount((qp // Q_BIN).astype(np.int64)) if len(qp) else np.zeros(0, np.int64),
+                    "neg": int((q < 0).sum())})
+    return out
+
+
+def spectra_sums(s, en):
+    """The sum spectra of the complete events (s, NaN for the others) as counts: in-range (en_min < s < en_max,
+    the plot's bins of 5 en_bin) and whole range (s > 0, en_bin bins from 0)."""
+    en_min, en_max, en_bin = en
+    fin = np.isfinite(s)
+    edges = np.arange(en_min, en_max + 2.5 * en_bin, 5 * en_bin)
+    ein = s[fin & (s > en_min) & (s < en_max)]
+    sp = s[fin & (s > 0)]
+    return {"s_edges": edges, "s_plot": np.histogram(ein, edges)[0].astype(np.int64), "n_en": int(len(ein)),
+            "s_full": np.bincount((sp // en_bin).astype(np.int64)) if len(sp) else np.zeros(0, np.int64),
+            "s_max": float(sp.max()) if len(sp) else 0.0, "n_low": int((fin & (s <= 0)).sum())}
+
+
+def event_sums(s, xx, yy, en, idm):
+    """One run's summable PQRS results with the ID map: the flood map (s > en_min), every crystal's spectrum in
+    en_min < s < en_max (bin round(s / en_bin), as pqrs_area) and above en_max up to (1 + ENWIN) en_max (only for
+    the +-15 % window counts), and the sum spectra."""
+    en_min, en_max, en_bin = en
+    nbins = int(round(en_max / en_bin))
+    nhi = int(math.ceil(nbins * (1 + ENWIN))) + 1
+    inmap = np.isfinite(s) & (s > en_min) & (xx >= 0) & (yy >= 0) & (xx < MAP) & (yy < MAP)
+    S = {"countmap": np.bincount(xx[inmap] * MAP + yy[inmap], minlength=MAP * MAP).reshape(MAP, MAP)}
+    pix = np.zeros(len(s), np.int64)
+    pix[inmap] = idm.lut[xx[inmap], yy[inmap]]
+    sel = (pix > 0) & (s < en_max)
+    k = np.clip(mround(s[sel] / en_bin).astype(np.int64), 1, nbins)
+    S["spec"] = np.bincount((pix[sel] - 1) * nbins + k - 1,
+                            minlength=NPIX * NPIX * nbins).reshape(NPIX * NPIX, nbins)
+    sel = (pix > 0) & (s >= en_max) & (s < (nhi + 0.5) * en_bin)
+    w = nhi - nbins + 1
+    k = mround(s[sel] / en_bin).astype(np.int64) - nbins
+    S["spec_hi"] = np.bincount((pix[sel] - 1) * w + k, minlength=NPIX * NPIX * w).reshape(NPIX * NPIX, w)
+    S.update(spectra_sums(s, en))
+    return S
+
+
+SUM_KEYS = ("countmap", "spec", "spec_hi", "s_plot", "n_en", "n_low")
+
+
+def add_sums(S, T):
+    """S + T (event_sums of two runs or more), in place of S; S None: a copy of T."""
+    if S is None:
+        return {k: (np.array(v, copy=True) if isinstance(v, np.ndarray) else v) for k, v in T.items()}
+    for k in SUM_KEYS:
+        S[k] = S[k] + T[k]
+    S["s_full"] = add_hist(S["s_full"], T["s_full"])
+    S["s_max"] = max(S["s_max"], T["s_max"])
+    return S
+
+
+def window_counts(spec, spec_hi, peak, en_bin):
+    """Events of each crystal within +-ENWIN of its peak (peak bin x en_bin) from its spectrum: bin k holds
+    round(s / en_bin) = k (spec: k = 1..nbins, s < en_max; spec_hi: k = nbins.., s >= en_max); bins cut by the
+    window's edges count pro rata (pqrs_area counts the events themselves)."""
+    nb = spec.shape[1]
+    tot = np.zeros((spec.shape[0], nb + spec_hi.shape[1] - 1))
+    tot[:, :nb] = spec
+    tot[:, nb - 1:] += spec_hi
+    k = np.arange(1, tot.shape[1] + 1, dtype=np.float64)[None, :]
+    lo, hi = peak[:, None] * (1 - ENWIN), peak[:, None] * (1 + ENWIN)
+    frac = np.clip(np.minimum(k + 0.5, hi) - np.maximum(k - 0.5, lo), 0.0, 1.0)
+    return np.rint((tot * frac).sum(axis=1)).astype(np.int64)
+
+
+def res_from_sums(S, en, idm):
+    """PQRS_area.m's results (as pqrs_area with the ID map) from summed event_sums."""
+    en_min, en_max, en_bin = en
+    res = argparse.Namespace(en_min=en_min, en_max=en_max, en_bin=en_bin, crystals=False, why="", idm=idm)
+    for k in ("s_edges", "s_plot", "n_en", "s_full", "s_max", "n_low"):
+        setattr(res, k, S[k])
+    res.countmap = S["countmap"]
+    res.n_map = int(res.countmap.sum())
+    res.px, res.py = idm.yy + 1.0, idm.xx + 1.0
+    res.xc, res.yc = np.full((NPIX, NPIX), np.nan), np.full((NPIX, NPIX), np.nan)
+    res.xc[idm.row - 1, idm.col - 1], res.yc[idm.row - 1, idm.col - 1] = idm.yy + 1.0, idm.xx + 1.0
+    res.has = np.isfinite(res.xc)
+    res.lut = idm.lut
+    lut, cm = idm.lut.ravel(), res.countmap.ravel()
+    res.n_none = int(cm[lut == 0].sum())
+    if res.n_map < MIN_MAP_EVENTS:
+        res.why = (f"only {res.n_map} complete events in the flood map (fewer than {MIN_MAP_EVENTS}, "
+                   f"{MIN_MAP_EVENTS // (NPIX * NPIX)} per crystal): no per-crystal spectra; the events' crystals "
+                   f"come from the ID map {os.path.basename(idm.path)}")
+        return res
+    res.spec = S["spec"]
+    fit_crystals(res)
+    res.sc1 = np.rint(np.bincount(lut[lut > 0] - 1, weights=cm[lut > 0], minlength=NPIX * NPIX)) \
+        .astype(np.int64).reshape(NPIX, NPIX)
+    res.sc2 = window_counts(S["spec"], S["spec_hi"], res.peak, en_bin).reshape(NPIX, NPIX)
+    res.crystals = True
+    return res
+
+
+def file_id(path):
+    """[name, size, mtime] of a file: a partial made from it is out of date when one of them changed."""
+    st = os.stat(path)
+    return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
+
+
+def records_key(folder, chans, args):
+    return {"version": PARTIAL_VERSION, "gate": args.gate, "window": float(args.window), "channels": list(chans),
+            "max_records": args.max_records, "files": [file_id(p) for p in mc.run_files(folder).files]}
+
+
+def run_pqrs_dir(folder):
+    return os.path.join(mc.level_dir(folder, "LYSO"), "pqrs")
+
+
+def save_partial(path, key, arrays):
+    """An npz with the key (JSON) it was made with; written under another name first, so a broken run never
+    leaves half a file."""
+    tmp = f"{path[:-len('.npz')]}.{os.getpid()}.tmp.npz"     # own name per process: two at once never mix
+    np.savez_compressed(tmp, key=np.array(json.dumps(key)), **arrays)
+    os.replace(tmp, path)
+
+
+def load_partial(path):
+    if not os.path.isfile(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            d = {k: z[k] for k in z.files}
+        d["key"] = json.loads(str(d["key"]))
+        return d
+    except (OSError, ValueError, KeyError):
+        print(f"  {path}: unreadable, made again")
+        return None
+
+
+def records_arrays(lines, n_events, n_complete, qh, events_file):
+    arr = {"lines": np.array(json.dumps(lines)), "n_events": np.int64(n_events), "n_complete": np.int64(n_complete),
+           "neg": np.array([h["neg"] for h in qh], np.int64),
+           "events_file": np.array(json.dumps(file_id(events_file) if events_file else None))}
+    for j, h in enumerate(qh):
+        arr[f"q{j}"] = h["hist"].astype(np.int64)
+    return arr
+
+
+def events_key(en, idm, events_file):
+    return {"version": PARTIAL_VERSION, "en": [float(v) for v in en], "id_map": idm.sha1,
+            "events_file": file_id(events_file)}
+
+
+def events_from_file(path, en, idm):
+    """event_sums from a run's lyso_events.root (s is NaN and xx, yy -1 for incomplete events, as pqrs_position)."""
+    L = mc.read_tree(path, "events", ["s", "xx", "yy"])
+    return event_sums(L["s"].astype(np.float64), L["xx"].astype(np.int64), L["yy"].astype(np.int64), en, idm)
+
+
+def frozen_path(setup):
+    return os.path.join(os.path.dirname(setup.path), FROZEN_DIR, os.path.basename(setup.path))
+
+
+def read_frozen(path):
+    """(en_min, en_max, en_bin) of the [lyso] table of a frozen-constants file, or None without the file."""
+    if not os.path.isfile(path):
+        return None
+    import tomllib
+    try:
+        with open(path, "rb") as f:
+            ly = tomllib.load(f).get("lyso") or {}
+        en = tuple(float(ly[k]) for k in ("en_min", "en_max", "en_bin"))
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        sys.exit(f"ERROR: {path}: needs a [lyso] table with en_min, en_max and en_bin in ADC x ns ({err})")
+    if not (0 < en[2] and 0 <= en[0] < en[1]):
+        sys.exit(f"ERROR: {path}: needs 0 <= en_min < en_max and en_bin > 0")
+    return en
+
+
+def fixed_energy(args, setup):
+    """The energy range all the runs share: --en-max (en_min, en_bin derived unless given), else the setup's frozen
+    file (--en-min, --en-bin still override); (None, '') when neither: each run its own, the runs together theirs."""
+    if args.en_max:
+        return (args.en_min if args.en_min is not None else args.en_max / 10, args.en_max,
+                args.en_bin or args.en_max / N_EN_BINS), "given"
+    path = frozen_path(setup)
+    en = read_frozen(path)
+    if en is None:
+        return None, ""
+    en = (args.en_min if args.en_min is not None else en[0], en[1], args.en_bin or en[2])
+    return en, f"frozen for the setup: setups/{FROZEN_DIR}/{os.path.basename(path)}"
+
+
+def energy_of_runs(runs, args):
+    """en_max = the EN_PERCENTILE-th percentile of s of the complete events of all the runs (their lyso_events.root,
+    one after the other, in log bins of FREEZE_LOG_BIN), rounded up; en_min, en_bin as energy_range."""
+    hist, below, n = np.zeros(0, np.int64), 0, 0
+    for folder in runs:
+        s = mc.read_tree(os.path.join(run_pqrs_dir(folder), "lyso_events.root"), "events", ["s"])["s"]
+        s = s[np.isfinite(s) & (s > 0)]
+        n += len(s)
+        below += int((s < 1).sum())
+        s = s[s >= 1]
+        hist = add_hist(hist, np.bincount((np.log(s) / FREEZE_LOG_BIN).astype(np.int64)))
+    v = math.exp(hist_percentile(hist, below, EN_PERCENTILE / 100.0, 1.0) * FREEZE_LOG_BIN) if n else 1.0
+    en_max = args.en_max or nice_up(v)
+    return (float(args.en_min if args.en_min is not None else en_max / 10), float(en_max),
+            float(args.en_bin or en_max / N_EN_BINS)), n
+
+
+# =====================================================================
+# output
+# =====================================================================
+
+def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
+    """Plots, crystals.csv and summary.txt of one run or of several. blocks: per run (summary lines, events,
+    complete events); qh: per channel the charge histogram of charge_hists; extra: lines after the energy range."""
     os.makedirs(out, exist_ok=True)
     made = []
 
@@ -1215,9 +1499,9 @@ def outputs(out, label, foot, runs, evs, res, chan_data, chans, s_complete, args
         made.append(name)
         return os.path.join(out, name)
 
-    plot_channel_spectra(chan_data, chans, p("channel_spectra.png"), foot, args.gate)
+    plot_channel_spectra(qh, chans, p("channel_spectra.png"), foot, args.gate)
     plot_sum_spectrum(res, p("sum_spectrum.png"), foot)
-    plot_sum_spectrum(res, p("sum_spectrum_full.png"), foot, full=s_complete)
+    plot_sum_spectrum(res, p("sum_spectrum_full.png"), foot, full=True)
     plot_flood(res, p("flood_map.png"), foot)
     if res.crystals:
         warn = crystal_warning(res)
@@ -1231,8 +1515,9 @@ def outputs(out, label, foot, runs, evs, res, chan_data, chans, s_complete, args
                          lambda v: f"{v:.0f}", "Counts of the flood-map bins of each crystal.\n" + warn, foot)
         plot_crystal_map(seen(res.sc2), p("crystal_counts_window.png"), "Events per crystal within ±15 % of its peak (rough)",
                          "", "events", lambda v: f"{v:.0f}",
-                         "The window uses each crystal's own peak (PQRS_area.m takes the transposed crystal's).\n"
-                         + warn, foot)
+                         "The window uses each crystal's own peak (PQRS_area.m takes the transposed crystal's)"
+                         + ("; counted from the spectrum, the bins at the window's edges pro rata" if res.idm is not None
+                            else "") + ".\n" + warn, foot)
         plot_crystal_map(seen(res.peak * res.en_bin / 1000.0), p("crystal_peak.png"),
                          "Highest bin of each crystal's spectrum (rough)",
                          f"in 1000 ADC × ns; bins of {res.en_bin / 1000.0:.2f} × 1000", "peak (1000 ADC × ns)",
@@ -1248,58 +1533,187 @@ def outputs(out, label, foot, runs, evs, res, chan_data, chans, s_complete, args
                          "FWHM / peak (%)", lambda v: f"{v:.0f}",
                          f"Gaussian A exp(-((x - b)/c)²) over ±{FIT_HALF} bins around the highest bin; FWHM = "
                          f"1.665 c. Empty: no fit" + (f", or a fit wider than its peak (FWHM / peak > 100 %: "
-                         f"{int(wide.sum())} crystals, no peak found; in the summary's mean res_ave)" if wide.any()
+                         f"{int(wide.sum())} crystals, no peak found)" if wide.any()
                          else "") + ".\n" + warn, foot, mask_zero=True)
         plot_fits(res, p("crystal_fits.png"), foot)
         write_crystal_csv(res, p("crystals.csv"))
     head = [f"pqrs_area.py {VERSION} (port of PQRS_area.m), {mc.now_text() if hasattr(mc, 'now_text') else ''}",
             f"{label}", ""]
     lines = []
-    for run, ev in zip(runs, evs):
-        lines += run_lines(run, ev) + [""]
-    if len(runs) > 1:
-        tot = {k: sum(int(f(ev)) for ev in evs) for k, f in
-               (("events", lambda e: len(e["complete"])), ("complete", lambda e: e["complete"].sum()))}
-        lines.append(f"All {len(runs)} runs: {tot['events']:,} events, {tot['complete']:,} complete "
-                     f"({100 * tot['complete'] / max(tot['events'], 1):.1f} %)")
+    for run_text, _, _ in blocks:
+        lines += list(run_text) + [""]
+    if len(blocks) > 1:
+        n_ev, n_c = sum(int(b[1]) for b in blocks), sum(int(b[2]) for b in blocks)
+        lines.append(f"All {len(blocks)} runs: {n_ev:,} events, {n_c:,} complete ({100 * n_c / max(n_ev, 1):.1f} %)")
         lines.append("")
     lines += [f"Window {args.window:.0f} ns; {gate_text(args.gate)}",
               f"Energy range: en_min {res.en_min:.0f}, en_max {res.en_max:.0f}, bins of {res.en_bin:.1f} ADC x ns"
-              f" ({'given' if args.en_max else f'en_max = {EN_PERCENTILE} percentile of s, rounded up'})",
+              f" ({en_how})"] + list(extra) + [
               f"Flood map: {res.n_map:,} complete events with s > en_min inside the 512 x 512 map", "",
               "Crystals (reference ID map):" if res.idm is not None else "Crystals (PQRS_area.m):"] + crystal_lines(res) + ["", "Files: " + ", ".join(made)]
     write_summary(os.path.join(out, "summary.txt"), head, lines)
     return made
 
 
+def foot_of(name):
+    return f"{name}  ·  LYSO PQRS (pqrs_area.py {VERSION}, port of PQRS_area.m)  ·  {datetime.date.today():%Y-%m-%d}"
+
+
+def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
+    return {"script": f"pqrs_area.py {VERSION}", "run": run.folder, "files": run.files,
+            "channels": dict(zip(READOUTS, run.chans)), "pulse_pre": run.conf.pulse_pre,
+            "trigger_sample": run.ref, "window_ns": args.window,
+            "gate": gate_text(args.gate), "baseline_samples": [0, run.nb - 1],
+            "gate_samples": [GATE_FROM, GATE_TO] if args.gate == "t50" else [RETURN_FROM, RETURN_AFTER],
+            "time": "time_ns = ttt x 2 ns + (t50 - trigger sample) x 2 ns, absolute "
+                    "(subtract L0's ttt_origin x 2 ns for L0 times)",
+            "span_s": run.span_s, "busy_fraction": {str(c): run.busy[c] for c in run.chans},
+            "energy_range": list(en), "crystal_analysis": bool(crystal_analysis),
+            "crystal_map": map_text, "crystal_pitch_cm": pitch}
+
+
+def analyse_run(folder, args, en_fixed, en_how, idm):
+    """One run with the reference ID map: its plots, summary, lyso_events.root and the two partial files. Nothing
+    of it stays in memory."""
+    run = read_run(folder, args)
+    ev = build_events(run, args.window)
+    print(f"{run.name}: {len(ev['complete']):,} events, {int(ev['complete'].sum()):,} complete; "
+          f"busy " + ", ".join(f"{100 * run.busy[c]:.0f} %" for c in run.chans))
+    s, X, Y, xx, yy = pqrs_position(ev)
+    if en_fixed is None:
+        en, en_how = energy_range(s[np.isfinite(s)], args), \
+            ("given" if args.en_max else f"en_max = {EN_PERCENTILE} percentile of s, rounded up")
+    else:
+        en = en_fixed
+    out = run_pqrs_dir(run.folder)
+    print(f"{run.name}: PQRS analysis -> {out}")
+    S = event_sums(s, xx, yy, en, idm)
+    res = res_from_sums(S, en, idm)
+    if not res.crystals:
+        print(f"  {res.why}")
+    qh = charge_hists([run.chan[c] for c in run.chans])
+    block = (run_lines(run, ev), len(ev["complete"]), int(ev["complete"].sum()))
+    outputs(out, f"Run {run.name}", foot_of(run.name), [block], res, qh, run.chans, args, en_how)
+    pix = event_crystals(res.lut, s, xx, yy)
+    pitch = crystal_pitch(args, run)
+    path = os.path.join(out, "lyso_events.root")
+    mc.write_tree(path, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, 3, pitch))
+    mc.write_info(path, events_info(run, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
+    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args),
+                 records_arrays(block[0], block[1], block[2], qh, path))
+    save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, path), S)
+
+
+def records_state(folder, args, chans):
+    """The run's partial_records if it fits the raw files and the settings, and its lyso_events.root is the one
+    written with it; else None."""
+    out = run_pqrs_dir(folder)
+    R = load_partial(os.path.join(out, PARTIAL_RECORDS))
+    ev_path = os.path.join(out, "lyso_events.root")
+    if R is None or R["key"] != records_key(folder, chans, args) or not os.path.isfile(ev_path):
+        return None
+    if json.loads(str(R["events_file"])) != file_id(ev_path):
+        return None
+    return R
+
+
+def ensure_runs(runs, args, en_fixed, en_how, idm, chans):
+    """Pass 1: every run gets its per-run analysis (analyse_run) where its partial_records is missing or out of
+    date (made by an older pqrs_area.py, other raw files, gate or window). Returns the runs redone."""
+    redo = [f for f in runs if records_state(f, args, chans) is None]
+    for i, folder in enumerate(redo):
+        print(f"---- {os.path.basename(folder)}: per-run LYSO analysis first ({i + 1} of {len(redo)}; "
+              "no partial_records.npz for these settings) ----")
+        analyse_run(folder, args, en_fixed, en_how, idm)
+    return redo
+
+
+def freeze(runs, args, setup, idm, chans):
+    """--freeze: the energy range of all the runs -> setups/frozen/<setup>.toml."""
+    path = frozen_path(setup)
+    if os.path.exists(path) and not args.force:
+        sys.exit(f"ERROR: {path} exists (en {read_frozen(path)}); --force replaces it (a dated copy is kept)")
+    ensure_runs(runs, args, None, "", idm, chans)
+    en, n = energy_of_runs(runs, args)
+    if os.path.exists(path):
+        bak = f"{path}.{datetime.datetime.now():%Y%m%d_%H%M%S}.bak"
+        os.replace(path, bak)
+        print(f"Old file kept as {bak}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    name = mc.combined_name(runs)
+    text = (f"# Frozen constants of setup {setup.name}: every run of the setup uses them, so the runs can be summed\n"
+            f"# one after the other (pqrs_area.py --combined-only, combine_run_analysis.sh step 5).\n"
+            f"# Made {datetime.datetime.now():%Y-%m-%d %H:%M} by pqrs_area.py {VERSION} --freeze from {name}: "
+            f"{n:,} complete LYSO events.\n"
+            f"# May be edited by hand; the runs' partial_events.npz are then made again by themselves.\n\n"
+            f"[lyso]\n"
+            f"en_min = {en[0]:.1f}    # ADC x ns: bottom of the crystal spectra and the flood-map cut (en_max / 10)\n"
+            f"en_max = {en[1]:.1f}   # ADC x ns: top of the crystal spectra ({EN_PERCENTILE} % of s below it, "
+            f"rounded up)\n"
+            f"en_bin = {en[2]:.1f}      # ADC x ns: spectrum bin (en_max / {N_EN_BINS})\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"Frozen energy range of {setup.name}: en_min {en[0]:.0f}, en_max {en[1]:.0f}, bins of {en[2]:.1f} "
+          f"ADC x ns (from {n:,} complete events of {name}) -> {path}")
+
+
+def combined_sequential(runs, args, setup, idm, chans):
+    """All the runs together, one run after the other: each run's partial files (made where missing or out of
+    date) are added up; memory = one run + the sums."""
+    en, en_how = fixed_energy(args, setup)
+    ensure_runs(runs, args, en, en_how, idm, chans)
+    if en is None:
+        en, _ = energy_of_runs(runs, args)
+        en_how = f"en_max = {EN_PERCENTILE} percentile of s of all the runs (log bins of 0.01 %), rounded up"
+    print(f"Energy range: {en[0]:.0f} .. {en[1]:.0f} ADC x ns in bins of {en[2]:.1f} ({en_how})")
+    name = mc.combined_name(runs)
+    S, qh, blocks, remade = None, [{"hist": np.zeros(0, np.int64), "neg": 0} for _ in chans], [], 0
+    bar = Progress(f"Summing {len(runs)} runs", len(runs))
+    for folder in runs:
+        R = records_state(folder, args, chans)
+        if R is None:                                    # changed since pass 1 (another analysis?)
+            sys.exit(f"ERROR: {folder}: its LYSO results changed while the runs were summed; start again")
+        blocks.append((json.loads(str(R["lines"])), int(R["n_events"]), int(R["n_complete"])))
+        for j in range(len(chans)):
+            qh[j]["hist"] = add_hist(qh[j]["hist"], R[f"q{j}"])
+            qh[j]["neg"] += int(R["neg"][j])
+        out = run_pqrs_dir(folder)
+        ev_path = os.path.join(out, "lyso_events.root")
+        E = load_partial(os.path.join(out, PARTIAL_EVENTS))
+        if E is None or E["key"] != events_key(en, idm, ev_path):
+            E = events_from_file(ev_path, en, idm)
+            save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, ev_path), E)
+            remade += 1
+        E = {k: (v.item() if isinstance(v, np.ndarray) and v.ndim == 0 else v) for k, v in E.items() if k != "key"}
+        S = add_sums(S, E)
+        bar.update(1, os.path.basename(folder))
+    bar.close()
+    if remade:
+        print(f"  partial_events.npz made again for {remade} run(s) (energy range or ID map changed)")
+    res = res_from_sums(S, en, idm)
+    if not res.crystals:
+        print(f"  {res.why}")
+    n_pos = int(S["s_full"].sum())
+    above = int(S["s_full"][int(math.ceil(en[1] / en[2] - 1e-9)):].sum())     # en_max = 1000 en_bin: exact
+    pct = 100.0 * above / max(n_pos, 1)
+    extra = [f"Complete events above en_max: {above:,} of {n_pos:,} ({pct:.2f} %; the "
+             f"{EN_PERCENTILE} percentile rule leaves 0.5 % or less)"]
+    if en_how.startswith("frozen") and n_pos and not (DRIFT_LIMITS_PCT[0] <= pct <= DRIFT_LIMITS_PCT[1]):
+        extra.append(f"WARNING: {pct:.2f} % above the frozen en_max (expected {DRIFT_LIMITS_PCT[0]}-"
+                     f"{DRIFT_LIMITS_PCT[1]} %): the LYSO's energy scale may have changed since the frozen range was "
+                     f"made; check, and make it again with pqrs_area.py <runs> --freeze --force")
+        print(extra[-1])
+    out = mc.combined_out(runs, "LYSO/pqrs", args.out)
+    print(f"{name}: outputs -> {out}")
+    outputs(out, f"Runs {name}", foot_of(name), blocks, res, qh, chans, args, en_how, extra)
+
+
 # =====================================================================
 # main
 # =====================================================================
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1], formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("runs", nargs="+", help="runs: numbers, ranges (102-107), comma lists or run folders")
-    ap.add_argument("--channels", help="P,Q,R,S channel IDs (default: the LYSO detector of the run's setup)")
-    ap.add_argument("--setup", help="setup file (default: the one valid for the run's date)")
-    ap.add_argument("--window", type=float, default=WINDOW_NS, help=f"event window, ns (default {WINDOW_NS:.0f})")
-    ap.add_argument("--en-max", type=float, help="top of the energy range, ADC x ns (default: from the data)")
-    ap.add_argument("--en-min", type=float, help="bottom of the energy range and the flood-map cut (default en_max/10)")
-    ap.add_argument("--en-bin", type=float, help="spectrum bin, ADC x ns (default en_max/1000)")
-    ap.add_argument("--combined-only", action="store_true", help="only the analysis of all the runs together")
-    ap.add_argument("--out", help="output folder of the combined analysis (default <data>/combined/<runs>/LYSO/pqrs)")
-    ap.add_argument("--max-records", type=int, help="read at most this many records per channel and file (tests)")
-    ap.add_argument("--id-map", help="crystal ID map file (default: setups/<setup>_lyso_id_map.csv of the run's setup)")
-    ap.add_argument("--own-map", action="store_true",
-                    help="find the crystals in each run's own map (PQRS_area.m), even when an ID map exists")
-    ap.add_argument("--gate", choices=("return", "t50"), default="return",
-                    help="charge gate: return = trigger - 20 .. back at the baseline + 20 samples (default);\n"
-                         "t50 = t50 - 20 .. t50 + 95 samples (before 2026-12-12)")
-    args = ap.parse_args()
-
-    try:
-        runs = mc.parse_runs(args.runs)
-    except ValueError as err:
-        sys.exit(f"ERROR: {err}")
+def main_in_memory(runs, args):
+    """Without a reference ID map (or with --own-map): every run's records in memory, as before 1.4.0."""
     data, evs = [], []
     for folder in runs:
         run = read_run(folder, args)
@@ -1313,6 +1727,7 @@ def main():
     pos = [pqrs_position(ev) for ev in evs]
     s_all = np.concatenate([p[0][np.isfinite(p[0])] for p in pos])
     en = energy_range(s_all, args)
+    en_how = "given" if args.en_max else f"en_max = {EN_PERCENTILE} percentile of s, rounded up"
     print(f"Energy range: {en[0]:.0f} .. {en[1]:.0f} ADC x ns in bins of {en[2]:.1f}")
     chans = data[0].chans
     several = len(data) > 1 or args.combined_only
@@ -1330,20 +1745,22 @@ def main():
     res_all = None
     if several:              # the map of all the runs first: the crystals of the runs too short for their own
         print(f"{name}: PQRS analysis of all the runs together")
-        res_all = pqrs_area(*(np.concatenate([p[k] for p in pos]) for k in (0, 3, 4)), en, idm_of(data[0]))
+        s_cat = np.concatenate([p[0] for p in pos])
+        res_all = pqrs_area(s_cat, *(np.concatenate([p[k] for p in pos]) for k in (3, 4)), en, idm_of(data[0]))
+        res_all.__dict__.update(spectra_sums(s_cat, en))
         if not res_all.crystals:
             print(f"  {res_all.why}")
     if not args.combined_only:
         for run, ev, (s, X, Y, xx, yy) in zip(data, evs, pos):
-            out = os.path.join(mc.level_dir(run.folder, "LYSO"), "pqrs")
+            out = run_pqrs_dir(run.folder)
             print(f"{run.name}: PQRS analysis -> {out}")
             res = pqrs_area(s, xx, yy, en, idm_of(run))
+            res.__dict__.update(spectra_sums(s, en))
             if not res.crystals:
                 print(f"  {res.why}")
-            foot = f"{run.name}  ·  LYSO PQRS (pqrs_area.py {VERSION}, port of PQRS_area.m)  ·  " \
-                   f"{datetime.date.today():%Y-%m-%d}"
-            outputs(out, f"Run {run.name}", foot, [run], [ev], res, [run.chan[c] for c in chans], chans,
-                    s[np.isfinite(s)], args)
+            outputs(out, f"Run {run.name}", foot_of(run.name),
+                    [(run_lines(run, ev), len(ev["complete"]), int(ev["complete"].sum()))], res,
+                    charge_hists([run.chan[c] for c in chans]), chans, args, en_how)
             pix, kind = np.zeros(len(s), np.int64), 0
             if res.crystals or res.idm is not None:     # the ID map gives crystals at any number of events
                 pix, kind = event_crystals(res.lut, s, xx, yy), (3 if res.idm is not None else 1)
@@ -1353,27 +1770,78 @@ def main():
             pitch = crystal_pitch(args, run)
             path = os.path.join(out, "lyso_events.root")
             mc.write_tree(path, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, kind, pitch))
-            mc.write_info(path, {"script": f"pqrs_area.py {VERSION}", "run": run.folder, "files": run.files,
-                                 "channels": dict(zip(READOUTS, run.chans)), "pulse_pre": run.conf.pulse_pre,
-                                 "trigger_sample": run.ref, "window_ns": args.window,
-                                 "gate": gate_text(args.gate), "baseline_samples": [0, run.nb - 1],
-                                 "gate_samples": [GATE_FROM, GATE_TO] if args.gate == "t50" else
-                                 [RETURN_FROM, RETURN_AFTER],
-                                 "time": "time_ns = ttt x 2 ns + (t50 - trigger sample) x 2 ns, absolute "
-                                         "(subtract L0's ttt_origin x 2 ns for L0 times)",
-                                 "span_s": run.span_s, "busy_fraction": {str(c): run.busy[c] for c in run.chans},
-                                 "energy_range": list(en), "crystal_analysis": bool(res.crystals),
-                                 "crystal_map": ["none", "the run's own", f"all the runs given: {name}",
-                                                 f"reference ID map {res.idm.path if res.idm else ''}"][kind],
-                                 "crystal_pitch_cm": pitch})
+            mc.write_info(path, events_info(run, args, en, res.crystals, kind,
+                                            ["none", "the run's own", f"all the runs given: {name}",
+                                             f"reference ID map {res.idm.path if res.idm else ''}"][kind], pitch))
     if several:
         out = mc.combined_out(runs, "LYSO/pqrs", args.out)
         print(f"{name}: outputs -> {out}")
-        s = np.concatenate([p[0] for p in pos])
-        foot = f"{name}  ·  LYSO PQRS (pqrs_area.py {VERSION}, port of PQRS_area.m)  ·  {datetime.date.today():%Y-%m-%d}"
         chan_data = [{"charge": np.concatenate([r.chan[c]["charge"] for r in data]),
                       "flags": np.concatenate([r.chan[c]["flags"] for r in data])} for c in chans]
-        outputs(out, f"Runs {name}", foot, data, evs, res_all, chan_data, chans, s[np.isfinite(s)], args)
+        outputs(out, f"Runs {name}", foot_of(name),
+                [(run_lines(r, e), len(e["complete"]), int(e["complete"].sum())) for r, e in zip(data, evs)],
+                res_all, charge_hists(chan_data), chans, args, en_how)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1], formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("runs", nargs="+", help="runs: numbers, ranges (102-107), comma lists or run folders")
+    ap.add_argument("--channels", help="P,Q,R,S channel IDs (default: the LYSO detector of the run's setup)")
+    ap.add_argument("--setup", help="setup file (default: the one valid for the run's date)")
+    ap.add_argument("--window", type=float, default=WINDOW_NS, help=f"event window, ns (default {WINDOW_NS:.0f})")
+    ap.add_argument("--en-max", type=float, help="top of the energy range, ADC x ns (default: the setup's frozen "
+                                                 "range, else from the data)")
+    ap.add_argument("--en-min", type=float, help="bottom of the energy range and the flood-map cut (default en_max/10)")
+    ap.add_argument("--en-bin", type=float, help="spectrum bin, ADC x ns (default en_max/1000)")
+    ap.add_argument("--combined-only", action="store_true", help="only the analysis of all the runs together")
+    ap.add_argument("--freeze", action="store_true",
+                    help="write the energy range of the given runs as the setup's frozen range\n"
+                         "(setups/frozen/<setup>.toml) and stop")
+    ap.add_argument("--force", action="store_true", help="with --freeze: replace the file (a dated copy is kept)")
+    ap.add_argument("--out", help="output folder of the combined analysis (default <data>/combined/<runs>/LYSO/pqrs)")
+    ap.add_argument("--max-records", type=int, help="read at most this many records per channel and file (tests)")
+    ap.add_argument("--id-map", help="crystal ID map file (default: setups/<setup>_lyso_id_map.csv of the run's setup)")
+    ap.add_argument("--own-map", action="store_true",
+                    help="find the crystals in each run's own map (PQRS_area.m), even when an ID map exists")
+    ap.add_argument("--gate", choices=("return", "t50"), default="return",
+                    help="charge gate: return = trigger - 20 .. back at the baseline + 20 samples (default);\n"
+                         "t50 = t50 - 20 .. t50 + 95 samples (before 2026-12-12)")
+    args = ap.parse_args()
+
+    try:
+        runs = mc.parse_runs(args.runs)
+    except ValueError as err:
+        sys.exit(f"ERROR: {err}")
+    firsts = [mc.run_files(f).first for f in runs]
+    setups = [mc.choose_setup(args.setup, p) for p in firsts]
+    setup = setups[0]
+    path = id_map_path(args, argparse.Namespace(files=[firsts[0]]))
+    if path is None:
+        if args.freeze:
+            sys.exit(f"ERROR: --freeze needs the setup's crystal ID map (setups/{setup.name}{ID_MAP_SUFFIX}); "
+                     "make it first with lyso_id_map.py")
+        if len(runs) > 1 or args.combined_only:
+            print(f"No crystal ID map for {setup.name} (or --own-map): every run's records are kept in memory "
+                  "together (~0.25 GiB per million)")
+        main_in_memory(runs, args)
+        print("done")
+        return
+    if len({s.path for s in setups}) > 1:
+        sys.exit("ERROR: the runs belong to different setups (" + ", ".join(sorted({s.name for s in setups})) +
+                 "): take the runs of one setup")
+    idm = read_id_map(path)
+    print(f"Crystal IDs from {path}: {len(idm.row)} crystals with a spot")
+    chans, _ = lyso_channels(args, firsts[0])
+    if args.freeze:
+        freeze(runs, args, setup, idm, chans)
+        print("done")
+        return
+    if not args.combined_only:
+        en, en_how = fixed_energy(args, setup)
+        for folder in runs:
+            analyse_run(folder, args, en, en_how, idm)
+    if len(runs) > 1 or args.combined_only:
+        combined_sequential(runs, args, setup, idm, chans)
     print("done")
 
 

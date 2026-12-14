@@ -1215,16 +1215,20 @@ def combined_name(runs):
 
 def setup_of(folder, explicit=None):
     """The setup a run was analysed with: the one recorded in the info of the folder's analysis file (l0.root,
-    l1.root, tracks.root or L0's work/pulses.root), or the given one. A recorded file that is gone (e.g. the setups
+    l1.root, tracks.root, L0's work/pulses.root, or L2 muons' track_sums.npz), or the given one. A recorded file that is gone (e.g. the setups
     folder moved) is taken by its name from ../setups."""
     if explicit:
         return load_setup(os.path.abspath(os.path.expanduser(explicit)))
+    sums = os.path.join(folder, "track_sums.npz")          # L2 muons of several runs (no tracks.root)
     for name in (L0_FILE, L1_FILE, TRACKS_FILE, os.path.join(WORK_DIR, PULSES_FILE), PULSES_FILE):
         if os.path.isfile(os.path.join(folder, name)):
             rec = read_info(os.path.join(folder, name)).get("setup", {})
             break
     else:
-        sys.exit(f"ERROR: no analysis file in {folder} names its setup; give one with --setup")
+        if not os.path.isfile(sums):
+            sys.exit(f"ERROR: no analysis file in {folder} names its setup; give one with --setup")
+        with np.load(sums, allow_pickle=False) as z:
+            rec = json.loads(str(z["info"])).get("setup", {})
     path = rec.get("path")
     if not path or not os.path.isfile(path):
         by_name = os.path.join(SETUPS, f"{rec.get('name')}.toml")

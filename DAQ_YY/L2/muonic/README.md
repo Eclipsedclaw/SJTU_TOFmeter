@@ -33,12 +33,15 @@ above.
 | into / control | the line has a path in the block / meets the block's top face > `--outside-cm` (2 cm) beyond its edge |
 | veto | no hit at all (either end, any paddle) in the bottom layer in the event |
 | expected | for a subset (heavy, late, ...) of a sample (into the block / control): the vetoed share of *all* the sample's tracks in the same bin of distance to the bottom layer's edge, so geometry and the layer's inefficiency cancel; per threshold group (runs with the same thresholds). Stops make heavy/late tracks *into the block* lose their bottom hit more often; the control shows what slow-looking tracks do anyway, so the block's own stops = excess per track into the block − that of the control |
-| heavy / late | middle signal ≥ `--heavy-mip` (1.6) muon peaks / dt > `--late-sigma` (2) x the early width of its paddle pair's fast muons |
+| heavy / late | middle signal ≥ `--heavy-mip` (1.6) muon peaks / dt > `--late-sigma` (2) x the early width of its paddle pair's fast muons; dt = (t_middle − t_top) − path × ⟨1/β⟩ / c, minus the pair's median |
 | LYSO | the run's PQRS events ([`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py)) on L0's time axis; the board-8 offset from the peak of t_LYSO − t_middle of all tracks; the prompt event's signal, corners and crystal on the flood map (row, column, its centre in the panel's own frame) go into `muonic.root` for [`../../L3/muonic_xray`](../../L3/muonic_xray/) |
 | delayed | every hit of L0 (also one-layer events: needs `../../L0/run_l0.py --keep-work`) 100 ns – `--delayed-us` (10 µs) after the track, per layer, with the chance level; two-end hits (a particle crossed the paddle) are counted apart, since one-end hits are mostly noise and afterpulses |
 
-No speed of light, MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as
-measured.
+No MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as measured. The one
+expectation is ⟨1/β⟩ in dt's path term (inclined tracks fly longer): not β = 1 but the median 1/β of EXPACS sea-level
+muons through the lab's lead, taken at each start (~15 s) from the Geant4 lead scan of
+[`../muons/leadscan_compare.py`](../muons/leadscan_compare.py) (10 cm roof: 1.0012; `--scan`, `--lead`, or `--inv-beta`
+by hand). Against β = 1 it moves dt by ≤ 2 ps (0.4 ps after the pair median).
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
@@ -52,9 +55,21 @@ python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # the stops' LYSO 
 
 Outputs: `muonic_summary.txt` (the runs, the selection step by step, the vetoed tracks against the control's
 expectation for all / heavy / late tracks, the LYSO offset and live share, the delayed hits, the candidates),
-`candidates.csv` (every stop candidate), `muonic.root` (every kept track with the numbers above) and one plot per
-file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`, `delayed_hits`,
-`lyso_time_offset`, `lyso_muon_signal`.
+`candidates.csv` (every stop candidate), `muonic.root` (the stop candidates and the tracks with a prompt LYSO
+event, with the numbers above; the counts of all kept tracks in its `info`; `--all-rows`: every kept track) and one
+plot per file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`,
+`delayed_hits`, `lyso_time_offset`, `lyso_muon_signal`.
+
+**Many runs (0.3.0, 2026-12-12).** The runs are taken one at a time, so the memory does not grow with every run's
+LYSO events and hits (31 runs: ~1.3 million LYSO events each). Each run is read once into
+`runNNNNN/L2/muonic/partial.npz`: its kept tracks with every number that needs no setting, its delayed hits, and
+only the LYSO events near a track (−5.6 … +15.2 µs). A partial is made again by itself when the run's L0, L1 or LYSO
+results, its calibration or setup file, `../../common/tracking.py`, `--delayed-us` or the partial format change
+(`--remake`: always). The combination then reads the partials twice: first for what all runs measure together
+(each paddle pair's median dt per calibration, the early width, the board-8 offset), then for the settings' flags,
+the LYSO matches, the counts and the fixed-bin histograms. Only the stop candidates and the tracks with a prompt
+LYSO event stay in memory (~0.3 MB per 25-min run). The numbers, `candidates.csv` and the plots are the same as
+with 0.2.0, which held every run at once (tested on synthetic runs).
 
 First look (runs 102–107, 42 min, 2026-12-10): 2020 tracks into the block, 487 without a bottom hit. In runs
 105–107, heavy-or-late tracks into the block lose their bottom hit +9.5 ± 3.3 % more often than all tracks there,

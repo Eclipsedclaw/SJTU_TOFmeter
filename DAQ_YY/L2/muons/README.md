@@ -23,7 +23,7 @@ the column `run` = a run's line, from 0). Numbers in the run list are skipped if
 
 | Step | Script | Writes | What it does |
 |---|---|---|---|
-| 1 | [`tracks.py`](tracks.py) | `tracks.root`, `tracks_summary.txt`, `mean_calibration.json` | One point per layer from L1's hits (neighbouring paddles within 5 ns merged, weighted by their signal; hits not side by side: with three layers the group giving the smallest track-fit χ², with two the biggest group), straight lines x(z), y(z) weighted by 1/σ², zenith ± error, azimuth, path, time of flight, 1/β (no time offsets applied); the toy cosmic muons through the setup (expected rates and angles), tracks per paddle pair against it, the channel-map check |
+| 1 | [`tracks.py`](tracks.py) | `track_sums.npz`, `tracks_summary.txt`, `mean_calibration.json`; one run also `tracks.root`, several runs `toy.root` | One point per layer from L1's hits (neighbouring paddles within 5 ns merged, weighted by their signal; hits not side by side: with three layers the group giving the smallest track-fit χ², with two the biggest group), straight lines x(z), y(z) weighted by 1/σ², zenith ± error, azimuth, path, time of flight, 1/β (no time offsets applied); the toy cosmic muons through the setup (expected rates and angles), tracks per paddle pair against it, the channel-map check |
 | 2 | [`muon_plots.py`](muon_plots.py) | `plots/`, `muons_summary.txt` | The muon plots below, one per file, and the summary |
 | 3 | [`../../common/event_display.py`](../../common/event_display.py) | `event_displays/` | One page per track for the first 10 tracks and 5 with several paddles of one layer, of the first run (several runs: `runNNNNN_event_<n>.png`): the TOP view, the side views from −y and from +x, and the 3D view (the setup as L0's `setup_3d.png`, with the Al block and LYSO, the paddles that fired and the track's arrow); readout boxes coloured by pulse height, the track's numbers in the title. `--waveforms`: also `event_<n>_waveforms.png` (the waveforms with the edge fits, the hit table) |
 | 4 | [`run_correction.py`](run_correction.py) | `correction/` | ECP, ESC and the Bayesian fit of the measurement (below); tested on Geant4 tracks with truth. The long step: a 2-hour run ~1 h, 16 runs ~5 h with 6 processes |
@@ -32,12 +32,26 @@ The track fit itself is in [`../../common/tracking.py`](../../common/tracking.py
 muons use the same). With several runs every run's tracks use its own L1 calibration; the toy and the plots'
 reference values use the runs' calibrations averaged by their hits (`mean_calibration.json`).
 
+**Many runs (2026-12-14).** Several runs are not joined into one `tracks.root` any more (1500 runs would be ~14
+million tracks, ~8 GB, all in memory for the plots). Each run's tracks go into its own small file,
+`runNNNNN/L2/muons/partial_tracks.npz` (made when missing or out of date: the run's L0/L1 results, its calibration or
+setup file, or `../../common/tracking.py` changed; also written by a one-run analysis), and
+[`track_sums.py`](track_sums.py) adds the runs up one at a time into fine histograms (angles 0.01°, times 1 ps,
+paths 0.01 cm, β and 1/β 10⁻⁴, signals 1 ADC, energies 1000 bins per decade) and exact counters, so the memory is
+that of one run. Medians and percentiles are then right to within a fine bin (on 16 fake runs: the summary's robust
+σ 1 ps apart, histogram bins of the energy deposit a few tracks apart, everything else identical). A paddle with poor
+timing in any run still takes β from the tracks through it in all runs (each partial keeps which paddles its tracks'
+time of flight used). `tracks_3d` draws 2000 tracks picked at random from all runs. Step 4 (the correction) needs the
+tracks in one `tracks.root`: with several runs it is skipped; run it per run.
+
 ## Outputs of steps 1–3
 
 | File | Contents |
 |---|---|
 | `muons_summary.txt` | **Start here.** The main numbers, then `tracks_summary.txt` |
-| `tracks.root` | Tree `tracks` (one per reconstructed muon: `run`, `event` (the run's event number, the same in L0, L1 and L2), `tag` (L1's event tag), `flags`, per layer the point used `x_/y_/z_<layer>`, `u_<layer>`, both positions along the paddle `u_meas_<layer>` (as measured) and `u_inside_<layer>` (the best estimate inside), `t_<layer>`, `hgeo_`/`hmip_<layer>`; the line, `theta_deg`, `phi_deg`, `s_cm`, `tof_ns`, `beta`, `inv_beta`); tree `points` (every two-end hit of the tracks' layers at its own paddle; `used` = 1 if it went into the layer's point); tree `toy` (the toy muons crossing two layers, with weights in Hz and their true positions `u_true_<layer>`) |
+| `track_sums.npz` | The tracks added up (one run or several): fine histograms, counters, the paddle-pair counts, the channel-map check's sums, 2000 random tracks for `tracks_3d`, and the `info` record (runs, calibrations, expected rates); read by `muon_plots.py`, `leadscan_compare.py` and the event pages |
+| `toy.root` | Several runs: tree `toy` (one run: in `tracks.root`) |
+| `tracks.root` | One run only. Tree `tracks` (one per reconstructed muon: `run`, `event` (the run's event number, the same in L0, L1 and L2), `tag` (L1's event tag), `flags`, per layer the point used `x_/y_/z_<layer>`, `u_<layer>`, both positions along the paddle `u_meas_<layer>` (as measured) and `u_inside_<layer>` (the best estimate inside), `t_<layer>`, `hgeo_`/`hmip_<layer>`; the line, `theta_deg`, `phi_deg`, `s_cm`, `tof_ns`, `beta`, `inv_beta`); tree `points` (every two-end hit of the tracks' layers at its own paddle; `used` = 1 if it went into the layer's point); tree `toy` (the toy muons crossing two layers, with weights in Hz and their true positions `u_true_<layer>`) |
 | `mean_calibration.json` | The calibration the toy and the plots use (one run: its own; several: averaged by hits) |
 | `plots/*.png` | One plot per file, listed below |
 | `event_displays/` | Event pages |
@@ -45,7 +59,7 @@ reference values use the runs' calibrations averaged by their hits (`mean_calibr
 | Plot | Look for |
 |---|---|
 | `coincidences_<a>_<b>` | Tracks per paddle pair against the toy (cosmic muons, I₀ cos²θ, fully efficient paddles, the run time): their ratio is the pair's efficiency times the true over the assumed flux |
-| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi); more than 40 000 tracks (several runs): a random sample of 40 000, said in the title |
+| `tracks_3d` | Every track in 3D through the points it was fitted through, over the paddles (PNG at 300 dpi); more than 2000 tracks: 2000 picked at random from all runs, said in the title |
 | `zenith`, `azimuth` | The tracks' angles against the toy (5° bins) |
 | `tof_residual` | Measured time of flight minus s/c, against the simulation of β = 1 with the measured resolution |
 | `beta` | β over its whole measured range; shaded where no particle going down can be (β > 1, β < 0); against the Geant4 lead scan ([`leadscan_compare.py`](leadscan_compare.py): EXPACS sea-level muons through the lab's lead, tracks built like the data's), each simulated flight time with the data's Gaussian timing error (bin probabilities), scaled to the data's tracks; the notes under the plot give the rate ratio and the shares at β > 1 and β < 0 |

@@ -38,6 +38,11 @@ setup and writes `setups/simulation/<setup>_lyso_mip.toml` (three_layer_2026-12-
 simulated muons, 2.2 h). One k for all crystals (no crystal gains), no Lu-176; without that file, or with fewer than
 20 straight through-going muons, the spectra stay in ADC × ns and say why. The Landau's most probable value is
 compared (not the top of the fitted curve), so the different resolutions of data and simulation drop out.
+`plots/energy_calibration` draws the line (E against s, with its ±1 σ band) and, for comparison only, the Lu-176 scale
+of [`../lyso_energy`](../lyso_energy/): its `lyso_calibration.json` of the same runs together (the L3 folder beside
+this one), else the mean of the runs' own; dashed over the 150–1000 keV it was fitted on, dotted beyond. Axes of s are
+in ADC × ns with ×10³ at the axis' end, k is written as (… ± …) × 10⁻³ keV per ADC × ns (no "1000 ADC × ns" unit,
+the user's choice, 2026-12-14).
 
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
@@ -54,7 +59,10 @@ The same stop candidates in keV with the panel's own Lu-176 as the energy scale 
 Outputs: `muonic_xray_summary.txt` (the selection step by step, the LYSO's live share, the chance expectation,
 the keV scale, every stop candidate with a prompt LYSO event and its E), `stop_lyso_events.csv` (the same events, all
 columns, `energy_kev`) and one plot per file in `plots/`: `lyso_mip_fit` (s of the straight through-going muons with
-the fit), the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
+the fit), `energy_calibration` (the keV scale's line with the Lu-176 scale), `lyso_sum_spectrum` (the panel's own
+spectrum of every complete event, mostly Lu-176, in keV: pqrs_area.py's `sum_spectrum` added up run after run from
+each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read) and `lyso_sum_spectrum_full` (the same from 0
+up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
 (every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
 `stop_crystals` (where
 every prompt event with a charge hit the panel: X, Y of its corners' charges on the flood map's axes, X down and Y

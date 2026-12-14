@@ -36,6 +36,10 @@ that file, or with fewer than 20 such muons, the spectra stay in ADC x ns.
                              four clean corners, one particle in the bottom layer, and its point on the line through
                              the top and middle points: within 3 sigma in x and in y (the point's error and the
                              line's there added; across a paddle its width / sqrt 12)
+For comparison only (plot energy_calibration): the Lu-176 scale of L3 lyso_energy (../lyso_energy/lyso_energy.py: its
+lyso_calibration.json of these runs together, in the L3 folder beside this one, else the mean of the runs' own).
+The panel's own spectrum (every complete LYSO event, mostly Lu-176) is added up run after run from each run's
+LYSO/pqrs/partial_events.npz (pqrs_area.py; only its sum spectra read) and drawn in keV.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 muonic_xray.py --multi 102-107
@@ -51,6 +55,11 @@ folder given: the L3/muonic_xray beside its L2; or --out):
     plots/ (one plot per file; the spectra in keV, or in ADC x ns without the keV scale):
         lyso_mip_fit                     s of the straight through-going muons with the Landau x Gauss fit: the
                                          muon peak of the keV scale
+        energy_calibration               E against s: the line through 0 and the muon peak, its +-1 sigma band, and
+                                         the Lu-176 scale for comparison (only with the keV scale, as the next two)
+        lyso_sum_spectrum                the panel's sum spectrum of every complete event in keV, en_min .. en_max
+                                         (pqrs_area.py's LYSO/pqrs/sum_spectrum, there in ADC x ns)
+        lyso_sum_spectrum_full           the same from 0 to the largest s, on a log scale (sum_spectrum_full)
         stop_spectrum                    the four-corner prompt LYSO events of the stop candidates
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
         stop_spectrum_all                every prompt LYSO event of the stop candidates with a charge, four
@@ -69,7 +78,9 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import argparse
 import csv
 import datetime
+import json
 import math
+import re
 import sys
 
 import numpy as np
@@ -83,18 +94,20 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
 MIP_SUFFIX = "_lyso_mip.toml"   # lyso_mip_sim.py; a subfolder: every *.toml in setups/ itself is a setup file)
 MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
-K = 1000.0                      # s in 1000 ADC x ns
-STEPS_K = (10, 20, 25, 50, 100, 200, 250, 500)   # bin widths to choose from (1000 ADC x ns), <= MAX_BINS bins
+STEPS_ADC = (10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3)   # bin widths to choose from (ADC x ns)
 STEPS_KEV = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)   # the same in keV
 MAX_BINS = 80
 MIP_BINS = 80                   # lyso_mip_fit: at most this many bins up to the axis' end
 STRAIGHT_SIGMA = 3.0            # straight through-going: the bottom point within this many sigma of the line
+PARTIAL_EVENTS = os.path.join("pqrs", "partial_events.npz")   # in runNNNNN/LYSO: the run's spectra (pqrs_area.py)
+SUM_KEYS = ("s_edges", "s_plot", "n_en", "s_full", "s_max", "n_low")   # its sum spectra: the only arrays read
+LU_FILE = os.path.join("lyso_energy", "lyso_calibration.json")   # in an L3 folder: the Lu-176 scale (lyso_energy.py)
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -208,6 +221,102 @@ def read_spots(info):
         return None
     return {"X": (v["xx"] + 0.5) / MAP_HALF - 1.0, "Y": (v["yy"] + 0.5) / MAP_HALF - 1.0,   # bin centres
             "row": v["row"].astype(int), "col": v["col"].astype(int), "path": path}
+
+
+def runs_text(runs):
+    """Runs for a label: run 113, runs 113 and 118, runs 102, 105 and 107, or runs 102-118 (16 runs)."""
+    found = (re.match(r"run(\d+)", os.path.basename(os.path.normpath(str(r)))) for r in runs)
+    nums = sorted({int(m.group(1)) for m in found if m})
+    if not nums:
+        return f"{len(runs)} run{'s' if len(runs) != 1 else ''}"
+    if len(nums) > 3:
+        return f"runs {nums[0]}-{nums[-1]} ({len(nums)} runs)"
+    words = [str(n) for n in nums]
+    return ("run " if len(words) == 1 else "runs ") + (", ".join(words[:-1]) + " and " if len(words) > 1 else "") \
+        + words[-1]
+
+
+def read_sums(info):
+    """The panel's sum spectra (s = P + Q + R + S of every complete event) of the runs, added run after run from
+    each run's LYSO/pqrs/partial_events.npz (pqrs_area.py; only the sum spectra read: flat memory): (Namespace, "")
+    or (None, why). Runs without the file are left out (L.missing); a file older than its run's lyso_events.root is
+    used but named (L.stale: step 5 makes it again)."""
+    L, missing, stale = None, [], []
+    for run in info.get("runs") or []:
+        folder = mc.current_path(run)
+        name = os.path.basename(os.path.normpath(folder))
+        path = os.path.join(mc.level_dir(folder, "LYSO"), PARTIAL_EVENTS)
+        if not os.path.isfile(path):
+            missing.append(name)
+            continue
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                key, d = json.loads(str(z["key"])), {k: z[k] for k in SUM_KEYS}
+            en = tuple(float(v) for v in key["en"])
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            return None, f"{path} cannot be read ({err})"
+        events = os.path.join(os.path.dirname(path), "lyso_events.root")
+        if os.path.isfile(events):
+            st = os.stat(events)
+            if key.get("events_file") != [os.path.basename(events), int(st.st_size), int(st.st_mtime_ns)]:
+                stale.append(name)
+        full = d["s_full"].astype(np.int64)
+        if L is None:
+            L = argparse.Namespace(en=en, s_edges=d["s_edges"], s_plot=d["s_plot"].astype(np.int64),
+                                   n_en=int(d["n_en"]), s_full=full, s_max=float(d["s_max"]), n_low=int(d["n_low"]),
+                                   runs=[name])
+            continue
+        if en != L.en:
+            return None, (f"the runs' LYSO energy bins differ ({L.runs[0]}: {L.en}, {name}: {en}, as en_min, en_max, "
+                          "en_bin in ADC x ns): make the partials again with the setup's frozen constants (step 5)")
+        n = max(len(L.s_full), len(full))
+        L.s_full = np.pad(L.s_full, (0, n - len(L.s_full))) + np.pad(full, (0, n - len(full)))
+        L.s_plot, L.n_en = L.s_plot + d["s_plot"], L.n_en + int(d["n_en"])
+        L.s_max, L.n_low = max(L.s_max, float(d["s_max"])), L.n_low + int(d["n_low"])
+        L.runs.append(name)
+    if L is None:
+        return None, "no run has LYSO/pqrs/partial_events.npz (made by pqrs_area.py, step 5)"
+    if len(L.en) != 3 or not L.en[2] > 0:
+        return None, f"{L.runs[0]}: its LYSO partial has no energy bins"
+    L.en_min, L.en_max, L.en_bin = L.en
+    L.missing, L.stale = missing, stale
+    return L, ""
+
+
+def read_lu176(out, info):
+    """The Lu-176 scale of L3 lyso_energy (lyso_calibration.json), for comparison only: of these runs together (in
+    the L3 folder beside this step's), else the mean of the runs' own (k, and its error: statistical and systematic,
+    the latter shared, so the mean of theirs). (dict, "") or (None, why)."""
+    own = os.path.join(os.path.dirname(out), LU_FILE)
+    paths = [own] if os.path.isfile(own) else [
+        p for p in (os.path.join(mc.level_dir(mc.current_path(r), "L3"), LU_FILE) for r in info.get("runs") or [])
+        if os.path.isfile(p)]
+    got = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            k = float(d["k_kev_per_adc_ns"])
+            err = math.hypot(float(d.get("k_stat") or 0.0), float(d.get("k_syst") or 0.0))
+            e_range = tuple(float(v) for v in d.get("e_range_kev") or (float("nan"), float("nan")))[:2]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"  {p}: cannot be read ({e}), left out")
+            continue
+        if k > 0 and math.isfinite(k):
+            got.append((k, err, e_range, d))
+    if not got:
+        return None, (f"no L3/{LU_FILE.replace(os.sep, '/')} of these runs or of one of them (made by "
+                      "../lyso_energy/lyso_energy.py)" if not paths else f"none usable in {', '.join(paths)}")
+    return {"k": float(np.mean([g[0] for g in got])), "err": float(np.mean([g[1] for g in got])),
+            "e_range": got[0][2], "files": len(got), "script": str(got[0][3].get("script", "lyso_energy.py")),
+            "runs": runs_text([r for g in got for r in g[3].get("runs") or []]),
+            "created": max(str(g[3].get("created", "?"))[:10] for g in got)}, ""
+
+
+def gap(E, lu):
+    """The muon-peak scale against the Lu-176 one: (ratio, how many sigma apart, Lu-176's energy at the muon
+    peak's s in keV)."""
+    return E.k / lu["k"], (E.k - lu["k"]) / math.hypot(E.k_err, lu["err"]), lu["k"] * E.fit["mpv"]
 
 
 # ---- the numbers ----
@@ -337,7 +446,20 @@ def unit(E):
     """The spectra's unit: (factor from s to it, bin widths to choose from, axis label)."""
     if E.ok:
         return E.k, STEPS_KEV, "LYSO energy (keV)"
-    return 1.0 / K, STEPS_K, "LYSO signal (1000 ADC × ns)"
+    return 1.0, STEPS_ADC, "LYSO signal (ADC × ns)"
+
+
+def kilo(ax):
+    """s axes in ADC x ns: the x tick labels in thousands, × 10³ at the axis' end (no '1000 ADC x ns' unit)."""
+    ax.ticklabel_format(axis="x", style="sci", scilimits=(3, 3), useMathText=True)
+    ax.xaxis.get_offset_text().set_color(INK2)          # as the tick labels (it takes the ticks' light colour)
+
+
+def ktext(k, err=None):
+    """k as (1.925 ± 0.032) × 10⁻³ keV per ADC × ns."""
+    if err is None or not np.isfinite(err):
+        return f"{1000 * k:.3f} × 10⁻³ keV per ADC × ns"
+    return f"({1000 * k:.3f} ± {1000 * err:.3f}) × 10⁻³ keV per ADC × ns"
 
 
 def muon_peak(E):
@@ -361,7 +483,7 @@ def scale_text(E):
     return (f"Energy E = k × s, preliminary: a line through 0 and the muon peak, the most probable s of the "
             f"{E.fit['n_all']} straight through-going muons ({E.fit['mpv']:,.0f} ADC × ns, plot lyso_mip_fit) set to "
             f"the simulated {1000 * E.ref['mpv']:,.0f} keV (Geant4, {short(E.ref['path'])}): k = "
-            f"{1000 * E.k:.3f} ± {1000 * E.k_err:.3f} keV per 1000 ADC × ns, the same for every crystal (no crystal "
+            f"{ktext(E.k, E.k_err)}, the same for every crystal (no crystal "
             "gains).")
 
 
@@ -369,7 +491,7 @@ def scale_text(E):
 
 def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False):
     """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink; part = (values, label):
-    a subset as a blue line on top. In keV with the keV scale, else in 1000 ADC x ns."""
+    a subset as a blue line on top. In keV with the keV scale, else in ADC x ns (ticks x 10^3)."""
     f, _, xlabel = unit(E)
     fig, ax = mc.figure(6.4, 4.2)
     if line:
@@ -393,7 +515,9 @@ def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None
     ax.set_ylim(0, max(3.0, 1.45 * top))
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_xlabel(xlabel)
-    ax.set_ylabel(f"events per {step:g} keV" if E.ok else f"events per {step * K:,.0f} ADC × ns")
+    ax.set_ylabel(f"events per {step:g} keV" if E.ok else f"events per {step:,.0f} ADC × ns")
+    if not E.ok:
+        kilo(ax)
     ax.legend(loc="upper left", fontsize=7, frameon=False)
     mc.title(ax, title, sub)
     mc.caption(ax, cap)
@@ -414,37 +538,38 @@ def limit_note(fit):
 
 def plot_mip(ctx, T, E, info):
     """lyso_mip_fit: s of the straight through-going muons with the Landau x Gauss fit (the keV scale's muon peak);
-    as measured, in 1000 ADC x ns."""
+    as measured, in ADC x ns (ticks x 10^3)."""
     if E.fit is None:
         return False
     fit, s = E.fit, T["lyso_q"][E.straight]
-    top = max(2.6 * fit["mpv"], 1.1 * float(np.percentile(s, 98))) / K
-    step = next((st for st in STEPS_K if top / st <= MIP_BINS), STEPS_K[-1])
+    top = max(2.6 * fit["mpv"], 1.1 * float(np.percentile(s, 98)))
+    step = next((st for st in STEPS_ADC if top / st <= MIP_BINS), STEPS_ADC[-1])
     bins = np.arange(0.0, (np.floor(top / step) + 1) * step + 0.5 * step, step)
     fig, ax = mc.figure(6.4, 4.2)
-    mc.stairs(ax, s / K, bins, CATEGORICAL[0], label=f"straight through-going muons: {len(s)}")
+    mc.stairs(ax, s, bins, CATEGORICAL[0], label=f"straight through-going muons: {len(s)}")
     lo, hi = fit["range"]
     u, f = mc.langaus_density(lo, hi, fit["mpv"], fit["xi"], fit["sigma"])
     keep = (u >= lo) & (u <= hi)
-    ax.plot(u[keep] / K, f[keep] * fit["n"] * step * K, color=INK, lw=1.2,
+    ax.plot(u[keep], f[keep] * fit["n"] * step, color=INK, lw=1.2,
             label=f"Landau × Gauss fit, {lo:,.0f}–{hi:,.0f} ADC × ns")
-    ax.axvline(fit["mpv"] / K, color=MUTED, lw=0.9, ls="--",
+    ax.axvline(fit["mpv"], color=MUTED, lw=0.9, ls="--",
                label=f"most probable s: {adc(fit['mpv'], fit['mpv_err'])} ADC × ns")
     ax.set_xlim(0, bins[-1])
     mc.headroom(ax, 1.3)
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.set_xlabel("LYSO signal s = P + Q + R + S (1000 ADC × ns)")
-    ax.set_ylabel(f"muons per {step * K:,.0f} ADC × ns")
+    ax.set_xlabel("LYSO signal s = P + Q + R + S (ADC × ns)")
+    kilo(ax)
+    ax.set_ylabel(f"muons per {step:,.0f} ADC × ns")
     ax.legend(loc="upper right", fontsize=7, frameon=False)
     top_l, mid_l, bot_l = layer_names(info)
     mc.title(ax, "LYSO signal of straight through-going muons, measured",
              f"the keV scale's muon peak: {top_l}, {mid_l} and {bot_l} hits on one line through the panel")
-    beyond = int((s / K > bins[-1]).sum())
+    beyond = int((s > bins[-1]).sum())
     cap = (f"Muons that went straight through the panel: one particle in the {top_l} and the {mid_l} layer, both "
            f"points inside (L2 muonic's 'clean'), the line through them crossing the panel, one particle in the "
            f"{bot_l} layer within {STRAIGHT_SIGMA:g} σ of that line in x and y, and a prompt LYSO event with four "
            "clean corners: s = P + Q + R + S as measured, every crystal together (no crystal gains)"
-           + (f"; {beyond} above {bins[-1] * K:,.0f} not drawn" if beyond else "") + ". Fit: unbinned likelihood of "
+           + (f"; {beyond} above {bins[-1]:,.0f} not drawn" if beyond else "") + ". Fit: unbinned likelihood of "
            f"a Landau (most probable value, width ξ = {adc(fit['xi'], fit['xi_err'])} ADC × ns) convolved with a "
            f"Gaussian (σ = {adc(fit['sigma'], fit['sigma_err'])}: the resolution and the spread of the paths), "
            "between 0.5 and 2 times the most frequent s (above, saturated corners thin the tail: those events lose "
@@ -454,12 +579,123 @@ def plot_mip(ctx, T, E, info):
     if E.ok:
         cap += (f"Preliminary keV scale E = k × s: this most probable s set to the most probable energy of the same "
                 f"muons in Geant4, {E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV ({short(E.ref['path'])}), "
-                f"with 0 at 0: k = {1000 * E.k:.3f} ± {1000 * E.k_err:.3f} keV per 1000 ADC × ns "
-                "(statistical).")
+                f"with 0 at 0: k = {ktext(E.k, E.k_err)} (statistical).")
     else:
         cap += f"No keV scale: {E.why}."
     mc.caption(ax, cap)
     ctx.save(fig, "lyso_mip_fit")
+    return True
+
+
+def plot_calibration(ctx, E, lu, why_lu):
+    """energy_calibration: E against s, the line through 0 and the muon peak with its +-1 sigma band, and the
+    Lu-176 scale of L3 lyso_energy for comparison (dashed over its fitted range, dotted beyond). Only with the keV
+    scale."""
+    if not E.ok:
+        return False
+    fit, ref = E.fit, E.ref
+    xm, ym = fit["mpv"], 1000.0 * ref["mpv"]                        # ADC x ns, keV
+    x = np.array([0.0, 1.5 * xm])
+    fig, ax = mc.figure(6.4, 4.2)
+    ax.fill_between(x, (E.k - E.k_err) * x, (E.k + E.k_err) * x, color=CATEGORICAL[0], alpha=0.2, lw=0,
+                    label="k ± 1 σ (statistical)")
+    ax.plot(x, E.k * x, color=CATEGORICAL[0], lw=1.6, label=f"E = k × s, k = {ktext(E.k)} (muon peak)")
+    if lu is not None:
+        kl = lu["k"]
+        lo, hi = (v / kl for v in lu["e_range"])
+        part = (lo, hi) if np.isfinite(lo) and np.isfinite(hi) else (x[0], x[1])
+        ax.plot(x, kl * x, color=CATEGORICAL[1], lw=0.9, ls=":")
+        ax.plot(part, (kl * part[0], kl * part[1]), color=CATEGORICAL[1], lw=1.8, ls="--",
+                label=f"Lu-176 scale, {lu['runs']}: k = ({1000 * lu['k']:.3f} ± {1000 * lu['err']:.3f}) × 10⁻³")
+    ax.errorbar([xm], [ym], xerr=[fit["mpv_err"]], yerr=[1000.0 * ref["mpv_err"]], fmt="o", ms=6, color=INK,
+                mec="white", mew=0.8, elinewidth=1.0, capsize=2, zorder=5,
+                label=f"muon peak: measured s, simulated {ym:,.0f} keV")
+    ax.plot([0.0], [0.0], "o", ms=6, mfc="white", mec=INK, mew=1.0, zorder=5, clip_on=False,
+            label="0 keV at s = 0 (assumed)")
+    ax.set_xlim(0, x[1])
+    ax.set_ylim(0, 1.05 * (E.k + E.k_err) * x[1])
+    ax.set_xlabel("LYSO signal s = P + Q + R + S (ADC × ns)")
+    kilo(ax)
+    ax.set_ylabel("energy E (keV)")
+    ax.legend(loc="upper left", fontsize=7, frameon=False)
+    mc.title(ax, "LYSO energy scale (preliminary): E = k × s through 0 and the muon peak",
+             f"the Lu-176 scale ({lu['runs']}) for comparison" if lu is not None else "no Lu-176 scale to compare")
+    cap = (f"Two points fix the line, so nothing is fitted here: 0 keV at s = 0 (assumed) and the muon peak, the most "
+           f"probable s of the {fit['n_all']} straight through-going muons (Landau × Gauss fit, plot lyso_mip_fit: "
+           f"{adc(fit['mpv'], fit['mpv_err'])} ADC × ns), set to the most probable energy of the same muons in "
+           f"Geant4 ({ym:,.0f} ± {1000 * ref['mpv_err']:,.0f} keV, {short(ref['path'])}). Error bars: these two "
+           f"errors; band: k ± 1 σ from them, k = {ktext(E.k, E.k_err)}, "
+           "the same for every crystal. ")
+    if lu is not None:
+        ratio, nsig, e_lu = gap(E, lu)
+        cap += (f"Orange: the Lu-176 scale of L3 lyso_energy ({lu['runs']}"
+                + ("" if lu["files"] == 1 else f", the mean of {lu['files']} runs' own fits")
+                + f"; {lu['script']}, {lu['created']}): the panel's own Lu-176 fitted with Geant4's Lu-176 decays "
+                f"between {lu['e_range'][0]:.0f} and {lu['e_range'][1]:.0f} keV (dashed: that range; dotted: "
+                f"extended), k = {ktext(lu['k'], lu['err'])} (statistical and systematic) for a "
+                f"typical inner crystal. The muon-peak scale is {100 * (ratio - 1):+.1f} % from it, {abs(nsig):.1f} σ "
+                f"apart: at the muon peak's s the Lu-176 scale gives {e_lu:,.0f} keV, not {ym:,.0f}."
+                + (" More than chance: a signal that grows less than in proportion beyond the Lu-176 range, or the "
+                   "simulated muon energy, could do it." if abs(nsig) >= 3 else ""))
+    else:
+        cap += f"No Lu-176 scale to compare with: {why_lu}."
+    mc.caption(ax, cap)
+    ctx.save(fig, "energy_calibration")
+    return True
+
+
+def plot_sum(ctx, L, E, lu, full=False):
+    """lyso_sum_spectrum (en_min .. en_max in pqrs_area.py's bins of 5 en_bin) or lyso_sum_spectrum_full (from 0 to
+    the largest s in ~200 bins of whole en_bin, log scale): the panel's sum spectrum of the runs in keV."""
+    fig, ax = mc.figure(6.4, 4.2)
+    if not full:
+        edges, counts, width = L.s_edges * E.k, L.s_plot, 5 * L.en_bin
+    else:
+        hi = L.s_max if len(L.s_full) else L.en_bin
+        step = max(1, int(round(hi * 1.02 / 200 / L.en_bin)))
+        nb = max(int(math.ceil(hi * 1.02 / (step * L.en_bin))), int(math.ceil(len(L.s_full) / step)), 1)
+        counts = np.pad(L.s_full, (0, nb * step - len(L.s_full))).reshape(nb, step).sum(axis=1)
+        edges, width = np.arange(nb + 1) * step * L.en_bin * E.k, step * L.en_bin
+    runs = f"{len(L.runs)} run{'s' if len(L.runs) != 1 else ''}"
+    ax.stairs(counts, edges, color=INK, lw=1.1, label=f"complete LYSO events: {int(counts.sum()):,}")
+    if full:
+        ax.axvline(L.en_max * E.k, color=MUTED, lw=0.9, ls=":",
+                   label=f"en_max = {L.en_max * E.k:,.0f} keV: the end of lyso_sum_spectrum")
+        ax.axvline(muon_peak(E), color=INK2, lw=0.9, ls="--",
+                   label=f"muon peak, set to the simulated {muon_peak(E):,.0f} keV")
+        ax.set_yscale("log")
+        ax.set_ylim(0.5, max(10.0, float(counts.max())) * 30)
+        ax.set_xlim(0, edges[-1])
+        mc.title(ax, "LYSO panel spectrum in keV, whole range",
+                 f"{int(counts.sum()):,} complete events with s > 0, {runs}; log scale")
+        cap = ("Log scale, to show the tail above en_max (the end of lyso_sum_spectrum and of the crystal analysis) "
+               "up to the largest s. Dashed: the muon peak of the keV scale (straight through-going muons; muons "
+               "crossing at an angle leave more)."
+               + (f" {L.n_low:,} complete events with s ≤ 0 are not drawn." if L.n_low else ""))
+    else:
+        ax.set_xlim(edges[0], edges[-1])
+        mc.headroom(ax, 1.3)
+        mc.title(ax, "LYSO panel spectrum in keV: every complete event",
+                 f"E = k × (P + Q + R + S), {L.en_min * E.k:,.0f}–{L.en_max * E.k:,.0f} keV: {L.n_en:,} events, "
+                 f"{runs}")
+        cap = ("Every LYSO event with all four corners recorded (mostly the crystals' own Lu-176), all crystals "
+               "together: pqrs_area.py's sum spectrum (LYSO/pqrs/sum_spectrum.png, in ADC × ns), here in keV. "
+               "With one k for every crystal (no crystal gains) each crystal's Lu-176 hump lands at its own place, "
+               "so the panel's hump is broader than a crystal's.")
+    ax.set_xlabel("LYSO energy E = k × s (keV)")
+    ax.set_ylabel(f"events per {width * E.k:.3g} keV ({width:,.0f} ADC × ns)")
+    ax.legend(loc="upper right", fontsize=7, frameon=full, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
+    cap += (f" Preliminary scale from the muon peak: k = {ktext(E.k, E.k_err)} (plot energy_calibration)"
+            + (f"; with the Lu-176 scale ({lu['runs']}, k = {1000 * lu['k']:.3f} × 10⁻³) every energy would be "
+               f"{100 * (1 - lu['k'] / E.k):.0f} % lower." if lu is not None else ".")
+            + (f" Added up from the {runs}' LYSO/pqrs/partial_events.npz." if len(L.runs) > 1 else
+               " From the run's LYSO/pqrs/partial_events.npz.")
+            + (f" Left out, without that file: {len(L.missing)} run(s) ({', '.join(L.missing[:6])}"
+               f"{', ...' if len(L.missing) > 6 else ''})." if L.missing else "")
+            + (f" Older than their lyso_events.root (rerun step 5): {', '.join(L.stale[:6])}"
+               f"{', ...' if len(L.stale) > 6 else ''}." if L.stale else ""))
+    mc.caption(ax, cap)
+    ctx.save(fig, "lyso_sum_spectrum_full" if full else "lyso_sum_spectrum")
     return True
 
 
@@ -499,7 +735,7 @@ def plot_crystals(ctx, T, S, names, spots):
                         ha="right" if right else "left", fontsize=7.5, color=INK, zorder=5)
     if not many:
         for r in rows:
-            ax.annotate(f"{names.get(int(T['run'][r]), '?')} ev {int(T['event'][r])}\n{T['lyso_q'][r] / K:,.0f} k",
+            ax.annotate(f"{names.get(int(T['run'][r]), '?')} ev {int(T['event'][r])}\n{T['lyso_q'][r]:,.0f}",
                         (S.Y[r], S.X[r]), xytext=(6, -10), textcoords="offset points", fontsize=6.5, color=INK2,
                         zorder=5)
     for (x, y), letter in (((-1, -1), "R"), ((-1, 1), "S"), ((1, -1), "Q"), ((1, 1), "P")):
@@ -530,7 +766,7 @@ def plot_crystals(ctx, T, S, names, spots):
                       "columns (top). " if spots is not None else
                       "No crystal ID map for this setup (setups/<setup>" + ID_MAP_SUFFIX + "): no crystal spots. ")
                    + ("×n: n events at the same place. " if any(len(v) > 1 for v in where.values()) else "")
-                   + ("" if many else "Label: run, event and s (1000 ADC × ns). ")
+                   + ("" if many else "Label: run, event and s (ADC × ns). ")
                    + (f"{n_noq} prompt event{'s' if n_noq != 1 else ''} without any charge "
                       f"{'are' if n_noq != 1 else 'is'} not drawn. " if n_noq else "")
                    + "Run, event, s, corners and X, Y of each are in the summary and stop_lyso_events.csv. How the "
@@ -541,7 +777,7 @@ def plot_crystals(ctx, T, S, names, spots):
 
 # ---- summary and table ----
 
-def report(out, path, T, info, S, E, names, made_crystals, made_mip):
+def report(out, path, T, info, S, E, names, made, sums, lus):
     lines = []
     say = lines.append
     top, mid, bot = (info.get("layers") or ["top", "middle", "bottom"])[:3]
@@ -595,10 +831,26 @@ def report(out, path, T, info, S, E, names, made_crystals, made_mip):
         say(f"  simulated muon peak: {r['mpv']:.4f} +- {r['mpv_err']:.4f} MeV ({short(r['path'])}, "
             f"{r['events']} muons, {r['live_h']:.2f} h of cosmic muons, Geant4 {r['geant4']}, {r['script']})")
     if E.ok:
-        say(f"  k = {E.k:.5g} +- {E.k_err:.2g} keV per ADC x ns (statistical; {1000 * E.k:.4f} keV per 1000 ADC x "
-            "ns), the same for every crystal (no crystal gains)")
+        say(f"  k = {E.k:.4e} +- {E.k_err:.1e} keV per ADC x ns (statistical), the same for every crystal (no "
+            "crystal gains)")
     else:
         say(f"  no keV scale: {E.why}; the spectra stay in ADC x ns")
+    (L, why_sums), (lu, why_lu) = sums, lus
+    if lu is not None:
+        say(f"  Lu-176 scale for comparison (L3 lyso_energy, {lu['runs']}; {lu['script']}, {lu['created']}): k = "
+            f"{lu['k']:.5g} +- {lu['err']:.2g} keV per ADC x ns (statistical and systematic)"
+            + ("; muon peak / Lu-176 = {:.3f} ({:.1f} sigma apart); plot energy_calibration".format(*gap(E, lu))
+               if E.ok else ""))
+    else:
+        say(f"  Lu-176 scale for comparison: none ({why_lu})")
+    if L is not None:
+        say(f"  LYSO panel spectrum (plots lyso_sum_spectrum, lyso_sum_spectrum_full"
+            f"{'' if E.ok else ', not drawn without the keV scale'}): {int(L.s_full.sum()):,} complete events with "
+            f"s > 0 of {len(L.runs)} runs, from their LYSO/pqrs/partial_events.npz"
+            + (f"; without that file: {', '.join(L.missing)}" if L.missing else "")
+            + (f"; older than their lyso_events.root (rerun step 5): {', '.join(L.stale)}" if L.stale else ""))
+    else:
+        say(f"  LYSO panel spectrum: none ({why_sums})")
     say("")
     sel = np.where(S.prompt)[0]
     sel = sel[np.lexsort((T["event"][sel], T["run"][sel], ~S.four[sel]))]
@@ -640,11 +892,12 @@ def report(out, path, T, info, S, E, names, made_crystals, made_mip):
         "(pqrs_area.py): the setup's ID map, the run's own crystal map or that of all the runs; flags: OR of the corners' pulse flags, pqrs_area.py's bits 1 short, "
         "2 no edge, 4 saturated, 8 clipped, 16 long record)")
     say("")
-    say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, "
-        + ("plots/lyso_mip_fit.png, " if made_mip else "") + "plots/stop_spectrum.png, "
-        "plots/stop_spectrum_missing_corners.png, plots/stop_spectrum_all.png"
-        + (", plots/stop_crystals.png" if made_crystals else " (no prompt event with a charge: no stop_crystals.png)")
-        + ("" if made_mip else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)"))
+    say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, " + ", ".join(f"plots/{m}.png" for m in made)
+        + ("" if "stop_crystals" in made else " (no prompt event with a charge: no stop_crystals.png)")
+        + ("" if "lyso_mip_fit" in made else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)")
+        + ("" if E.ok else " (no keV scale: no energy_calibration.png, lyso_sum_spectrum.png, "
+                           "lyso_sum_spectrum_full.png)")
+        + ("" if not E.ok or "lyso_sum_spectrum" in made else " (no LYSO panel spectrum, see above)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -693,7 +946,12 @@ def main():
     label = mc.combined_name(info.get("runs") or [])
     foot = f"{label}  ·  L3 muonic_xray.py {VERSION}  ·  {datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
-    made_mip = plot_mip(ctx, T, E, info)
+    plot_mip(ctx, T, E, info)
+    sums, lus = read_sums(info), read_lu176(out, info)
+    plot_calibration(ctx, E, *lus)
+    if E.ok and sums[0] is not None:
+        for full in (False, True):
+            plot_sum(ctx, sums[0], E, lus[0], full)
     n_stop, n_prompt = int(S.stop.sum()), int(S.prompt.sum())
     q4, qp = T["lyso_q"][S.four], T["lyso_q"][S.part_q]
     bins, step = bins_for(np.concatenate([q4, qp]), E)
@@ -731,8 +989,9 @@ def main():
              f"with all four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their "
              "sum is too low (stop_spectrum_missing_corners)." + scale,
              part=(q4, f"of them four corners: {len(q4)}"), line=True)
-    made = plot_crystals(ctx, T, S, names, read_spots(info))
-    report(out, path, T, info, S, E, names, made, made_mip)
+    plot_crystals(ctx, T, S, names, read_spots(info))
+    made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
+    report(out, path, T, info, S, E, names, made, sums, lus)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
 

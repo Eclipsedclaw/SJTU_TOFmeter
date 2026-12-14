@@ -533,7 +533,11 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
             t.Reset()
         report(f"Note        : in the file but not a paddle end of the setup, so not measured (records): " +
                ", ".join(f"ch{c}{' ' + det[c] if c in det else ''} ({unmapped_records[c]})" for c in unmapped))
-    boards = sorted({mc.channel_board(c) for c in trees})
+    if not trees:                       # e.g. a LYSO-only run (board 8 alone): nothing for L0
+        sys.exit(f"ERROR: no paddle channel of the setup in {os.path.basename(path)} (only "
+                 f"{', '.join(f'ch{c}' for c in unmapped) or 'none'}): a run without paddles has no L0 "
+                 "(a LYSO-only run: its LYSO analysis, pqrs_area.py, needs no L0)")
+    boards =sorted({mc.channel_board(c) for c in trees})
     if len(boards) > 1 and conf is not None and conf.ctrlmode != 3:
         report(f"WARNING     : {len(boards)} boards but ctrlmode {conf.ctrlmode}: their clocks did not start "
                f"together, so times cannot be compared across boards")

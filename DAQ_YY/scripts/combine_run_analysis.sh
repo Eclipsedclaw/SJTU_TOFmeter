@@ -279,15 +279,14 @@ combined_state() {              # done | missing | unfinished | older N (N input
     if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
 }
 step5_gib() {                   # step 5's memory, ~0.25 GiB per million LYSO records held (counted in the runs' LYSO
-    local r f idm               # summaries): one run at a time with the setup's crystal ID map (the biggest run
-    for r in "${RUNS[@]}"; do   # counts), every run's records together without it (pqrs_area.py before 1.4.0)
+    local r f nomap=1           # summaries): one run at a time when the setup has a crystal ID map (the biggest run
+    [ -n "$(idmap_of)" ] && nomap=0   # counts; every run then uses it, whatever older summaries say), every run's
+    for r in "${RUNS[@]}"; do   # records together without one
         f=$(res "$r" LYSO/pqrs/summary.txt) || continue
-        idm=$(sed -n 's/^  ID map *: *//p' "$f" | head -n 1)
-        { [ -n "$idm" ] && [ -f "$idm" ]; } || echo "nomap"
         grep -E 'ch[0-9]+: +[0-9,]+ records' "$f" |
             awk -F'records' '{ n = split($1, w, " "); gsub(",", "", w[n]); s += w[n] } END { printf "run %d\n", s }'
-    done | awk '$1 == "nomap" { nomap = 1 } $1 == "run" { s += $2; if ($2 > m) m = $2 }
-                END { printf "%.1f", 0.3 + (nomap ? s : m) * 0.25 / 1e6 }'
+    done | awk -v nomap="$nomap" '$1 == "run" { s += $2; if ($2 > m) m = $2 }
+                END { printf "%.1f", 1.0 + (nomap ? s : m) * 0.25 / 1e6 }'   # 1.0: Python + ROOT (fake runs: 0.98 GiB peak)
 }
 idmap_of() {                    # the setup's crystal ID map, as the runs' LYSO summaries name it; nothing without one
     local r f idm

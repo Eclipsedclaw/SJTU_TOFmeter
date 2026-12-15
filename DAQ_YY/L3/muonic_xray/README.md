@@ -62,8 +62,8 @@ columns, `energy_kev`) and one plot per file in `plots/`: `lyso_mip_fit` (s of t
 the fit), `energy_calibration` (the keV scale's line with the Lu-176 scale), `lyso_sum_spectrum` (the panel's own
 spectrum of every complete event, mostly Lu-176, in keV: pqrs_area.py's `sum_spectrum` added up run after run from
 each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read; since 0.7.0 with two Gaussians fitted together
-to its two Lu-176 humps, the shoulder and the peak, their centres marked and in the summary, ± statistical and the fit
-range's effect; and Lu-176's onsets 290, 395 and 597 keV dotted, placed with the Lu-176 scale, with a 307 keV
+to its two Lu-176 humps, the shoulder and the peak, their centres marked and in the summary, ± statistical and the
+effect of the fit range and the smoothing; and Lu-176's onsets 290, 395 and 597 keV dotted, placed with the Lu-176 scale, with a 307 keV
 bracket — see below) and `lyso_sum_spectrum_full` (the same from 0
 up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
 (every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
@@ -94,4 +94,10 @@ gamma shows. In the Geant4 simulation of the panel (100,000 decays) the panel su
 A fit of the simulated shape to `lyso_sum_spectrum` itself does not work (χ²/ndf ≈ 10³, even with an offset): that
 spectrum puts 400 crystals with different gains on one scale and the four-corner thresholds cut the shoulder, so L3
 lyso_energy fits each crystal on its own (its `lu176_fit` carries the same onsets). The two Gaussians give where the
-humps are on the muon-peak scale; they overlap, so their centres are not the tops you see.
+humps are on the muon-peak scale; they overlap, so their centres are not the tops you see. Since 0.7.1 each
+Gaussian starts where the smoothed spectrum (Savitzky-Golay, cubic, over 100 keV) bends down most, the top and the
+shoulder (the deepest dip of the second derivative that a stretch bending up parts from the top), and its centre stays
+within half their distance d of that place; the fit runs from the shoulder − 0.6 d to the peak + 0.6 d, again with
+0.4 d and 0.8 d and with 70 and 140 keV smoothing for the systematic. In 0.7.0 the fit range was 'above half the top':
+on runs 102-161 that starts right at the shoulder, and above 60 % of the top the two Gaussians swapped roles (a broad
+one under a narrow peak), which moved the shoulder by 215 keV.

@@ -92,6 +92,7 @@ import sys
 
 import numpy as np
 from scipy.optimize import curve_fit
+from scipy.signal import savgol_filter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "common")))
@@ -103,7 +104,7 @@ matplotlib.use("Agg")
 import matplotlib.patheffects as patheffects  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -127,8 +128,8 @@ LU_ONSETS = ((290.0, "the 307 keV γ escaped: 88 + 202 keV kept"),    # keV: whe
              (395.0, "the 202 keV γ escaped: 88 + 307 keV kept"),    # (its electron, 0-596 keV, adds on top)
              (597.0, "all three γ kept: 88 + 202 + 307 keV"))
 LU_GAMMA = 307.0                # keV: the gamma between the first and the last onset (597 - 290)
-HUMP_LEVELS = (0.5, 0.4, 0.6)   # lyso_sum_spectrum's hump fit: over the range above this share of the top (nominal,
-HUMP_MIN_EVENTS = 2000          # then the two for the range's effect); at least this many events in it
+HUMP_VARIATIONS = ((100.0, 0.6), (70.0, 0.6), (140.0, 0.6), (100.0, 0.4), (100.0, 0.8))   # lyso_sum_spectrum's hump
+HUMP_MIN_EVENTS = 2000          # fit: (smoothing keV, range r) nominal, then for syst; at least this many events
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -516,53 +517,86 @@ def two_gauss(x, a1, m1, s1, a2, m2, s2):
     return a1 * np.exp(-0.5 * ((x - m1) / s1) ** 2) + a2 * np.exp(-0.5 * ((x - m2) / s2) ** 2)
 
 
+def hump_seeds(x, y, smooth):
+    """Where the two Lu-176 humps are: the top of the spectrum smoothed over `smooth` keV (Savitzky-Golay, cubic)
+    and the place where it bends down most (its second derivative's deepest dip, where the spectrum is above 30 % of
+    the top) that is parted from the top by a stretch bending up (a shoulder, or a second hump).
+    ((lower, upper) keV, "") or (None, why)."""
+    n = max(5, int(round(smooth / (x[1] - x[0]))) | 1)
+    if len(y) < n + 4:
+        return None, f"{len(y)} bins: too few to smooth over {smooth:.0f} keV"
+    ys, d2 = savgol_filter(y, n, 3), savgol_filter(y, n, 3, deriv=2)
+    top = int(np.argmax(ys))
+    lo, hi = top, top
+    while lo > 0 and ys[lo - 1] >= 0.3 * ys[top]:
+        lo -= 1
+    while hi < len(y) - 1 and ys[hi + 1] >= 0.3 * ys[top]:
+        hi += 1
+    if lo == 0 or hi == len(y) - 1:
+        return None, (f"the spectrum stays above 30 % of its top up to the {'lower' if lo == 0 else 'upper'} end of "
+                      "the range: no humps to fit")
+    dips = [i for i in range(1, len(y) - 1) if ys[i] >= 0.3 * ys[top] and d2[i] < 0 and d2[i] <= d2[i - 1]
+            and d2[i] <= d2[i + 1] and d2[min(i, top):max(i, top) + 1].max() > 0]
+    if not dips:
+        return None, f"one hump only: the spectrum (smoothed over {smooth:.0f} keV) shows no shoulder"
+    return tuple(sorted((float(x[top]), float(x[min(dips, key=lambda i: d2[i])])))), ""
+
+
 def fit_humps(edges, counts):
-    """The panel spectrum's two Lu-176 humps (the shoulder and the peak), each a Gaussian, fitted together over the
-    range where the spectrum (3-bin average) stays above half its top, and again above 40 % and 60 % for the range's
-    effect (syst: the largest shift). edges: bin edges (keV), counts per bin. (dict, "") or (None, why)."""
+    """The panel spectrum's two Lu-176 humps (the shoulder and the peak), each a Gaussian, fitted together from
+    shoulder - 0.6 d to peak + 0.6 d (d: their distance), each centre kept within d/2 of where hump_seeds finds its
+    hump, so that the two cannot swap roles; again with 0.4 d and 0.8 d and with the humps found after 70 and
+    140 keV smoothing (syst: the largest shift; a variation whose centre runs to its limit is left out). edges: bin
+    edges (keV), counts per bin. (dict, "") or (None, why)."""
     edges, y = np.asarray(edges, float), np.asarray(counts, float)
     x, w = 0.5 * (edges[1:] + edges[:-1]), float(edges[1] - edges[0]) if len(edges) > 1 else 0.0
     if len(y) < 12 or y.sum() < HUMP_MIN_EVENTS:
         return None, f"{int(y.sum()):,} events in {len(y)} bins: too few for the hump fit"
-    ys = np.convolve(y, np.ones(3) / 3, mode="same")
-    top = int(np.argmax(ys))
-    fits = []
-    for level in HUMP_LEVELS:
-        lo, hi = top, top
-        while lo > 0 and ys[lo - 1] >= level * ys[top]:
-            lo -= 1
-        while hi < len(y) - 1 and ys[hi + 1] >= level * ys[top]:
-            hi += 1
-        if lo == 0 or hi == len(y) - 1:
-            return None, (f"the spectrum stays above {level:.0%} of its top up to the {'lower' if lo == 0 else 'upper'}"
-                          " end of the range: no humps to fit")
-        xr, yr = x[lo:hi + 1], y[lo:hi + 1]
+    fits, left_out = [], 0
+    for k, (smooth, r) in enumerate(HUMP_VARIATIONS):
+        seeds, why = hump_seeds(x, y, smooth)
+        if seeds is None:
+            if k == 0:
+                return None, why
+            left_out += 1
+            continue
+        (x1, x2), d = seeds, seeds[1] - seeds[0]
+        a, b = int(np.searchsorted(x, x1 - r * d)), int(np.searchsorted(x, x2 + r * d, side="right"))
+        xr, yr = x[a:b], y[a:b]
         if len(xr) < 8 or yr.sum() < HUMP_MIN_EVENTS:
-            return None, f"{len(xr)} bins above {level:.0%} of the top: too few for the hump fit"
-        left, right = x[top] - xr[0], xr[-1] - x[top]
-        lower = [0.0, xr[0], w, 0.0, xr[0], w]
-        upper = [np.inf, xr[-1], xr[-1] - xr[0], np.inf, xr[-1], xr[-1] - xr[0]]
-        p0 = np.clip([0.7 * ys[top], x[top] - 0.6 * left, max(left / 4, w), ys[top], x[top], max(right / 1.18, w)],
-                     np.add(lower, 1e-9), np.subtract(upper, 1e-9))
+            if k == 0:
+                return None, f"{len(xr)} bins, {int(yr.sum()):,} events around the humps: too few for the hump fit"
+            left_out += 1
+            continue
+        lower = [0.0, x1 - d / 2, w, 0.0, x2 - d / 2, w]
+        upper = [np.inf, x1 + d / 2, xr[-1] - xr[0], np.inf, x2 + d / 2, xr[-1] - xr[0]]
+        h1, h2 = np.interp([x1, x2], x, savgol_filter(y, 11, 3) if len(y) > 11 else y)
+        p0 = np.clip([0.5 * h1, x1, d / 3, h2, x2, d / 2], np.add(lower, 1e-9), np.subtract(upper, 1e-9))
         try:
             p, cov = curve_fit(two_gauss, xr, yr, p0=p0, sigma=np.sqrt(np.maximum(yr, 1.0)), absolute_sigma=True,
                                bounds=(lower, upper), maxfev=20000)
         except (RuntimeError, ValueError) as err:
-            return None, f"the hump fit did not converge ({err})"
-        if p[1] > p[4]:                                         # hump 1: the lower one
-            order = [3, 4, 5, 0, 1, 2]
-            p, cov = p[order], cov[np.ix_(order, order)]
+            if k == 0:
+                return None, f"the hump fit did not converge ({err})"
+            left_out += 1
+            continue
+        if min(min(p[j] - lower[j], upper[j] - p[j]) for j in (1, 4)) < 0.02 * d:
+            if k == 0:
+                return None, (f"a Gaussian's centre ran to its limit, half-way from its hump ({x1:,.0f} and "
+                              f"{x2:,.0f} keV): no two humps there")
+            left_out += 1
+            continue
         fits.append((p, np.sqrt(np.clip(np.diag(cov), 0.0, None)),
                      float(np.sum((yr - two_gauss(xr, *p)) ** 2 / np.maximum(yr, 1.0))), len(xr) - 6,
-                     (float(edges[lo]), float(edges[hi + 1]))))
-    p, err, chi2, ndf, span = fits[0]
-    if p[0] < 0.05 * p[3] or abs(p[4] - p[1]) < 0.5 * min(p[2], p[5]):
+                     (float(edges[a]), float(edges[b])), (x1, x2)))
+    p, err, chi2, ndf, span, seeds = fits[0]
+    if p[0] < 0.05 * p[3] or p[3] < 0.05 * p[0]:
         return None, (f"the fit found one hump, not two (Gaussians at {p[1]:.0f} and {p[4]:.0f} keV, heights "
                       f"{p[0]:,.0f} and {p[3]:,.0f} per bin)")
-    syst = [max(abs(f[0][j] - p[j]) for f in fits[1:]) for j in (1, 4)]
+    syst = [max([abs(f[0][j] - p[j]) for f in fits[1:]] or [0.0]) for j in (1, 4)]
     return {"mu": (float(p[1]), float(p[4])), "mu_stat": (float(err[1]), float(err[4])),
             "mu_syst": (float(syst[0]), float(syst[1])), "sigma": (float(p[2]), float(p[5])), "p": p,
-            "chi2": chi2, "ndf": ndf, "range": span}, ""
+            "chi2": chi2, "ndf": ndf, "range": span, "seeds": seeds, "left_out": left_out}, ""
 
 
 # ---- plots (one per file) ----
@@ -814,14 +848,16 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
                "so the panel's hump is broader than a crystal's.")
         if hf is not None:
             (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
-            cap += (" Blue: two Gaussians fitted together (solid: their sum, dashed: each) where the spectrum is "
-                    f"above half its top ({hf['range'][0]:,.0f}–{hf['range'][1]:,.0f} keV), centres (▼): the "
-                    "shoulder at "
+            cap += (" Blue: two Gaussians fitted together (solid: their sum, dashed: each) from "
+                    f"{hf['range'][0]:,.0f} to {hf['range'][1]:,.0f} keV; centres (▼): the shoulder at "
                     f"{m1:,.0f} ± {math.hypot(a1, b1):.0f} keV and the peak at {m2:,.0f} ± {math.hypot(a2, b2):.0f} "
                     "keV on this axis"
                     + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) else "")
-                    + " (± statistical and the fit range's effect, 40–60 % of the top; χ²/ndf = "
-                    f"{hf['chi2']:,.0f}/{hf['ndf']}: the humps are not Gaussians, so their centres are approximate). "
+                    + ". Each Gaussian starts where the smoothed spectrum bends down most (the top, and the shoulder) "
+                    "and its centre stays within half their distance of that place, so the two cannot swap roles; "
+                    "± statistical and how far the centres move when the fit range or the smoothing changes. "
+                    f"χ²/ndf = {hf['chi2']:,.0f}/{hf['ndf']}: the humps are not Gaussians, so their centres are "
+                    "approximate. "
                     "They overlap, so the shoulder you see lies between the two centres.")
         else:
             cap += f" No hump fit: {why_h}."
@@ -1040,12 +1076,16 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
         hf, why_h = humps
         if hf is not None:
             (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
-            say(f"  Lu-176 humps (lyso_sum_spectrum: two Gaussians fitted above half the top, {hf['range'][0]:,.0f}-"
-                f"{hf['range'][1]:,.0f} keV): shoulder {m1:,.1f} +- {a1:.1f} (stat) +- {b1:.1f} (range) keV, peak "
+            say(f"  Lu-176 humps (lyso_sum_spectrum: two Gaussians fitted together, {hf['range'][0]:,.0f}-"
+                f"{hf['range'][1]:,.0f} keV, started where the spectrum bends down most, {hf['seeds'][0]:,.0f} and "
+                f"{hf['seeds'][1]:,.0f} keV): shoulder {m1:,.1f} +- {a1:.1f} (stat) +- {b1:.1f} (range, smoothing) "
+                f"keV, peak "
                 f"{m2:,.1f} +- {a2:.1f} +- {b2:.1f} keV on the muon-peak scale"
                 + (f"; {m1 * lu['k'] / E.k:,.0f} and {m2 * lu['k'] / E.k:,.0f} keV on the Lu-176 scale (onsets "
                    "290, 395, 597 keV)" if lu is not None and E.ok else "")
-                + f"; chi2/ndf = {hf['chi2']:,.0f}/{hf['ndf']} (the humps are not Gaussians)")
+                + f"; chi2/ndf = {hf['chi2']:,.0f}/{hf['ndf']} (the humps are not Gaussians)"
+                + (f"; {hf['left_out']} of {len(HUMP_VARIATIONS) - 1} variations left out (no fit, or a centre at "
+                   "its limit)" if hf["left_out"] else ""))
         elif E.ok:
             say(f"  Lu-176 humps: no fit ({why_h})")
     else:

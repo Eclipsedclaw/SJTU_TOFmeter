@@ -64,7 +64,10 @@ Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 
   - `lyso_spectrum_raw`: s of every four-corner event, as measured;
   - `crystal_window`: where each crystal's window starts, in keV;
   - `crystal_factors`: the factors f, with the crystals that are not measured left blank;
-  - `lu176_fit`: the events in the windows against the fitted simulation, and their ratio;
+  - `lu176_fit`: the events in the windows against the fitted simulation, and their ratio; since 0.2.0 Lu-176's
+    onsets dotted (290 keV: the 307 keV gamma escaped; 395 keV: the 202 keV one escaped; 597 keV: all three kept;
+    the electron adds on top, so each is a step up) and a bracket 597 − 290 = 307 keV, the 307 keV gamma (the panel
+    adds up every crystal, so no gamma shows as a peak of its own; ../muonic_xray/README.md);
   - `lyso_spectrum_kev`: every four-corner event in keV;
   - `stop_spectrum_kev`: the stop candidates' four-corner events in keV;
   - `stop_spectrum_missing_corners_kev`: their events with a corner missing;

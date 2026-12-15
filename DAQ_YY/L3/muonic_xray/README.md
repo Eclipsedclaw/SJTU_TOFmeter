@@ -61,7 +61,10 @@ the keV scale, every stop candidate with a prompt LYSO event and its E), `stop_l
 columns, `energy_kev`) and one plot per file in `plots/`: `lyso_mip_fit` (s of the straight through-going muons with
 the fit), `energy_calibration` (the keV scale's line with the Lu-176 scale), `lyso_sum_spectrum` (the panel's own
 spectrum of every complete event, mostly Lu-176, in keV: pqrs_area.py's `sum_spectrum` added up run after run from
-each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read) and `lyso_sum_spectrum_full` (the same from 0
+each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read; since 0.7.0 with two Gaussians fitted together
+to its two Lu-176 humps, the shoulder and the peak, their centres marked and in the summary, ± statistical and the fit
+range's effect; and Lu-176's onsets 290, 395 and 597 keV dotted, placed with the Lu-176 scale, with a 307 keV
+bracket — see below) and `lyso_sum_spectrum_full` (the same from 0
 up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
 (every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
 `stop_spectrum_xray` (the same at 20–500 keV in 10 keV bins, the range of the simulation's spectra, with the muonic Al
@@ -81,3 +84,14 @@ most likely a muon that went on through the block and the panel and that the bot
 are muon-sized too, 1 is 312,573 ADC × ns (corners Q and R only), 2 have no charge. No muonic X-ray yet: the LYSO
 was live for only 5.4 % of the muons crossing it (board 8 busy 85–99 %), and only 0–21 % of its events have all
 four corners (run 102: 36 of 190,000; runs 103 and 105: 6 %; run 107: 21 %).
+
+**Lu-176 in the panel spectrum (0.7.0).** A Lu-176 decay sends out an electron (0–596 keV, shared with a neutrino)
+and then three gammas, 307, 202 and 88 keV. The four corners add up the light of every crystal, so the panel sees the
+electron plus the gammas that stay in it, never a gamma alone: there is no 307 keV peak. The sum starts at 290 keV
+when the 307 keV gamma escapes (88 + 202 keV kept), at 395 keV when the 202 keV one escapes (88 + 307) and at 597 keV
+when all three stay; the electron adds on top, so each onset is a step up, and 597 − 290 = 307 keV is where the 307 keV
+gamma shows. In the Geant4 simulation of the panel (100,000 decays) the panel sum has two humps, near 430 and 630 keV.
+A fit of the simulated shape to `lyso_sum_spectrum` itself does not work (χ²/ndf ≈ 10³, even with an offset): that
+spectrum puts 400 crystals with different gains on one scale and the four-corner thresholds cut the shoulder, so L3
+lyso_energy fits each crystal on its own (its `lu176_fit` carries the same onsets). The two Gaussians give where the
+humps are on the muon-peak scale; they overlap, so their centres are not the tops you see.

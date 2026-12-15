@@ -47,7 +47,8 @@ Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/lyso_energy; one run: ru
         lyso_spectrum_raw                  s of every four-corner LYSO event as measured (no selection)
         crystal_window                     where each crystal's window starts (keV)
         crystal_factors                    the crystal factors f
-        lu176_fit                          the events in the windows against the fitted simulation, and their ratio
+        lu176_fit                          the events in the windows against the fitted simulation, and their ratio;
+                                           Lu-176's onsets 290, 395, 597 keV dotted, with a 307 keV bracket
         lyso_spectrum_kev                  every four-corner LYSO event in keV
         stop_spectrum_kev                  the stop candidates' four-corner prompt LYSO events in keV
         stop_spectrum_missing_corners_kev  their other prompt LYSO events (sum of the corners present: lower limits)
@@ -84,7 +85,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 NPIX = 20                       # crystals per side of the LYSO panel
 NCRYS = NPIX * NPIX
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")      # in the run's LYSO folder (pqrs_area.py)
@@ -729,11 +730,10 @@ def plot_fit(ctx, cal, sim, syst):
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(6.4, 5.4), sharex=True, gridspec_kw={"height_ratios": [3, 1]})
     m = data > 0
     ax.errorbar(mid[m], data[m], yerr=np.sqrt(data[m]), fmt="o", ms=3, color=INK, mec=SURFACE, mew=0.6,
-                elinewidth=0.8, capsize=0, label=f"events in the crystals' windows: {int(data.sum()):,}", zorder=4)
-    ax.plot(mid, model, color=CATEGORICAL[0], lw=1.4, label="simulated Lu-176, fitted (k, resolution)", zorder=3)
+                elinewidth=0.8, capsize=0, label=f"events in the windows: {int(data.sum()):,}", zorder=4)
+    ax.plot(mid, model, color=CATEGORICAL[0], lw=1.4, label="simulated Lu-176, fitted", zorder=3)
     ax.set_ylabel(f"events per {FIT_BIN_KEV:.0f} keV")
-    ax.set_ylim(0, 1.18 * max(float(data.max()), float(model.max())))
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
+    ax.set_ylim(0, 1.45 * max(float(data.max()), float(model.max())))
     r = np.where(model > 5, data / np.maximum(model, 1e-9), np.nan)
     ax2.axhline(1.0, color=MUTED, lw=0.8)
     ax2.errorbar(mid, r, yerr=np.where(model > 5, np.sqrt(np.maximum(data, 1)) / np.maximum(model, 1e-9), np.nan),
@@ -743,6 +743,13 @@ def plot_fit(ctx, cal, sim, syst):
     ax2.set_ylabel("data / fit")
     ax2.set_xlabel("E = k × f × s (keV)")
     ax2.set_xlim(edges[0], edges[-1])
+    inb = (mid >= mx.LU_ONSETS[0][0]) & (mid <= mx.LU_ONSETS[-1][0])
+    top = max(float(data[inb].max()), float(model[inb].max())) if inb.any() else 0.0
+    mx.mark_lu176(ax, 1.0, min(0.8, max(0.3, 1.1 * top / ax.get_ylim()[1])), label="Lu-176 onsets")
+    for e, _ in mx.LU_ONSETS:
+        if edges[0] <= e <= edges[-1]:
+            ax2.axvline(e, color=CATEGORICAL[1], lw=1.0, ls=":")
+    ax.legend(loc="upper right", fontsize=7, frameon=False)
     mc.title(ax, "Lu-176 in the panel: the keV scale",
              f"k = {cal.k:.4e} ± {cal.k_stat:.1e} (stat) ± {cal.k_syst:.1e} (syst) keV per ADC × ns")
     mc.caption(ax2, f"Each crystal's events from where its four corners are complete (its window) up to "
@@ -753,9 +760,11 @@ def plot_fit(ctx, cal, sim, syst):
                     f"Fitted: k and a = {100 * cal.a:.2f} ± {100 * cal.a_err:.2f} % (sigma / E at 662 keV); "
                     f"chi2 / ndf = {cal.chi2:,.0f} / {cal.ndf}. The statistical error is tiny; the systematic one "
                     f"({100 * syst:.2f} %) is how much k moves with the margin, the fit's upper end, one spectrum for "
-                    "all rings or sigma / E constant. A decay whose three gammas (307, 202, 88 keV) all stay in the "
-                    "panel gives at least 597 keV (plus the electron): the peak above 600 keV; below 597 keV at least "
-                    "one gamma escaped (the shoulder near 450 keV).")
+                    "all rings or sigma / E constant. Dotted orange: where a decay's sum starts, its electron (0–596 "
+                    "keV) adding on top: 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), 395 keV (the 202 keV γ "
+                    "escaped, 88 + 307 kept) and 597 keV (all three kept: the peak above 600 keV); each is a step up, "
+                    "not a peak, and no γ shows as a peak of its own, as the four corners add up every crystal. "
+                    "Bracket: 597 − 290 = 307 keV, the 307 keV γ.")
     ctx.save(fig, "lu176_fit")
 
 

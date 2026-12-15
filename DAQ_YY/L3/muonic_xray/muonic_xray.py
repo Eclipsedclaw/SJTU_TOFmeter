@@ -58,7 +58,10 @@ folder given: the L3/muonic_xray beside its L2; or --out):
         energy_calibration               E against s: the line through 0 and the muon peak, its +-1 sigma band, and
                                          the Lu-176 scale for comparison (only with the keV scale, as the next two)
         lyso_sum_spectrum                the panel's sum spectrum of every complete event in keV, en_min .. en_max
-                                         (pqrs_area.py's LYSO/pqrs/sum_spectrum, there in ADC x ns)
+                                         (pqrs_area.py's LYSO/pqrs/sum_spectrum, there in ADC x ns); two Gaussians
+                                         fitted to its Lu-176 humps (shoulder and peak), and Lu-176's onsets 290,
+                                         395, 597 keV (307 keV gamma escaped, 202 keV escaped, all three kept)
+                                         placed with the Lu-176 scale, with a 307 keV bracket
         lyso_sum_spectrum_full           the same from 0 to the largest s, on a log scale (sum_spectrum_full)
         stop_spectrum                    the four-corner prompt LYSO events of the stop candidates
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
@@ -88,6 +91,7 @@ import re
 import sys
 
 import numpy as np
+from scipy.optimize import curve_fit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "common")))
@@ -96,9 +100,10 @@ from muon_common import INK, INK2, MUTED, GRID, CATEGORICAL  # noqa: E402
 
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
+import matplotlib.patheffects as patheffects  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -118,6 +123,12 @@ XRAY_VIEW = (20.0, 500.0, 10.0)   # stop_spectrum_xray: keV from, to, bin width 
 AL_LINES = ((r"L$_\alpha$", 66.1), (r"L$_\beta$", 89.2),     # the muonic Al lines, keV (measured energies)
             (r"K$_\alpha$", 346.8), (r"K$_\beta$", 412.9))
 AL_MODEL = "65.7, 88.7, 354.9 and 420.6 keV"   # the same lines in Geant4's cascade model (the TOFmeter simulation)
+LU_ONSETS = ((290.0, "the 307 keV γ escaped: 88 + 202 keV kept"),    # keV: where a Lu-176 decay's panel sum starts
+             (395.0, "the 202 keV γ escaped: 88 + 307 keV kept"),    # (its electron, 0-596 keV, adds on top)
+             (597.0, "all three γ kept: 88 + 202 + 307 keV"))
+LU_GAMMA = 307.0                # keV: the gamma between the first and the last onset (597 - 290)
+HUMP_LEVELS = (0.5, 0.4, 0.6)   # lyso_sum_spectrum's hump fit: over the range above this share of the top (nominal,
+HUMP_MIN_EVENTS = 2000          # then the two for the range's effect); at least this many events in it
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -501,6 +512,59 @@ def scale_text(E):
             "gains).")
 
 
+def two_gauss(x, a1, m1, s1, a2, m2, s2):
+    return a1 * np.exp(-0.5 * ((x - m1) / s1) ** 2) + a2 * np.exp(-0.5 * ((x - m2) / s2) ** 2)
+
+
+def fit_humps(edges, counts):
+    """The panel spectrum's two Lu-176 humps (the shoulder and the peak), each a Gaussian, fitted together over the
+    range where the spectrum (3-bin average) stays above half its top, and again above 40 % and 60 % for the range's
+    effect (syst: the largest shift). edges: bin edges (keV), counts per bin. (dict, "") or (None, why)."""
+    edges, y = np.asarray(edges, float), np.asarray(counts, float)
+    x, w = 0.5 * (edges[1:] + edges[:-1]), float(edges[1] - edges[0]) if len(edges) > 1 else 0.0
+    if len(y) < 12 or y.sum() < HUMP_MIN_EVENTS:
+        return None, f"{int(y.sum()):,} events in {len(y)} bins: too few for the hump fit"
+    ys = np.convolve(y, np.ones(3) / 3, mode="same")
+    top = int(np.argmax(ys))
+    fits = []
+    for level in HUMP_LEVELS:
+        lo, hi = top, top
+        while lo > 0 and ys[lo - 1] >= level * ys[top]:
+            lo -= 1
+        while hi < len(y) - 1 and ys[hi + 1] >= level * ys[top]:
+            hi += 1
+        if lo == 0 or hi == len(y) - 1:
+            return None, (f"the spectrum stays above {level:.0%} of its top up to the {'lower' if lo == 0 else 'upper'}"
+                          " end of the range: no humps to fit")
+        xr, yr = x[lo:hi + 1], y[lo:hi + 1]
+        if len(xr) < 8 or yr.sum() < HUMP_MIN_EVENTS:
+            return None, f"{len(xr)} bins above {level:.0%} of the top: too few for the hump fit"
+        left, right = x[top] - xr[0], xr[-1] - x[top]
+        lower = [0.0, xr[0], w, 0.0, xr[0], w]
+        upper = [np.inf, xr[-1], xr[-1] - xr[0], np.inf, xr[-1], xr[-1] - xr[0]]
+        p0 = np.clip([0.7 * ys[top], x[top] - 0.6 * left, max(left / 4, w), ys[top], x[top], max(right / 1.18, w)],
+                     np.add(lower, 1e-9), np.subtract(upper, 1e-9))
+        try:
+            p, cov = curve_fit(two_gauss, xr, yr, p0=p0, sigma=np.sqrt(np.maximum(yr, 1.0)), absolute_sigma=True,
+                               bounds=(lower, upper), maxfev=20000)
+        except (RuntimeError, ValueError) as err:
+            return None, f"the hump fit did not converge ({err})"
+        if p[1] > p[4]:                                         # hump 1: the lower one
+            order = [3, 4, 5, 0, 1, 2]
+            p, cov = p[order], cov[np.ix_(order, order)]
+        fits.append((p, np.sqrt(np.clip(np.diag(cov), 0.0, None)),
+                     float(np.sum((yr - two_gauss(xr, *p)) ** 2 / np.maximum(yr, 1.0))), len(xr) - 6,
+                     (float(edges[lo]), float(edges[hi + 1]))))
+    p, err, chi2, ndf, span = fits[0]
+    if p[0] < 0.05 * p[3] or abs(p[4] - p[1]) < 0.5 * min(p[2], p[5]):
+        return None, (f"the fit found one hump, not two (Gaussians at {p[1]:.0f} and {p[4]:.0f} keV, heights "
+                      f"{p[0]:,.0f} and {p[3]:,.0f} per bin)")
+    syst = [max(abs(f[0][j] - p[j]) for f in fits[1:]) for j in (1, 4)]
+    return {"mu": (float(p[1]), float(p[4])), "mu_stat": (float(err[1]), float(err[4])),
+            "mu_syst": (float(syst[0]), float(syst[1])), "sigma": (float(p[2]), float(p[5])), "p": p,
+            "chi2": chi2, "ndf": ndf, "range": span}, ""
+
+
 # ---- plots (one per file) ----
 
 def mark_lines(ax, legend, lines):
@@ -509,6 +573,27 @@ def mark_lines(ax, legend, lines):
         ax.axvline(e, color=INK2, lw=0.9, ls=":", label=legend if j == 0 else None)
         ax.annotate(f"Al {text}", (e, 0.97), xycoords=ax.get_xaxis_transform(), xytext=(2, 0),
                     textcoords="offset points", rotation=90, ha="left", va="top", fontsize=7, color=INK2)
+
+
+def mark_lu176(ax, factor=1.0, y=0.6, label="Lu-176 onsets: the electron + the gammas kept"):
+    """Lu-176's onsets dotted at factor x 290, 395 and 597 keV, where a decay's panel sum starts (its electron, 0 to
+    596 keV, adds on top) when the 307 keV gamma escapes, when the 202 keV one escapes and when all three stay, each
+    named at the top; a bracket at height y (axes fraction) between the first and the last: 597 - 290 = 307 keV, the
+    307 keV gamma. factor: where 1 keV of the Lu-176 scale lies on this axis (1 on that scale itself; k_muon /
+    k_Lu-176 on the muon-peak scale). Call after the x limits are set: onsets outside them are left out."""
+    lo, hi = sorted(ax.get_xlim())
+    tr = ax.get_xaxis_transform()
+    inside = [e for e, _ in LU_ONSETS if lo <= factor * e <= hi]
+    for j, e in enumerate(inside):
+        ax.axvline(factor * e, color=CATEGORICAL[1], lw=1.0, ls=":", label=label if j == 0 else None)
+        ax.annotate(f"{e:.0f} keV", (factor * e, 0.97), xycoords=tr, xytext=(2, 0), textcoords="offset points",
+                    rotation=90, ha="left", va="top", fontsize=7, color=INK2)
+    x0, x1 = factor * LU_ONSETS[0][0], factor * LU_ONSETS[-1][0]
+    if lo <= x0 and x1 <= hi:
+        ax.annotate("", xy=(x1, y), xytext=(x0, y), xycoords=tr, textcoords=tr,
+                    arrowprops={"arrowstyle": "<->", "color": INK2, "lw": 0.8, "shrinkA": 0, "shrinkB": 0})
+        ax.annotate(f"{LU_GAMMA:.0f} keV", (0.5 * (x0 + x1), y), xycoords=tr, xytext=(0, 2),
+                    textcoords="offset points", ha="center", va="bottom", fontsize=7, color=INK2)
 
 
 def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False, marks=None,
@@ -671,9 +756,10 @@ def plot_calibration(ctx, E, lu, why_lu):
     return True
 
 
-def plot_sum(ctx, L, E, lu, full=False):
-    """lyso_sum_spectrum (en_min .. en_max in pqrs_area.py's bins of 5 en_bin) or lyso_sum_spectrum_full (from 0 to
-    the largest s in ~200 bins of whole en_bin, log scale): the panel's sum spectrum of the runs in keV."""
+def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
+    """lyso_sum_spectrum (en_min .. en_max in pqrs_area.py's bins of 5 en_bin; with the hump fit (fit_humps) and,
+    with a Lu-176 scale, Lu-176's onsets) or lyso_sum_spectrum_full (from 0 to the largest s in ~200 bins of whole
+    en_bin, log scale): the panel's sum spectrum of the runs in keV."""
     fig, ax = mc.figure(6.4, 4.2)
     if not full:
         edges, counts, width = L.s_edges * E.k, L.s_plot, 5 * L.en_bin
@@ -701,7 +787,24 @@ def plot_sum(ctx, L, E, lu, full=False):
                + (f" {L.n_low:,} complete events with s ≤ 0 are not drawn." if L.n_low else ""))
     else:
         ax.set_xlim(edges[0], edges[-1])
-        mc.headroom(ax, 1.3)
+        mc.headroom(ax, 1.6)
+        hf, why_h = humps
+        if hf is not None:
+            xs, p = np.linspace(*hf["range"], 400), hf["p"]
+            ax.plot(xs, two_gauss(xs, *p), color=CATEGORICAL[0], lw=1.3, label="two Gaussians, fitted")
+            for j, m in enumerate(hf["mu"]):
+                a, sg = p[3 * j], p[3 * j + 2]
+                ax.plot(xs, a * np.exp(-0.5 * ((xs - m) / sg) ** 2), color=CATEGORICAL[0], lw=0.9, ls="--",
+                        label="each Gaussian, ▼ its centre" if j == 0 else None)
+                ax.plot([m], [a], "v", ms=5, color=CATEGORICAL[0], mec=mc.SURFACE, mew=0.6, zorder=5)
+                ax.annotate(f"{m:,.0f} keV", (m, a), xytext=(0, 6), textcoords="offset points", ha="center",
+                            va="bottom", fontsize=7, color=INK, zorder=6,
+                            path_effects=[patheffects.withStroke(linewidth=2.5, foreground=mc.SURFACE)])
+        r = E.k / lu["k"] if lu is not None else float("nan")
+        if np.isfinite(r):
+            inb = (edges[:-1] >= r * LU_ONSETS[0][0]) & (edges[1:] <= r * LU_ONSETS[-1][0])
+            yb = 1.12 * float(counts[inb].max()) / ax.get_ylim()[1] if inb.any() else 0.6
+            mark_lu176(ax, r, min(0.8, max(0.3, yb)), label="Lu-176 onsets, Lu-176 scale")
         mc.title(ax, "LYSO panel spectrum in keV: every complete event",
                  f"E = k × (P + Q + R + S), {L.en_min * E.k:,.0f}–{L.en_max * E.k:,.0f} keV: {L.n_en:,} events, "
                  f"{runs}")
@@ -709,6 +812,26 @@ def plot_sum(ctx, L, E, lu, full=False):
                "together: pqrs_area.py's sum spectrum (LYSO/pqrs/sum_spectrum.png, in ADC × ns), here in keV. "
                "With one k for every crystal (no crystal gains) each crystal's Lu-176 hump lands at its own place, "
                "so the panel's hump is broader than a crystal's.")
+        if hf is not None:
+            (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
+            cap += (" Blue: two Gaussians fitted together (solid: their sum, dashed: each) where the spectrum is "
+                    f"above half its top ({hf['range'][0]:,.0f}–{hf['range'][1]:,.0f} keV), centres (▼): the "
+                    "shoulder at "
+                    f"{m1:,.0f} ± {math.hypot(a1, b1):.0f} keV and the peak at {m2:,.0f} ± {math.hypot(a2, b2):.0f} "
+                    "keV on this axis"
+                    + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) else "")
+                    + " (± statistical and the fit range's effect, 40–60 % of the top; χ²/ndf = "
+                    f"{hf['chi2']:,.0f}/{hf['ndf']}: the humps are not Gaussians, so their centres are approximate). "
+                    "They overlap, so the shoulder you see lies between the two centres.")
+        else:
+            cap += f" No hump fit: {why_h}."
+        if np.isfinite(r):
+            cap += (f" Dotted orange: where a Lu-176 decay's sum starts, placed with the Lu-176 scale ({lu['runs']}: "
+                    f"a Lu-176 energy E shows at {r:.2f} E here): 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), "
+                    "395 keV (the 202 keV γ escaped, 88 + 307 kept) and 597 keV (all three kept). The decay's "
+                    "electron (0–596 keV) adds on top, so each is a step up, not a peak, and no γ shows as a peak "
+                    "of its own: the four corners add up every crystal. Bracket: 597 − 290 = 307 keV, the 307 keV "
+                    "γ.")
     ax.set_xlabel("LYSO energy E = k × s (keV)")
     ax.set_ylabel(f"events per {width * E.k:.3g} keV ({width:,.0f} ADC × ns)")
     ax.legend(loc="upper right", fontsize=7, frameon=full, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
@@ -842,7 +965,7 @@ def plot_crystals(ctx, T, S, names, spots):
 
 # ---- summary and table ----
 
-def report(out, path, T, info, S, E, names, made, sums, lus):
+def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
     lines = []
     say = lines.append
     top, mid, bot = (info.get("layers") or ["top", "middle", "bottom"])[:3]
@@ -914,6 +1037,17 @@ def report(out, path, T, info, S, E, names, made, sums, lus):
             f"s > 0 of {len(L.runs)} runs, from their LYSO/pqrs/partial_events.npz"
             + (f"; without that file: {', '.join(L.missing)}" if L.missing else "")
             + (f"; older than their lyso_events.root (rerun step 5): {', '.join(L.stale)}" if L.stale else ""))
+        hf, why_h = humps
+        if hf is not None:
+            (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
+            say(f"  Lu-176 humps (lyso_sum_spectrum: two Gaussians fitted above half the top, {hf['range'][0]:,.0f}-"
+                f"{hf['range'][1]:,.0f} keV): shoulder {m1:,.1f} +- {a1:.1f} (stat) +- {b1:.1f} (range) keV, peak "
+                f"{m2:,.1f} +- {a2:.1f} +- {b2:.1f} keV on the muon-peak scale"
+                + (f"; {m1 * lu['k'] / E.k:,.0f} and {m2 * lu['k'] / E.k:,.0f} keV on the Lu-176 scale (onsets "
+                   "290, 395, 597 keV)" if lu is not None and E.ok else "")
+                + f"; chi2/ndf = {hf['chi2']:,.0f}/{hf['ndf']} (the humps are not Gaussians)")
+        elif E.ok:
+            say(f"  Lu-176 humps: no fit ({why_h})")
     else:
         say(f"  LYSO panel spectrum: none ({why_sums})")
     say("")
@@ -1014,9 +1148,11 @@ def main():
     plot_mip(ctx, T, E, info)
     sums, lus = read_sums(info), read_lu176(out, info)
     plot_calibration(ctx, E, *lus)
+    humps = (fit_humps(sums[0].s_edges * E.k, sums[0].s_plot) if E.ok and sums[0] is not None else
+             (None, "no keV scale or no LYSO panel spectrum"))
     if E.ok and sums[0] is not None:
         for full in (False, True):
-            plot_sum(ctx, sums[0], E, lus[0], full)
+            plot_sum(ctx, sums[0], E, lus[0], full, humps)
     n_stop, n_prompt = int(S.stop.sum()), int(S.prompt.sum())
     q4, qp = T["lyso_q"][S.four], T["lyso_q"][S.part_q]
     bins, step = bins_for(np.concatenate([q4, qp]), E)
@@ -1081,7 +1217,7 @@ def main():
               "(stop_spectrum_missing_corners)." + scale)
     plot_crystals(ctx, T, S, names, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
-    report(out, path, T, info, S, E, names, made, sums, lus)
+    report(out, path, T, info, S, E, names, made, sums, lus, humps)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
 

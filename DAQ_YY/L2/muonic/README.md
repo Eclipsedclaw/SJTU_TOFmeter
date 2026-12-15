@@ -68,6 +68,8 @@ the candidates. Every accepted track into the block is kept with its bottom hits
 19,157), so L3 can cut on them. The stop test, `no_bottom_fraction`, `middle_signal`, `time_of_flight` and
 `delayed_hits` still compare the tracks with and without a bottom hit; `candidates_top_view` shows both. L3
 `muonic_xray.py` still takes only the tracks without a bottom hit as its stop candidates (its own cut in `numbers()`).
+0.4.1: `candidates_top_view` in two panels on the same axes, with and without a bottom hit (in one panel the 71k
+tracks with a bottom hit were hidden under the others).
 
 0.3.3 (2026-12-14): the LYSO live share (`core_live / core` in `muonic.root`'s info) counts only the runs that have
 LYSO events (before, a run without `lyso_events.root` lowered it); a run of another setup than the first run stops

@@ -8,9 +8,8 @@ energy E (keV) it stands for, each with its error:
 
   muon peak     s: the most probable signal of the straight through-going muons (muonic_xray.py's Landau x Gauss fit,
                 plot lyso_mip_fit); E: their most probable energy (muonic_xray.muon_reference, the user's choice
-                2026-12-15): the user's 6 mm LYSO block's measured 4862.4 keV (straight through) x 3/6 x Geant4's
-                path factor of the same muons (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py 0.2.0).
-                Errors: s the fit's; E the paper's sigma (the width of its peak) scaled the same way.
+                2026-12-15): half the user's 6 mm LYSO block's measured 4862.4 keV (cosmic muons on their own paths,
+                like these). Errors: s the fit's; E half the paper's sigma (the width of its peak).
   Lu-176 humps  the shoulder and the peak of the crystals' own Lu-176 spectrum (plot lu176_humps), both from the two
                 Gaussians of fit_humps:
                 s  fitted to the measured spectrum of the central 8 x 8 crystals (their four corners turn on below
@@ -519,8 +518,8 @@ def report_lines(C, E, lu):
             r = E.ref
             src = (f"most probable s of {E.fit['n_all']} straight through-going muons (lyso_mip_fit); E: the "
                    f"{r['paper']['mm']:g} mm LYSO measurement {1000 * r['paper']['mev']:,.1f} keV x "
-                   f"{r['panel_mm']:g}/{r['paper']['mm']:g} x {r['path_factor']:.4f} (path factor, Geant4: "
-                   f"{short(r['path'])}); error: its sigma scaled; Geant4 itself: {1000 * r['sim']['mpv']:,.1f}")
+                   f"{r['panel_mm']:g}/{r['paper']['mm']:g}, error its sigma x {r['panel_mm']:g}/{r['paper']['mm']:g}"
+                   + (f"; Geant4 for the same muons: {1000 * r['sim']['mpv']:,.1f}" if r["sim"] is not None else ""))
         elif p["kind"] == "lu176":
             sh = ", ".join(f"{g} {v:.1f}" for g, v in p["shifts"].items())
             src = (f"measured hump (central 8 x 8 crystals); E: Geant4 (stat {p['e_stat']:.1f}; shifts: {sh} keV; "
@@ -647,12 +646,14 @@ def plot_calibration(ctx, C, E, lu, lines=()):
         p = names["muon"][0]
         r = E.ref
         parts.append(f"muon peak: the most probable s of the {E.fit['n_all']} straight through-going muons (plot "
-                     f"lyso_mip_fit) against their most probable energy, {p['e']:,.0f} ± {p['e_err']:,.0f} keV: the "
-                     f"{r['paper']['mm']:g} mm LYSO block's measured {1000 * r['paper']['mev']:,.1f} keV (straight "
-                     f"through) × {r['panel_mm']:g}/{r['paper']['mm']:g} × {r['path_factor']:.3f} for the muons' "
-                     f"slanted paths (Geant4: {1000 * r['sim']['mpv']:,.0f} keV); its error, the paper's σ (the "
-                     "width of its peak) scaled the same way, is generous and also covers the thickness conversion "
-                     "(the most probable loss grows a little faster than the thickness: about 0.48 instead of 1/2)")
+                     f"lyso_mip_fit) against their most probable energy, {p['e']:,.0f} ± {p['e_err']:,.0f} keV: half "
+                     f"the {r['paper']['mm']:g} mm LYSO block's measured {1000 * r['paper']['mev']:,.1f} keV (cosmic "
+                     "muons on their own paths, like these)"
+                     + (f"; Geant4 gives {1000 * r['sim']['mpv']:,.0f} keV for the same muons" if r["sim"] is not None
+                        else "")
+                     + "; its error, half the paper's σ (the width of its peak), is generous and also covers the "
+                     "thickness conversion (the most probable loss grows a little faster than the thickness: about "
+                     "0.48 instead of 1/2)")
     if names["lu176"]:
         R = C.humps
         parts.append(f"Lu-176 shoulder and peak: the two humps of the central 8 × 8 crystals' own Lu-176 spectrum "

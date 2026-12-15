@@ -17,19 +17,14 @@ Events, like the data's straight through-going muons in muonic_xray.py:
     the bottom bar's point lies within --straight-cm (4 cm) of where that line meets its height (a straight track);
     energy in the panel (all its pixels, the first microsecond) above 0.1 MeV.
 Fit: muon_common.langaus_fit, the same Landau x Gauss fit (0.5 to 2 x the most frequent value) as muonic_xray.py's
-fit of the data; its Landau's most probable value is the reference. The same fit of each muon's energy x cos(zenith)
-(zenith from the top-middle line) gives the straight-down value, as a per-event angle correction would (0.2.0):
-path_factor = most probable value along the muons' own paths / straight down. muonic_xray.py's muon point (since
-0.9.0) is a measured straight-down value for 3 mm (the user's 6 mm LYSO paper, halved) times this path factor, since
-the data's muons are not angle-corrected.
+fit of the data; its Landau's most probable value is the reference.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 lyso_mip_sim.py                    # the folder of lyso_mip_sim.sh for setup three_layer_2026-12-10
     python3 lyso_mip_sim.py <simulation folder> --setup three_layer_2026-12-10
 Output:
     setups/simulation/<setup>_lyso_mip.toml   [lyso_mip] mpv_mev with its error, the fit's other numbers, the
-                                              straight-down mpv_straight_mev and path_factor (0.2.0), the events,
-                                              the simulation's folder and live time; muonic_xray.py reads it
+                                              events, the simulation's folder and live time; muonic_xray.py reads it
     <simulation folder>/analysis/lyso_mip_sim_summary.txt
     <simulation folder>/analysis/plots/lyso_mip_sim.png   the panel energy of the selected muons with the fit
 """
@@ -57,7 +52,7 @@ import muonic_xray as mx  # noqa: E402  (this folder: the reference's place, mip
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 
-VERSION = "0.2.0"
+VERSION = "0.1.0"
 SIM_ROOT = "/data/data/jiancheng/SJTU_TOFmeter-work/output/lyso_mip"
 SETUP = "three_layer_2026-12-10"
 SIM_Z_MIDDLE = 40.1         # cm: the simulation's middle TOF centre plane = z 0 of the DAQ_YY setups (x, y the same)
@@ -162,11 +157,11 @@ def plot(ctx, e, fit, setup_name, live_h):
     ctx.save(fig, "lyso_mip_sim")
 
 
-def write_reference(path, fit, straight, info):
+def write_reference(path, fit, info):
     lo, hi = fit["range"]
     text = (f"# LYSO muon (MIP) reference of setup {info['setup']} from simulation, for L3 muonic_xray's keV scale\n"
-            f"# (muonic_xray.py 0.9.0 sets the most probable LYSO signal of straight through-going muons to the\n"
-            f"# user's measured 6 mm LYSO value x 3/6 x path_factor, with 0 at 0; mpv_mev for comparison).\n"
+            f"# (muonic_xray.py sets the most probable LYSO signal of straight through-going muons to mpv_mev,\n"
+            f"# with 0 at 0).\n"
             f"# Made {info['made']} by L3/muonic_xray/lyso_mip_sim.py {VERSION} from {info['folder']}\n"
             f"# ({info['files']} files, {info['live_h']:.2f} h of EXPACS cosmic muons, Geant4 {info['geant4']}):\n"
             f"# {fit['n_all']} straight through-going muons with energy in the panel, {fit['n']} in the fit range.\n"
@@ -177,11 +172,6 @@ def write_reference(path, fit, straight, info):
             f"xi_mev = {fit['xi']:.5f}\n"
             f"sigma_mev = {fit['sigma']:.5f}\n"
             f"peak_mev = {fit['peak']:.5f}        # where the fitted curve is highest\n"
-            f"mpv_straight_mev = {straight['mpv']:.5f}    # the same fit of each muon's energy x cos(zenith): "
-            f"straight down\n"
-            f"mpv_straight_err_mev = {straight['mpv_err']:.5f}\n"
-            f"path_factor = {fit['mpv'] / straight['mpv']:.5f}         # mpv_mev / mpv_straight_mev: the muons' "
-            f"slanted paths\n"
             f"median_mev = {info['median']:.5f}\n"
             f"events = {fit['n_all']}\n"
             f"events_in_fit = {fit['n']}\n"
@@ -212,8 +202,7 @@ def main():
     setup = mc.load_setup(os.path.join(mc.SETUPS, f"{args.setup}.toml"))
     e, zen, live, files, counts = read(folder, lyso_box(setup), args.threshold, args.straight_cm)
     fit = mc.langaus_fit(e)
-    straight = mc.langaus_fit(e * np.cos(np.radians(zen)))      # each muon straight down (per-event angle correction)
-    if fit is None or straight is None:
+    if fit is None:
         sys.exit(f"ERROR: {len(e)} selected muons in {folder}: too few for the fit (run more jobs)")
     out = os.path.join(folder, "analysis")
     os.makedirs(out, exist_ok=True)
@@ -225,7 +214,7 @@ def main():
     plot(ctx, e, fit, setup.name, live_h)
     ref = mx.mip_path(setup.name)                   # where muonic_xray.py reads it
     os.makedirs(os.path.dirname(ref), exist_ok=True)
-    write_reference(ref, fit, straight, info)
+    write_reference(ref, fit, info)
     steps = [("kept by the simulation (energy in the panel, a middle-TOF hit)", counts["events"]),
              (f"one bar above {args.threshold:g} MeV in each of the three TOF stations", counts["three"]),
              ("  the top and middle bars are the primary muon's own", counts["own"]),
@@ -244,10 +233,6 @@ def main():
              f"probable value {fit['mpv']:.4f} +- {fit['mpv_err']:.4f} MeV, xi {fit['xi']:.4f} MeV, sigma "
              f"{fit['sigma']:.4f} MeV, peak of the curve {fit['peak']:.4f} MeV"
              + "".join(f"; {k} at its limit" for k in fit.get("limits", [])),
-             f"Straight down (each muon's energy x cos(zenith), the same fit): most probable value "
-             f"{straight['mpv']:.4f} +- {straight['mpv_err']:.4f} MeV; path factor (along the muons' own paths / "
-             f"straight down) {fit['mpv'] / straight['mpv']:.4f}"
-             + "".join(f"; {k} at its limit" for k in straight.get("limits", [])),
              "",
              f"Reference written: {ref}",
              f"Plot: {os.path.join(ctx.plots, 'lyso_mip_sim.png')}"]

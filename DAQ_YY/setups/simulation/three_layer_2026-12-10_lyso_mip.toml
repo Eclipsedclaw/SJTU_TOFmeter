@@ -1,7 +1,7 @@
 # LYSO muon (MIP) reference of setup three_layer_2026-12-10 from simulation, for L3 muonic_xray's keV scale
-# (muonic_xray.py 0.9.0 sets the most probable LYSO signal of straight through-going muons to the
-# user's measured 6 mm LYSO value x 3/6 x path_factor, with 0 at 0; mpv_mev for comparison).
-# Made 2026-12-15 19:09:28 by L3/muonic_xray/lyso_mip_sim.py 0.2.0 from /data/data/jiancheng/SJTU_TOFmeter-work/output/lyso_mip/three_layer_2026-12-10
+# (muonic_xray.py sets the most probable LYSO signal of straight through-going muons to mpv_mev,
+# with 0 at 0).
+# Made 2026-12-14 19:39:27 by L3/muonic_xray/lyso_mip_sim.py 0.1.0 from /data/data/jiancheng/SJTU_TOFmeter-work/output/lyso_mip/three_layer_2026-12-10
 # (7 files, 2.20 h of EXPACS cosmic muons, Geant4 geant4-11-02-patch-02):
 # 4896 straight through-going muons with energy in the panel, 4569 in the fit range.
 # Made by the script: do not edit by hand (run it again instead).
@@ -12,9 +12,6 @@ mpv_err_mev = 0.00729     # its statistical error
 xi_mev = 0.13950
 sigma_mev = 0.26058
 peak_mev = 2.69679        # where the fitted curve is highest
-mpv_straight_mev = 2.45265    # the same fit of each muon's energy x cos(zenith): straight down
-mpv_straight_err_mev = 0.00645
-path_factor = 1.05679         # mpv_mev / mpv_straight_mev: the muons' slanted paths
 median_mev = 2.83952
 events = 4896
 events_in_fit = 4569
@@ -24,5 +21,5 @@ straight_cm = 4.0
 live_time_h = 2.1999
 geant4 = "geant4-11-02-patch-02"
 simulation = "/data/data/jiancheng/SJTU_TOFmeter-work/output/lyso_mip/three_layer_2026-12-10"
-made = "2026-12-15 19:09:28"
-script = "lyso_mip_sim.py 0.2.0"
+made = "2026-12-14 19:39:27"
+script = "lyso_mip_sim.py 0.1.0"

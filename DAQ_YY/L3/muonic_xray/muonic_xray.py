@@ -33,13 +33,13 @@ X-ray range (../lyso_energy/lyso_energy.py: its lyso_calibration.json of these r
 this one, else the mean of the runs' own); the same k for every crystal (no crystal gains). --scale muon, or without
 a Lu-176 scale: the muon-peak scale (0.4.0-0.8.1), E = k x s through 0 and the muon peak, the most probable s of the
 straight through-going muons (Landau x Gauss fit, muon_common.langaus_fit, 0.5 to 2 x the most frequent s) set to the
-muon peak's energy. That energy is measured (since 0.9.0, the user's choice 2026-12-15; 0.4.0-0.8.1: Geant4's): the
-user's 6 mm LYSO block, 4862.4 keV straight through after its per-event angle correction (MIP_PAPER), x 3/6 for the
-panel's 3 mm crystals, x the path factor of the same muons in Geant4 (most probable energy along their own paths /
-straight down; setups/simulation/<setup>_lyso_mip.toml of lyso_mip_sim.py 0.2.0, from
-../../../simulation/scripts/lyso_mip_sim.sh), since the data's muons are not angle-corrected; its error: the paper's
-sigma 262.4 keV (the width of its peak, not the error of its position) scaled the same way. Geant4's own value is
-shown for comparison. Without either scale the spectra stay in ADC x ns.
+muon peak's energy. That energy is measured (since 0.9.0, the user's choice 2026-12-15; 0.4.0-0.8.1: Geant4's): half
+the muon peak of the user's 6 mm LYSO block, 4862.4 keV (MIP_PAPER: cosmic muons on their own slanted paths, like
+these; the paper's track correction moved it by +1.2 % only), for the panel's 3 mm crystals (0.9.1; 0.9.0 also
+multiplied it by a Geant4 path factor, 1.057); its error: half the paper's sigma 262.4 keV (the width of its peak,
+not the error of its position). Geant4's value for the same muons (setups/simulation/<setup>_lyso_mip.toml, made by
+lyso_mip_sim.py from ../../../simulation/scripts/lyso_mip_sim.sh) is shown for comparison. Without either scale the
+spectra stay in ADC x ns.
     straight through-going   kept tracks ('clean') whose line crosses the LYSO panel, with a prompt LYSO event of
                              four clean corners, one particle in the bottom layer, and its point on the line through
                              the top and middle points: within 3 sigma in x and in y (the point's error and the
@@ -122,13 +122,13 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
 MIP_SUFFIX = "_lyso_mip.toml"   # lyso_mip_sim.py; a subfolder: every *.toml in setups/ itself is a setup file)
 MIP_PAPER = {"mev": 4.8624, "sigma_mev": 0.2624, "mm": 6.0,          # the muon peak of the user's 6 mm LYSO block,
-             "what": "Sun 2026, JINST 21 P11038, table 2, CH0"}       # straight through; sigma: the peak's width
+             "what": "Sun 2026, JINST 21 P11038, table 2, CH0"}       # after its track correction; sigma: width
 PANEL_MM = 3.0                  # the panel's crystals (the user, 2026-12-15)
 MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
 STEPS_ADC = (10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3)   # bin widths to choose from (ADC x ns)
@@ -228,9 +228,8 @@ def short(path):
 
 
 def read_reference(info):
-    """The simulated muon peak of the setup (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py), along the
-    muons' own paths and straight down (0.2.0), and their ratio path_factor (NaN before 0.2.0): (dict, "") or
-    (None, why)."""
+    """The simulated muon peak of the setup (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py): (dict, "")
+    or (None, why)."""
     path = mip_path(info.get("setup"))
     name = short(path)
     if not info.get("setup") or not os.path.isfile(path):
@@ -241,9 +240,6 @@ def read_reference(info):
         with open(path, "rb") as f:
             d = mc.tomllib.load(f)["lyso_mip"]
         ref = {"mpv": float(d["mpv_mev"]), "mpv_err": float(d.get("mpv_err_mev", "nan")),
-               "straight": float(d.get("mpv_straight_mev", "nan")),
-               "straight_err": float(d.get("mpv_straight_err_mev", "nan")),
-               "path_factor": float(d.get("path_factor", "nan")),
                "events": int(d.get("events", 0)), "live_h": float(d.get("live_time_h", "nan")),
                "geant4": str(d.get("geant4", "?")), "script": str(d.get("script", "?")), "path": path}
     except (OSError, KeyError, TypeError, ValueError, mc.tomllib.TOMLDecodeError) as err:
@@ -254,27 +250,21 @@ def read_reference(info):
 
 
 def muon_reference(info):
-    """The muon peak's energy (MeV) for the data's straight through-going muons: MIP_PAPER (measured, straight
-    through) x PANEL_MM / its thickness x Geant4's path factor of the same muons (the data are not angle-corrected);
-    error: the paper's sigma (its peak's width) scaled the same way. (dict, "") or (None, why); dict["sim"]: Geant4's
-    own values, for comparison."""
-    sim, why = read_reference(info)
-    if sim is None:
-        return None, why
-    pf = sim["path_factor"]
-    if not pf > 0:
-        return None, f"{short(sim['path'])} has no path_factor (run lyso_mip_sim.py 0.2.0 or later)"
+    """The muon peak's energy (MeV) for the data's straight through-going muons: MIP_PAPER x PANEL_MM / its
+    thickness (the user's choice: the paper's cosmic muons cross at their own angles, like these); error: the paper's
+    sigma (its peak's width) scaled the same way. (dict, ""); dict["sim"]: Geant4's value for the same muons (None
+    without one), for comparison."""
     f = PANEL_MM / MIP_PAPER["mm"]
-    return {"mpv": MIP_PAPER["mev"] * f * pf, "mpv_err": MIP_PAPER["sigma_mev"] * f * pf,
-            "straight": MIP_PAPER["mev"] * f, "path_factor": pf, "paper": MIP_PAPER, "panel_mm": PANEL_MM,
-            "sim": sim, "path": sim["path"]}, ""
+    sim = read_reference(info)[0]
+    return {"mpv": MIP_PAPER["mev"] * f, "mpv_err": MIP_PAPER["sigma_mev"] * f, "paper": MIP_PAPER,
+            "panel_mm": PANEL_MM, "sim": sim, "path": sim["path"] if sim is not None else None}, ""
 
 
 def ref_text(r):
     """How the muon peak's energy is made, for the plots' notes."""
     p = r["paper"]
-    return (f"the {p['mm']:g} mm LYSO block's measured {1000 * p['mev']:,.1f} keV (straight through) × "
-            f"{r['panel_mm']:g}/{p['mm']:g} × {r['path_factor']:.3f} for the muons' slanted paths")
+    return (f"the {p['mm']:g} mm LYSO block's measured {1000 * p['mev']:,.1f} keV (cosmic muons on their own paths, "
+            f"like these) × {r['panel_mm']:g}/{p['mm']:g}")
 
 
 def read_spots(info):
@@ -499,8 +489,8 @@ def straight_sample(T, info):
 
 def energy_scale(T, info, lus, choice="lu176"):
     """The keV scales. The muon-peak scale E = k_mip x s through 0 and the muon peak, k_mip = the muon peak's energy
-    (muon_reference) / its measured s (E.mip_ok; E.why_mip says why not: no setup's simulated peak, too few straight
-    through-going muons). The spectra's scale E.k: the Lu-176 scale of L3 lyso_energy (lus = read_lu176's (dict,
+    (muon_reference) / its measured s (E.mip_ok; E.why_mip says why not: no straight through-going sample, too few of
+    them for the fit). The spectra's scale E.k: the Lu-176 scale of L3 lyso_energy (lus = read_lu176's (dict,
     why)) through 0, or with choice 'muon' (or without the Lu-176 scale) the muon-peak one; E.kind 'lu176' or 'muon',
     E.ok: the spectra are in keV (else E.why)."""
     nan = float("nan")
@@ -512,12 +502,10 @@ def energy_scale(T, info, lus, choice="lu176"):
     else:
         s = T["lyso_q"][E.straight]
         E.fit = mc.langaus_fit(s)
-        E.ref, why = muon_reference(info)
+        E.ref = muon_reference(info)[0]
         if E.fit is None:
             E.why_mip = (f"{len(s)} straight through-going muon{'s' if len(s) != 1 else ''}: too few for the muon "
                          "peak's fit (20 or more, 15 of them near the peak)")
-        elif E.ref is None:
-            E.why_mip = why
         else:
             E.k_mip = 1000.0 * E.ref["mpv"] / E.fit["mpv"]
             E.k_mip_err = E.k_mip * math.hypot(E.fit["mpv_err"] / E.fit["mpv"], E.ref["mpv_err"] / E.ref["mpv"])
@@ -568,9 +556,9 @@ def peak_label(E):
     if not E.ok:
         return f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"
     if E.kind == "muon":
-        return f"muon peak, set to {peak:,.0f} keV (6 mm measurement, converted)"
+        return f"muon peak, set to {peak:,.0f} keV (half the 6 mm measurement)"
     return (f"muon peak: {peak:,.0f} keV on this scale"
-            + (f" (6 mm measurement, converted: {1000 * E.ref['mpv']:,.0f})" if E.ref is not None else ""))
+            + (f" (half the 6 mm measurement: {1000 * E.ref['mpv']:,.0f})" if E.ref is not None else ""))
 
 
 def bins_for(values, E):
@@ -723,10 +711,10 @@ def plot_mip(ctx, T, E, info):
     if E.mip_ok:
         g = E.ref["sim"]
         cap += (f"Muon-peak keV scale E = k × s: this most probable s set to the muons' most probable energy, "
-                f"{E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV: {ref_text(E.ref)} (Geant4: {g['mpv']:.3f} MeV "
-                f"along their own paths, {g['straight']:.3f} straight down); the error is the paper's σ "
-                f"({MIP_PAPER['sigma_mev']:.3f} MeV, the width of its peak) scaled the same way; with 0 at 0: "
-                f"k = {ktext(E.k_mip, E.k_mip_err)}")
+                f"{E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV: {ref_text(E.ref)}"
+                + (f" (Geant4 for the same muons: {g['mpv']:.3f} MeV)" if g is not None else "")
+                + f"; the error is the paper's σ ({MIP_PAPER['sigma_mev']:.3f} MeV, the width of its peak) scaled "
+                f"the same way; with 0 at 0: k = {ktext(E.k_mip, E.k_mip_err)}")
         if E.lu is not None:
             ratio, nsig, e_lu = gap(E, E.lu)
             cap += (f", {100 * (ratio - 1):+.1f} % from the Lu-176 scale ({abs(nsig):.1f} σ apart: at this s the "
@@ -1021,12 +1009,12 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
     if E.ref is not None:
         r, g, p = E.ref, E.ref["sim"], MIP_PAPER
         say(f"  muon peak energy: {r['mpv']:.4f} +- {r['mpv_err']:.4f} MeV = the {p['mm']:g} mm LYSO block's measured "
-            f"{p['mev']:.4f} MeV ({p['what']}: straight through, after its per-event angle correction) x "
-            f"{PANEL_MM:g}/{p['mm']:g} x path factor {r['path_factor']:.4f} (Geant4: the muons' slanted paths); error: "
-            f"its sigma {p['sigma_mev']:.4f} MeV (the width of its peak) scaled the same way")
-        say(f"  Geant4 for comparison: {g['mpv']:.4f} +- {g['mpv_err']:.4f} MeV along the muons' own paths, "
-            f"{g['straight']:.4f} +- {g['straight_err']:.4f} MeV straight down ({short(g['path'])}, {g['events']} "
-            f"muons, {g['live_h']:.2f} h of cosmic muons, Geant4 {g['geant4']}, {g['script']})")
+            f"{p['mev']:.4f} MeV ({p['what']}, after its track correction) x {PANEL_MM:g}/{p['mm']:g}; error: its "
+            f"sigma {p['sigma_mev']:.4f} MeV (the width of its peak) x {PANEL_MM:g}/{p['mm']:g}")
+        if g is not None:
+            say(f"  Geant4 for comparison: {g['mpv']:.4f} +- {g['mpv_err']:.4f} MeV for the same muons "
+                f"({short(g['path'])}, {g['events']} muons, {g['live_h']:.2f} h of cosmic muons, Geant4 {g['geant4']}, "
+                f"{g['script']})")
     if E.mip_ok:
         say(f"  muon-peak scale: k = {E.k_mip:.4e} +- {E.k_mip_err:.1e} keV per ADC x ns (mostly the energy's error)"
             + ("; muon peak / Lu-176 = {:.3f} ({:.1f} sigma apart)".format(*gap(E, lu)[:2]) if lu is not None else ""))

@@ -41,17 +41,16 @@ and a prompt LYSO event with four clean corners. A Landau × Gauss fit (`muon_co
 likelihood, 0.5 to 2 × the most frequent s, where saturated corners do not yet thin the tail) gives their most
 probable s (`plots/lyso_mip_fit`; the Landau's most probable value, not the top of the fitted curve). Its energy is
 measured (since 0.9.0, the user's choice 2026-12-15; until 0.8.1 Geant4's): the user's 6 mm LYSO block (Sun 2026,
-JINST 21 P11038, table 2, CH0) has its muon peak at 4862.4 keV after a per-event angle correction, i.e. for muons
-going straight through; × 3/6 for the panel's 3 mm crystals gives 2431.2 keV; × 1.0568 because our muons are not
-angle-corrected and cross the crystals at a slant gives 2569 keV. The path factor 1.0568 is the most probable energy
-of the same simulated muons along their own paths over straight down (2.592 / 2.453 MeV, each muon's energy × cos of
-its zenith angle), from [`lyso_mip_sim.py`](lyso_mip_sim.py) 0.2.0, which fits the muons that
-[`../../../simulation/scripts/lyso_mip_sim.sh`](../../../simulation/scripts/lyso_mip_sim.sh) sends through the
-setup and writes `setups/simulation/<setup>_lyso_mip.toml` (three_layer_2026-12-10: 4896 simulated muons, 2.2 h).
-The energy's error is the paper's σ = 262.4 keV scaled the same way (139 keV): that σ is the width of the paper's
-muon peak, not the error of its position, so the error is generous; it also covers the thickness conversion (the most
-probable loss grows a little faster than the thickness: the Landau formula gives 0.48 instead of 1/2). Geant4's own
-value is shown for comparison (summary, `lyso_mip_fit`, `energy_calibration`).
+JINST 21 P11038, table 2, CH0) has its muon peak at 4862.4 keV for cosmic muons crossing at their own angles, like
+ours (the paper's track correction changed it by only +1.2 %, from 4802.6 keV); half of it, 2431.2 keV, for the
+panel's 3 mm crystals, with no other factor (0.9.1; 0.9.0 also multiplied it by a Geant4 path factor, 1.057). The
+energy's error is half the paper's σ = 262.4 keV (131.2 keV): that σ is the width of the paper's muon peak, not the
+error of its position, so the error is generous; it also covers the thickness conversion (the most probable loss
+grows a little faster than the thickness: the Landau formula gives 0.48 instead of 1/2). Geant4's value for the same
+muons is shown for comparison (summary, `lyso_mip_fit`, `energy_calibration`): [`lyso_mip_sim.py`](lyso_mip_sim.py)
+fits the muons that [`../../../simulation/scripts/lyso_mip_sim.sh`](../../../simulation/scripts/lyso_mip_sim.sh)
+sends through the setup and writes `setups/simulation/<setup>_lyso_mip.toml` (three_layer_2026-12-10: 2592 keV, 4896
+simulated muons, 2.2 h).
 
 **Calibration points and the line (0.9.0).** [`energy_points.py`](energy_points.py) (imported here, not run by
 itself) draws `plots/energy_calibration`: each point is a measured s and the energy E it stands for, both with errors.

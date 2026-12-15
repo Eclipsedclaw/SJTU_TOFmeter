@@ -27,18 +27,28 @@ Selection, with L2 muonic's flags:
                       without four clean corners), on the crystal spots of the setup's ID map
 Expected by chance: L2's LYSO event rate x the prompt window x the candidates (Lu-176 in the crystals).
 
-Energy, preliminary (the user's choice, 2026-12-14): E = k x s, a straight line through 0 and the muon peak, the same
-for every crystal (no crystal gains, no Lu-176). The muon peak: the most probable s of the straight through-going
-muons, from a Landau x Gauss fit (muon_common.langaus_fit, 0.5 to 2 x the most frequent s); k sets it to the most
-probable energy the same muons leave in the panel in Geant4 (setups/simulation/<setup>_lyso_mip.toml, made by
-lyso_mip_sim.py from ../../../simulation/scripts/lyso_mip_sim.sh; known muon values only from simulation). Without
-that file, or with fewer than 20 such muons, the spectra stay in ADC x ns.
+Energy (since 0.9.0, the user's choice 2026-12-15): the spectra use the Lu-176 scale of L3 lyso_energy, E = k x s
+through 0 with k from the panel's own Lu-176 spectrum fitted with Geant4's Lu-176 decays at 150-1000 keV, nearest the
+X-ray range (../lyso_energy/lyso_energy.py: its lyso_calibration.json of these runs together, in the L3 folder beside
+this one, else the mean of the runs' own); the same k for every crystal (no crystal gains). --scale muon, or without
+a Lu-176 scale: the muon-peak scale (0.4.0-0.8.1), E = k x s through 0 and the muon peak, the most probable s of the
+straight through-going muons (Landau x Gauss fit, muon_common.langaus_fit, 0.5 to 2 x the most frequent s) set to the
+muon peak's energy. That energy is measured (since 0.9.0, the user's choice 2026-12-15; 0.4.0-0.8.1: Geant4's): the
+user's 6 mm LYSO block, 4862.4 keV straight through after its per-event angle correction (MIP_PAPER), x 3/6 for the
+panel's 3 mm crystals, x the path factor of the same muons in Geant4 (most probable energy along their own paths /
+straight down; setups/simulation/<setup>_lyso_mip.toml of lyso_mip_sim.py 0.2.0, from
+../../../simulation/scripts/lyso_mip_sim.sh), since the data's muons are not angle-corrected; its error: the paper's
+sigma 262.4 keV (the width of its peak, not the error of its position) scaled the same way. Geant4's own value is
+shown for comparison. Without either scale the spectra stay in ADC x ns.
     straight through-going   kept tracks ('clean') whose line crosses the LYSO panel, with a prompt LYSO event of
                              four clean corners, one particle in the bottom layer, and its point on the line through
                              the top and middle points: within 3 sigma in x and in y (the point's error and the
                              line's there added; across a paddle its width / sqrt 12)
-For comparison only (plot energy_calibration): the Lu-176 scale of L3 lyso_energy (../lyso_energy/lyso_energy.py: its
-lyso_calibration.json of these runs together, in the L3 folder beside this one, else the mean of the runs' own).
+Calibration points (energy_points.py; plots energy_calibration, lu176_humps): the muon peak (measured s, the energy
+above), the shoulder and the peak of the central crystals' Lu-176 spectrum (measured s, the energy where Geant4's
+Lu-176 decays made to look like the data have the same humps) and the source lines of setups/<setup>_lyso_sources.csv
+(when it exists), each with its errors; a straight line E = a + b x s fitted through them with the errors of both
+axes, reported with chi2/ndf and R^2 (shown and reported; the spectra keep the Lu-176 scale).
 The panel's own spectrum (every complete LYSO event, mostly Lu-176) is added up run after run from each run's
 LYSO/pqrs/partial_events.npz (pqrs_area.py; only its sum spectra read) and drawn in keV.
 
@@ -46,18 +56,23 @@ Usage (ROOT's environment, /usr/bin/python3):
     python3 muonic_xray.py --multi 102-107
     python3 muonic_xray.py /data/data/jiancheng/DAQ_yy_data/raw/run00105
     python3 muonic_xray.py /data/data/jiancheng/DAQ_yy_data/combined/run00102-00107/L2/muonic
+    --scale lu176 (default) | muon: the spectra's keV scale
 Needs L2 muonic's results of the same runs, made by muonic_select.py 0.3.2 or later on LYSO events of
 pqrs_area.py 1.1.0 or later.
 Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/muonic_xray; one run: runNNNNN/L3/muonic_xray; an L2 muonic
 folder given: the L3/muonic_xray beside its L2; or --out):
     muonic_xray_summary.txt   the selection step by step, the LYSO's live share, the chance expectation, the keV
-                              scale, the events
-    stop_lyso_events.csv      every candidate with a prompt LYSO event (with its energy_kev and its bottom hits)
-    plots/ (one plot per file; the spectra in keV, or in ADC x ns without the keV scale):
+                              scales, the calibration points and the line, the events
+    stop_lyso_events.csv      every candidate with a prompt LYSO event (with its energy_kev on the spectra's scale,
+                              energy_kev_line on the fitted line, and its bottom hits)
+    plots/ (one plot per file; the spectra in keV, or in ADC x ns without a keV scale):
         lyso_mip_fit                     s of the straight through-going muons with the Landau x Gauss fit: the
-                                         muon peak of the keV scale
-        energy_calibration               E against s: the line through 0 and the muon peak, its +-1 sigma band, and
-                                         the Lu-176 scale for comparison (only with the keV scale, as the next two)
+                                         muon peak (a calibration point; the muon-peak scale)
+        energy_calibration               the calibration points, E against s with their error bars, the straight
+                                         line fitted through them (+-1 sigma band), the Lu-176 and the muon-peak
+                                         scales for comparison; below, each point minus the line
+        lu176_humps                      the central crystals' measured Lu-176 spectrum and Geant4's made to look
+                                         like it, each with its two hump Gaussians: the Lu-176 points
         lyso_sum_spectrum                the panel's sum spectrum of every complete event in keV, en_min .. en_max
                                          (pqrs_area.py's LYSO/pqrs/sum_spectrum, there in ADC x ns); two Gaussians
                                          fitted to its Lu-176 humps (shoulder and peak), and Lu-176's onsets 290,
@@ -92,8 +107,6 @@ import re
 import sys
 
 import numpy as np
-from scipy.optimize import curve_fit
-from scipy.signal import savgol_filter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "common")))
@@ -105,11 +118,18 @@ matplotlib.use("Agg")
 import matplotlib.patheffects as patheffects  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.8.1"
+sys.path.insert(0, HERE)
+import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
+from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
+
+VERSION = "0.9.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
 MIP_SUFFIX = "_lyso_mip.toml"   # lyso_mip_sim.py; a subfolder: every *.toml in setups/ itself is a setup file)
+MIP_PAPER = {"mev": 4.8624, "sigma_mev": 0.2624, "mm": 6.0,          # the muon peak of the user's 6 mm LYSO block,
+             "what": "Sun 2026, JINST 21 P11038, table 2, CH0"}       # straight through; sigma: the peak's width
+PANEL_MM = 3.0                  # the panel's crystals (the user, 2026-12-15)
 MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
 STEPS_ADC = (10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3)   # bin widths to choose from (ADC x ns)
 STEPS_KEV = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)   # the same in keV
@@ -130,8 +150,7 @@ LU_ONSETS = ((290.0, "the 307 keV γ escaped: 88 + 202 keV kept"),    # keV: whe
              (395.0, "the 202 keV γ escaped: 88 + 307 keV kept"),    # (its electron, 0-596 keV, adds on top)
              (597.0, "all three γ kept: 88 + 202 + 307 keV"))
 LU_GAMMA = 307.0                # keV: the gamma between the first and the last onset (597 - 290)
-HUMP_VARIATIONS = ((100.0, 0.6), (70.0, 0.6), (140.0, 0.6), (100.0, 0.4), (100.0, 0.8))   # lyso_sum_spectrum's hump
-HUMP_MIN_EVENTS = 2000          # fit: (smoothing keV, range r) nominal, then for syst; at least this many events
+SCALES = ("lu176", "muon")      # --scale: the spectra's keV scale (the user, 2026-12-15: the Lu-176 one)
 LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
@@ -209,8 +228,9 @@ def short(path):
 
 
 def read_reference(info):
-    """The simulated muon peak of the setup (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py): (dict, "")
-    or (None, why)."""
+    """The simulated muon peak of the setup (setups/simulation/<setup>_lyso_mip.toml, lyso_mip_sim.py), along the
+    muons' own paths and straight down (0.2.0), and their ratio path_factor (NaN before 0.2.0): (dict, "") or
+    (None, why)."""
     path = mip_path(info.get("setup"))
     name = short(path)
     if not info.get("setup") or not os.path.isfile(path):
@@ -221,6 +241,9 @@ def read_reference(info):
         with open(path, "rb") as f:
             d = mc.tomllib.load(f)["lyso_mip"]
         ref = {"mpv": float(d["mpv_mev"]), "mpv_err": float(d.get("mpv_err_mev", "nan")),
+               "straight": float(d.get("mpv_straight_mev", "nan")),
+               "straight_err": float(d.get("mpv_straight_err_mev", "nan")),
+               "path_factor": float(d.get("path_factor", "nan")),
                "events": int(d.get("events", 0)), "live_h": float(d.get("live_time_h", "nan")),
                "geant4": str(d.get("geant4", "?")), "script": str(d.get("script", "?")), "path": path}
     except (OSError, KeyError, TypeError, ValueError, mc.tomllib.TOMLDecodeError) as err:
@@ -228,6 +251,30 @@ def read_reference(info):
     if not ref["mpv"] > 0:
         return None, f"{name}: mpv_mev must be above 0"
     return ref, ""
+
+
+def muon_reference(info):
+    """The muon peak's energy (MeV) for the data's straight through-going muons: MIP_PAPER (measured, straight
+    through) x PANEL_MM / its thickness x Geant4's path factor of the same muons (the data are not angle-corrected);
+    error: the paper's sigma (its peak's width) scaled the same way. (dict, "") or (None, why); dict["sim"]: Geant4's
+    own values, for comparison."""
+    sim, why = read_reference(info)
+    if sim is None:
+        return None, why
+    pf = sim["path_factor"]
+    if not pf > 0:
+        return None, f"{short(sim['path'])} has no path_factor (run lyso_mip_sim.py 0.2.0 or later)"
+    f = PANEL_MM / MIP_PAPER["mm"]
+    return {"mpv": MIP_PAPER["mev"] * f * pf, "mpv_err": MIP_PAPER["sigma_mev"] * f * pf,
+            "straight": MIP_PAPER["mev"] * f, "path_factor": pf, "paper": MIP_PAPER, "panel_mm": PANEL_MM,
+            "sim": sim, "path": sim["path"]}, ""
+
+
+def ref_text(r):
+    """How the muon peak's energy is made, for the plots' notes."""
+    p = r["paper"]
+    return (f"the {p['mm']:g} mm LYSO block's measured {1000 * p['mev']:,.1f} keV (straight through) × "
+            f"{r['panel_mm']:g}/{p['mm']:g} × {r['path_factor']:.3f} for the muons' slanted paths")
 
 
 def read_spots(info):
@@ -308,9 +355,10 @@ def read_sums(info):
 
 
 def read_lu176(out, info):
-    """The Lu-176 scale of L3 lyso_energy (lyso_calibration.json), for comparison only: of these runs together (in
-    the L3 folder beside this step's), else the mean of the runs' own (k, and its error: statistical and systematic,
-    the latter shared, so the mean of theirs). (dict, "") or (None, why)."""
+    """The Lu-176 scale of L3 lyso_energy (lyso_calibration.json): of these runs together (in the L3 folder beside
+    this step's), else the mean of the runs' own (k, and its error: statistical and systematic, the latter shared, so
+    the mean of theirs); with one file also its path and contents (the Lu-176 calibration points need them).
+    (dict, "") or (None, why)."""
     own = os.path.join(os.path.dirname(out), LU_FILE)
     paths = [own] if os.path.isfile(own) else [
         p for p in (os.path.join(mc.level_dir(mc.current_path(r), "L3"), LU_FILE) for r in info.get("runs") or [])
@@ -327,20 +375,22 @@ def read_lu176(out, info):
             print(f"  {p}: cannot be read ({e}), left out")
             continue
         if k > 0 and math.isfinite(k):
-            got.append((k, err, e_range, d))
+            got.append((k, err, e_range, d, p))
     if not got:
         return None, (f"no L3/{LU_FILE.replace(os.sep, '/')} of these runs or of one of them (made by "
                       "../lyso_energy/lyso_energy.py)" if not paths else f"none usable in {', '.join(paths)}")
     return {"k": float(np.mean([g[0] for g in got])), "err": float(np.mean([g[1] for g in got])),
             "e_range": got[0][2], "files": len(got), "script": str(got[0][3].get("script", "lyso_energy.py")),
             "runs": runs_text([r for g in got for r in g[3].get("runs") or []]),
-            "created": max(str(g[3].get("created", "?"))[:10] for g in got)}, ""
+            "created": max(str(g[3].get("created", "?"))[:10] for g in got),
+            "path": got[0][4] if len(got) == 1 else None, "json": got[0][3] if len(got) == 1 else None}, ""
 
 
 def gap(E, lu):
     """The muon-peak scale against the Lu-176 one: (ratio, how many sigma apart, Lu-176's energy at the muon
     peak's s in keV)."""
-    return E.k / lu["k"], (E.k - lu["k"]) / math.hypot(E.k_err, lu["err"]), lu["k"] * E.fit["mpv"]
+    return (E.k_mip / lu["k"], (E.k_mip - lu["k"]) / math.hypot(E.k_mip_err, lu["err"]),
+            lu["k"] * E.fit["mpv"])
 
 
 # ---- the numbers ----
@@ -447,26 +497,41 @@ def straight_sample(T, info):
     return one & on, [(text, int(m.sum())) for text, m in steps]
 
 
-def energy_scale(T, info):
-    """The preliminary keV scale E = k x s: a line through 0 and the muon peak, k = the simulated muon peak / the
-    measured one. E.ok is False, and E.why says why, without the setup's simulated peak or with too few straight
-    through-going muons."""
-    E = argparse.Namespace(k=float("nan"), k_err=float("nan"), fit=None, ref=None, why="", steps=[])
+def energy_scale(T, info, lus, choice="lu176"):
+    """The keV scales. The muon-peak scale E = k_mip x s through 0 and the muon peak, k_mip = the muon peak's energy
+    (muon_reference) / its measured s (E.mip_ok; E.why_mip says why not: no setup's simulated peak, too few straight
+    through-going muons). The spectra's scale E.k: the Lu-176 scale of L3 lyso_energy (lus = read_lu176's (dict,
+    why)) through 0, or with choice 'muon' (or without the Lu-176 scale) the muon-peak one; E.kind 'lu176' or 'muon',
+    E.ok: the spectra are in keV (else E.why)."""
+    nan = float("nan")
+    E = argparse.Namespace(k=nan, k_err=nan, k_mip=nan, k_mip_err=nan, fit=None, ref=None, why="", why_mip="",
+                           steps=[], kind=None, lu=lus[0], note="")
     E.straight, E.steps = straight_sample(T, info)
     if E.straight is None:
-        E.why, E.steps, E.straight = E.steps, [], np.zeros(len(T["run"]), dtype=bool)
+        E.why_mip, E.steps, E.straight = E.steps, [], np.zeros(len(T["run"]), dtype=bool)
     else:
         s = T["lyso_q"][E.straight]
         E.fit = mc.langaus_fit(s)
-        E.ref, why = read_reference(info)
+        E.ref, why = muon_reference(info)
         if E.fit is None:
-            E.why = (f"{len(s)} straight through-going muon{'s' if len(s) != 1 else ''}: too few for the muon "
-                     "peak's fit (20 or more, 15 of them near the peak)")
+            E.why_mip = (f"{len(s)} straight through-going muon{'s' if len(s) != 1 else ''}: too few for the muon "
+                         "peak's fit (20 or more, 15 of them near the peak)")
         elif E.ref is None:
-            E.why = why
+            E.why_mip = why
         else:
-            E.k = 1000.0 * E.ref["mpv"] / E.fit["mpv"]
-            E.k_err = E.k * math.hypot(E.fit["mpv_err"] / E.fit["mpv"], E.ref["mpv_err"] / E.ref["mpv"])
+            E.k_mip = 1000.0 * E.ref["mpv"] / E.fit["mpv"]
+            E.k_mip_err = E.k_mip * math.hypot(E.fit["mpv_err"] / E.fit["mpv"], E.ref["mpv_err"] / E.ref["mpv"])
+    E.mip_ok = bool(np.isfinite(E.k_mip))
+    lu, why_lu = lus
+    if choice == "lu176" and lu is not None:
+        E.k, E.k_err, E.kind = lu["k"], lu["err"], "lu176"
+    elif E.mip_ok:
+        E.k, E.k_err, E.kind = E.k_mip, E.k_mip_err, "muon"
+        if choice == "lu176":
+            E.note = f"no Lu-176 scale ({why_lu}): the muon peak's instead"
+    else:
+        E.why = (f"no Lu-176 scale ({why_lu}) and no muon-peak scale ({E.why_mip})" if choice == "lu176" or
+                 lu is None else f"no muon-peak scale ({E.why_mip})")
     E.ok = bool(np.isfinite(E.k))
     return E
 
@@ -492,8 +557,20 @@ def ktext(k, err=None):
 
 
 def muon_peak(E):
-    """The muon peak in the spectra's unit (with the keV scale: the simulated peak); NaN without the fit."""
+    """Where the muon peak lies in the spectra's unit (on the muon-peak scale: at its reference energy); NaN without
+    its fit."""
     return E.fit["mpv"] * unit(E)[0] if E.fit is not None else float("nan")
+
+
+def peak_label(E):
+    """The muon peak's legend entry."""
+    peak = muon_peak(E)
+    if not E.ok:
+        return f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"
+    if E.kind == "muon":
+        return f"muon peak, set to {peak:,.0f} keV (6 mm measurement, converted)"
+    return (f"muon peak: {peak:,.0f} keV on this scale"
+            + (f" (6 mm measurement, converted: {1000 * E.ref['mpv']:,.0f})" if E.ref is not None else ""))
 
 
 def bins_for(values, E):
@@ -509,97 +586,17 @@ def scale_text(E):
     """The keV scale for the plots' notes."""
     if not E.ok:
         return f"s as measured (ADC × ns), no keV: {E.why}."
+    if E.kind == "lu176":
+        lu = E.lu
+        return (f"Energy E = k × s with the Lu-176 scale of L3 lyso_energy ({lu['runs']}): the panel's own Lu-176 "
+                f"fitted with Geant4's Lu-176 decays at {lu['e_range'][0]:.0f}–{lu['e_range'][1]:.0f} keV, k = "
+                f"{ktext(E.k, E.k_err)} through 0, the same for every crystal (no crystal gains); preliminary, "
+                "the calibration points in plot energy_calibration.")
     return (f"Energy E = k × s, preliminary: a line through 0 and the muon peak, the most probable s of the "
             f"{E.fit['n_all']} straight through-going muons ({E.fit['mpv']:,.0f} ADC × ns, plot lyso_mip_fit) set to "
-            f"the simulated {1000 * E.ref['mpv']:,.0f} keV (Geant4, {short(E.ref['path'])}): k = "
-            f"{ktext(E.k, E.k_err)}, the same for every crystal (no crystal "
-            "gains).")
-
-
-def two_gauss(x, a1, m1, s1, a2, m2, s2):
-    return a1 * np.exp(-0.5 * ((x - m1) / s1) ** 2) + a2 * np.exp(-0.5 * ((x - m2) / s2) ** 2)
-
-
-def hump_seeds(x, y, smooth):
-    """Where the two Lu-176 humps are: the top of the spectrum smoothed over `smooth` keV (Savitzky-Golay, cubic)
-    and the place where it bends down most (its second derivative's deepest dip, where the spectrum is above 30 % of
-    the top) that is parted from the top by a stretch bending up (a shoulder, or a second hump).
-    ((lower, upper) keV, "") or (None, why)."""
-    n = max(5, int(round(smooth / (x[1] - x[0]))) | 1)
-    if len(y) < n + 4:
-        return None, f"{len(y)} bins: too few to smooth over {smooth:.0f} keV"
-    ys, d2 = savgol_filter(y, n, 3), savgol_filter(y, n, 3, deriv=2)
-    top = int(np.argmax(ys))
-    lo, hi = top, top
-    while lo > 0 and ys[lo - 1] >= 0.3 * ys[top]:
-        lo -= 1
-    while hi < len(y) - 1 and ys[hi + 1] >= 0.3 * ys[top]:
-        hi += 1
-    if lo == 0 or hi == len(y) - 1:
-        return None, (f"the spectrum stays above 30 % of its top up to the {'lower' if lo == 0 else 'upper'} end of "
-                      "the range: no humps to fit")
-    dips = [i for i in range(1, len(y) - 1) if ys[i] >= 0.3 * ys[top] and d2[i] < 0 and d2[i] <= d2[i - 1]
-            and d2[i] <= d2[i + 1] and d2[min(i, top):max(i, top) + 1].max() > 0]
-    if not dips:
-        return None, f"one hump only: the spectrum (smoothed over {smooth:.0f} keV) shows no shoulder"
-    return tuple(sorted((float(x[top]), float(x[min(dips, key=lambda i: d2[i])])))), ""
-
-
-def fit_humps(edges, counts):
-    """The panel spectrum's two Lu-176 humps (the shoulder and the peak), each a Gaussian, fitted together from
-    shoulder - 0.6 d to peak + 0.6 d (d: their distance), each centre kept within d/2 of where hump_seeds finds its
-    hump, so that the two cannot swap roles; again with 0.4 d and 0.8 d and with the humps found after 70 and
-    140 keV smoothing (syst: the largest shift; a variation whose centre runs to its limit is left out). edges: bin
-    edges (keV), counts per bin. (dict, "") or (None, why)."""
-    edges, y = np.asarray(edges, float), np.asarray(counts, float)
-    x, w = 0.5 * (edges[1:] + edges[:-1]), float(edges[1] - edges[0]) if len(edges) > 1 else 0.0
-    if len(y) < 12 or y.sum() < HUMP_MIN_EVENTS:
-        return None, f"{int(y.sum()):,} events in {len(y)} bins: too few for the hump fit"
-    fits, left_out = [], 0
-    for k, (smooth, r) in enumerate(HUMP_VARIATIONS):
-        seeds, why = hump_seeds(x, y, smooth)
-        if seeds is None:
-            if k == 0:
-                return None, why
-            left_out += 1
-            continue
-        (x1, x2), d = seeds, seeds[1] - seeds[0]
-        a, b = int(np.searchsorted(x, x1 - r * d)), int(np.searchsorted(x, x2 + r * d, side="right"))
-        xr, yr = x[a:b], y[a:b]
-        if len(xr) < 8 or yr.sum() < HUMP_MIN_EVENTS:
-            if k == 0:
-                return None, f"{len(xr)} bins, {int(yr.sum()):,} events around the humps: too few for the hump fit"
-            left_out += 1
-            continue
-        lower = [0.0, x1 - d / 2, w, 0.0, x2 - d / 2, w]
-        upper = [np.inf, x1 + d / 2, xr[-1] - xr[0], np.inf, x2 + d / 2, xr[-1] - xr[0]]
-        h1, h2 = np.interp([x1, x2], x, savgol_filter(y, 11, 3) if len(y) > 11 else y)
-        p0 = np.clip([0.5 * h1, x1, d / 3, h2, x2, d / 2], np.add(lower, 1e-9), np.subtract(upper, 1e-9))
-        try:
-            p, cov = curve_fit(two_gauss, xr, yr, p0=p0, sigma=np.sqrt(np.maximum(yr, 1.0)), absolute_sigma=True,
-                               bounds=(lower, upper), maxfev=20000)
-        except (RuntimeError, ValueError) as err:
-            if k == 0:
-                return None, f"the hump fit did not converge ({err})"
-            left_out += 1
-            continue
-        if min(min(p[j] - lower[j], upper[j] - p[j]) for j in (1, 4)) < 0.02 * d:
-            if k == 0:
-                return None, (f"a Gaussian's centre ran to its limit, half-way from its hump ({x1:,.0f} and "
-                              f"{x2:,.0f} keV): no two humps there")
-            left_out += 1
-            continue
-        fits.append((p, np.sqrt(np.clip(np.diag(cov), 0.0, None)),
-                     float(np.sum((yr - two_gauss(xr, *p)) ** 2 / np.maximum(yr, 1.0))), len(xr) - 6,
-                     (float(edges[a]), float(edges[b])), (x1, x2)))
-    p, err, chi2, ndf, span, seeds = fits[0]
-    if p[0] < 0.05 * p[3] or p[3] < 0.05 * p[0]:
-        return None, (f"the fit found one hump, not two (Gaussians at {p[1]:.0f} and {p[4]:.0f} keV, heights "
-                      f"{p[0]:,.0f} and {p[3]:,.0f} per bin)")
-    syst = [max([abs(f[0][j] - p[j]) for f in fits[1:]] or [0.0]) for j in (1, 4)]
-    return {"mu": (float(p[1]), float(p[4])), "mu_stat": (float(err[1]), float(err[4])),
-            "mu_syst": (float(syst[0]), float(syst[1])), "sigma": (float(p[2]), float(p[5])), "p": p,
-            "chi2": chi2, "ndf": ndf, "range": span, "seeds": seeds, "left_out": left_out}, ""
+            f"{1000 * E.ref['mpv']:,.0f} keV ({ref_text(E.ref)}): k = "
+            f"{ktext(E.k, E.k_err)}, the same for every crystal (no crystal gains)"
+            + (f"; {E.note}." if E.note else "."))
 
 
 # ---- plots (one per file) ----
@@ -655,9 +652,7 @@ def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None
         mc.stairs(ax, part[0] * f, bins, CATEGORICAL[0], label=part[1])
     peak = muon_peak(E)
     if np.isfinite(peak) and bins[0] <= peak <= bins[-1]:
-        ax.axvline(peak, color=MUTED, lw=0.9, ls=":",
-                   label=(f"muon peak, set to the simulated {peak:,.0f} keV" if E.ok else
-                          f"muon peak: most probable s of {E.fit['n_all']} straight through-going muons"))
+        ax.axvline(peak, color=MUTED, lw=0.9, ls=":", label=peak_label(E))
     if marks:
         mark_lines(ax, *marks)
     ax.set_xlim(bins[0], bins[-1])
@@ -723,73 +718,25 @@ def plot_mip(ctx, T, E, info):
            f"Gaussian (σ = {adc(fit['sigma'], fit['sigma_err'])}: the resolution and the spread of the paths), "
            "between 0.5 and 2 times the most frequent s (above, saturated corners thin the tail: those events lose "
            "their four clean corners)" + limit_note(fit) + ". Dashed: the Landau's most probable value, before the "
-           f"Gaussian (the curve's own top lies at {fit['peak']:,.0f}); the simulation's reference is the same "
-           "quantity, so the two resolutions do not enter. ")
-    if E.ok:
-        cap += (f"Preliminary keV scale E = k × s: this most probable s set to the most probable energy of the same "
-                f"muons in Geant4, {E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV ({short(E.ref['path'])}), "
-                f"with 0 at 0: k = {ktext(E.k, E.k_err)} (statistical).")
+           f"Gaussian (the curve's own top lies at {fit['peak']:,.0f}); the reference energy is a most probable "
+           "value too (the paper's Landau fit, Geant4's the same fit as here). ")
+    if E.mip_ok:
+        g = E.ref["sim"]
+        cap += (f"Muon-peak keV scale E = k × s: this most probable s set to the muons' most probable energy, "
+                f"{E.ref['mpv']:.3f} ± {E.ref['mpv_err']:.3f} MeV: {ref_text(E.ref)} (Geant4: {g['mpv']:.3f} MeV "
+                f"along their own paths, {g['straight']:.3f} straight down); the error is the paper's σ "
+                f"({MIP_PAPER['sigma_mev']:.3f} MeV, the width of its peak) scaled the same way; with 0 at 0: "
+                f"k = {ktext(E.k_mip, E.k_mip_err)}")
+        if E.lu is not None:
+            ratio, nsig, e_lu = gap(E, E.lu)
+            cap += (f", {100 * (ratio - 1):+.1f} % from the Lu-176 scale ({abs(nsig):.1f} σ apart: at this s the "
+                    f"Lu-176 scale gives {e_lu:,.0f} keV)")
+        cap += (". The spectra use the Lu-176 scale; this peak is a point of plot energy_calibration."
+                if E.kind == "lu176" else ". The spectra use this scale.")
     else:
-        cap += f"No keV scale: {E.why}."
+        cap += f"No muon-peak keV scale: {E.why_mip}."
     mc.caption(ax, cap)
     ctx.save(fig, "lyso_mip_fit")
-    return True
-
-
-def plot_calibration(ctx, E, lu, why_lu):
-    """energy_calibration: E against s, the line through 0 and the muon peak with its +-1 sigma band, and the
-    Lu-176 scale of L3 lyso_energy for comparison (dashed over its fitted range, dotted beyond). Only with the keV
-    scale."""
-    if not E.ok:
-        return False
-    fit, ref = E.fit, E.ref
-    xm, ym = fit["mpv"], 1000.0 * ref["mpv"]                        # ADC x ns, keV
-    x = np.array([0.0, 1.5 * xm])
-    fig, ax = mc.figure(6.4, 4.2)
-    ax.fill_between(x, (E.k - E.k_err) * x, (E.k + E.k_err) * x, color=CATEGORICAL[0], alpha=0.2, lw=0,
-                    label="k ± 1 σ (statistical)")
-    ax.plot(x, E.k * x, color=CATEGORICAL[0], lw=1.6, label=f"E = k × s, k = {ktext(E.k)} (muon peak)")
-    if lu is not None:
-        kl = lu["k"]
-        lo, hi = (v / kl for v in lu["e_range"])
-        part = (lo, hi) if np.isfinite(lo) and np.isfinite(hi) else (x[0], x[1])
-        ax.plot(x, kl * x, color=CATEGORICAL[1], lw=0.9, ls=":")
-        ax.plot(part, (kl * part[0], kl * part[1]), color=CATEGORICAL[1], lw=1.8, ls="--",
-                label=f"Lu-176 scale, {lu['runs']}: k = ({1000 * lu['k']:.3f} ± {1000 * lu['err']:.3f}) × 10⁻³")
-    ax.errorbar([xm], [ym], xerr=[fit["mpv_err"]], yerr=[1000.0 * ref["mpv_err"]], fmt="o", ms=6, color=INK,
-                mec="white", mew=0.8, elinewidth=1.0, capsize=2, zorder=5,
-                label=f"muon peak: measured s, simulated {ym:,.0f} keV")
-    ax.plot([0.0], [0.0], "o", ms=6, mfc="white", mec=INK, mew=1.0, zorder=5, clip_on=False,
-            label="0 keV at s = 0 (assumed)")
-    ax.set_xlim(0, x[1])
-    ax.set_ylim(0, 1.05 * (E.k + E.k_err) * x[1])
-    ax.set_xlabel("LYSO signal s = P + Q + R + S (ADC × ns)")
-    kilo(ax)
-    ax.set_ylabel("energy E (keV)")
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
-    mc.title(ax, "LYSO energy scale (preliminary): E = k × s through 0 and the muon peak",
-             f"the Lu-176 scale ({lu['runs']}) for comparison" if lu is not None else "no Lu-176 scale to compare")
-    cap = (f"Two points fix the line, so nothing is fitted here: 0 keV at s = 0 (assumed) and the muon peak, the most "
-           f"probable s of the {fit['n_all']} straight through-going muons (Landau × Gauss fit, plot lyso_mip_fit: "
-           f"{adc(fit['mpv'], fit['mpv_err'])} ADC × ns), set to the most probable energy of the same muons in "
-           f"Geant4 ({ym:,.0f} ± {1000 * ref['mpv_err']:,.0f} keV, {short(ref['path'])}). Error bars: these two "
-           f"errors; band: k ± 1 σ from them, k = {ktext(E.k, E.k_err)}, "
-           "the same for every crystal. ")
-    if lu is not None:
-        ratio, nsig, e_lu = gap(E, lu)
-        cap += (f"Orange: the Lu-176 scale of L3 lyso_energy ({lu['runs']}"
-                + ("" if lu["files"] == 1 else f", the mean of {lu['files']} runs' own fits")
-                + f"; {lu['script']}, {lu['created']}): the panel's own Lu-176 fitted with Geant4's Lu-176 decays "
-                f"between {lu['e_range'][0]:.0f} and {lu['e_range'][1]:.0f} keV (dashed: that range; dotted: "
-                f"extended), k = {ktext(lu['k'], lu['err'])} (statistical and systematic) for a "
-                f"typical inner crystal. The muon-peak scale is {100 * (ratio - 1):+.1f} % from it, {abs(nsig):.1f} σ "
-                f"apart: at the muon peak's s the Lu-176 scale gives {e_lu:,.0f} keV, not {ym:,.0f}."
-                + (" More than chance: a signal that grows less than in proportion beyond the Lu-176 range, or the "
-                   "simulated muon energy, could do it." if abs(nsig) >= 3 else ""))
-    else:
-        cap += f"No Lu-176 scale to compare with: {why_lu}."
-    mc.caption(ax, cap)
-    ctx.save(fig, "energy_calibration")
     return True
 
 
@@ -811,16 +758,16 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
     if full:
         ax.axvline(L.en_max * E.k, color=MUTED, lw=0.9, ls=":",
                    label=f"en_max = {L.en_max * E.k:,.0f} keV: the end of lyso_sum_spectrum")
-        ax.axvline(muon_peak(E), color=INK2, lw=0.9, ls="--",
-                   label=f"muon peak, set to the simulated {muon_peak(E):,.0f} keV")
+        if np.isfinite(muon_peak(E)):
+            ax.axvline(muon_peak(E), color=INK2, lw=0.9, ls="--", label=peak_label(E))
         ax.set_yscale("log")
         ax.set_ylim(0.5, max(10.0, float(counts.max())) * 30)
         ax.set_xlim(0, edges[-1])
         mc.title(ax, "LYSO panel spectrum in keV, whole range",
                  f"{int(counts.sum()):,} complete events with s > 0, {runs}; log scale")
         cap = ("Log scale, to show the tail above en_max (the end of lyso_sum_spectrum and of the crystal analysis) "
-               "up to the largest s. Dashed: the muon peak of the keV scale (straight through-going muons; muons "
-               "crossing at an angle leave more)."
+               "up to the largest s. Dashed: the muon peak (straight through-going muons; muons crossing at an "
+               "angle leave more)."
                + (f" {L.n_low:,} complete events with s ≤ 0 are not drawn." if L.n_low else ""))
     else:
         ax.set_xlim(edges[0], edges[-1])
@@ -855,7 +802,8 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
                     f"{hf['range'][0]:,.0f} to {hf['range'][1]:,.0f} keV; centres (▼): the shoulder at "
                     f"{m1:,.0f} ± {math.hypot(a1, b1):.0f} keV and the peak at {m2:,.0f} ± {math.hypot(a2, b2):.0f} "
                     "keV on this axis"
-                    + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) else "")
+                    + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) and
+                       E.kind != "lu176" else "")
                     + ". Each Gaussian starts where the smoothed spectrum bends down most (the top, and the shoulder) "
                     "and its centre stays within half their distance of that place, so the two cannot swap roles; "
                     "± statistical and how far the centres move when the fit range or the smoothing changes. "
@@ -865,8 +813,9 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
         else:
             cap += f" No hump fit: {why_h}."
         if np.isfinite(r):
-            cap += (f" Dotted orange: where a Lu-176 decay's sum starts, placed with the Lu-176 scale ({lu['runs']}: "
-                    f"a Lu-176 energy E shows at {r:.2f} E here): 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), "
+            cap += (" Dotted orange: where a Lu-176 decay's sum starts"
+                    + (f", placed with the Lu-176 scale ({lu['runs']}: a Lu-176 energy E shows at {r:.2f} E here)"
+                       if E.kind != "lu176" else "") + ": 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), "
                     "395 keV (the 202 keV γ escaped, 88 + 307 kept) and 597 keV (all three kept). The decay's "
                     "electron (0–596 keV) adds on top, so each is a step up, not a peak, and no γ shows as a peak "
                     "of its own: the four corners add up every crystal. Bracket: 597 − 290 = 307 keV, the 307 keV "
@@ -874,11 +823,16 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
     ax.set_xlabel("LYSO energy E = k × s (keV)")
     ax.set_ylabel(f"events per {width * E.k:.3g} keV ({width:,.0f} ADC × ns)")
     ax.legend(loc="upper right", fontsize=7, frameon=full, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
-    cap += (f" Preliminary scale from the muon peak: k = {ktext(E.k, E.k_err)} (plot energy_calibration)"
-            + (f"; with the Lu-176 scale ({lu['runs']}, k = {1000 * lu['k']:.3f} × 10⁻³) every energy would be "
-               f"{100 * (1 - lu['k'] / E.k):.0f} % lower." if lu is not None else ".")
-            + (f" Added up from the {runs}' LYSO/pqrs/partial_events.npz." if len(L.runs) > 1 else
-               " From the run's LYSO/pqrs/partial_events.npz.")
+    if E.kind == "lu176":
+        cap += (f" Scale: the Lu-176 one of L3 lyso_energy ({lu['runs']}), k = {ktext(E.k, E.k_err)} through 0"
+                + (f"; with the muon peak's (k = {1000 * E.k_mip:.3f} × 10⁻³) every energy would be "
+                   f"{100 * (E.k_mip / E.k - 1):.0f} % higher (plot energy_calibration)." if E.mip_ok else "."))
+    else:
+        cap += (f" Preliminary scale from the muon peak: k = {ktext(E.k, E.k_err)} (plot lyso_mip_fit)"
+                + (f"; with the Lu-176 scale ({lu['runs']}, k = {1000 * lu['k']:.3f} × 10⁻³) every energy would be "
+                   f"{100 * (1 - lu['k'] / E.k):.0f} % lower." if lu is not None else "."))
+    cap += ((f" Added up from the {runs}' LYSO/pqrs/partial_events.npz." if len(L.runs) > 1 else
+             " From the run's LYSO/pqrs/partial_events.npz.")
             + (f" Left out, without that file: {len(L.missing)} run(s) ({', '.join(L.missing[:6])}"
                f"{', ...' if len(L.missing) > 6 else ''})." if L.missing else "")
             + (f" Older than their lyso_events.root (rerun step 5): {', '.join(L.stale[:6])}"
@@ -1004,7 +958,7 @@ def plot_crystals(ctx, T, S, names, spots):
 
 # ---- summary and table ----
 
-def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
+def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C=None):
     lines = []
     say = lines.append
     top, mid, bot = (info.get("layers") or ["top", "middle", "bottom"])[:3]
@@ -1045,7 +999,17 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
         say(f"  expected by chance (Lu-176): {S.rate:,.0f} LYSO events/s x {S.window[1] - S.window[0]:.1f} ns x "
             f"{int(S.stop.sum())} candidates = {S.chance:.3f} events")
     say("")
-    say("Energy scale (preliminary): E = k x s, a line through 0 and the muon peak")
+    (L, why_sums), (lu, why_lu) = sums, lus
+    say("Energy scale of the spectra: " + {"lu176": "the Lu-176 scale of L3 lyso_energy, E = k x s through 0",
+                                           "muon": "the muon-peak scale, E = k x s through 0 and the muon peak"}.get(
+        E.kind, "none, the spectra stay in ADC x ns") + (f" (--scale {E.kind})" if E.kind and not E.note else ""))
+    if lu is not None:
+        say(f"  Lu-176 scale (L3 lyso_energy, {lu['runs']}; {lu['script']}, {lu['created']}): k = {lu['k']:.5g} +- "
+            f"{lu['err']:.2g} keV per ADC x ns (statistical and systematic), from the Lu-176 spectrum at "
+            f"{lu['e_range'][0]:.0f}-{lu['e_range'][1]:.0f} keV")
+    else:
+        say(f"  Lu-176 scale: none ({why_lu})")
+    say("  Muon peak (a calibration point, and the muon-peak scale):")
     for text, n in E.steps:
         say(f"  {text:78s} {n:7d}")
     if E.fit is not None:
@@ -1055,22 +1019,23 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
             f"{adc(fit['xi'], fit['xi_err'])}, sigma {adc(fit['sigma'], fit['sigma_err'])} ADC x ns"
             f"{limit_note(fit)}".replace("±", "+-").replace("ξ", "xi").replace("σ", "sigma"))
     if E.ref is not None:
-        r = E.ref
-        say(f"  simulated muon peak: {r['mpv']:.4f} +- {r['mpv_err']:.4f} MeV ({short(r['path'])}, "
-            f"{r['events']} muons, {r['live_h']:.2f} h of cosmic muons, Geant4 {r['geant4']}, {r['script']})")
-    if E.ok:
-        say(f"  k = {E.k:.4e} +- {E.k_err:.1e} keV per ADC x ns (statistical), the same for every crystal (no "
-            "crystal gains)")
+        r, g, p = E.ref, E.ref["sim"], MIP_PAPER
+        say(f"  muon peak energy: {r['mpv']:.4f} +- {r['mpv_err']:.4f} MeV = the {p['mm']:g} mm LYSO block's measured "
+            f"{p['mev']:.4f} MeV ({p['what']}: straight through, after its per-event angle correction) x "
+            f"{PANEL_MM:g}/{p['mm']:g} x path factor {r['path_factor']:.4f} (Geant4: the muons' slanted paths); error: "
+            f"its sigma {p['sigma_mev']:.4f} MeV (the width of its peak) scaled the same way")
+        say(f"  Geant4 for comparison: {g['mpv']:.4f} +- {g['mpv_err']:.4f} MeV along the muons' own paths, "
+            f"{g['straight']:.4f} +- {g['straight_err']:.4f} MeV straight down ({short(g['path'])}, {g['events']} "
+            f"muons, {g['live_h']:.2f} h of cosmic muons, Geant4 {g['geant4']}, {g['script']})")
+    if E.mip_ok:
+        say(f"  muon-peak scale: k = {E.k_mip:.4e} +- {E.k_mip_err:.1e} keV per ADC x ns (mostly the energy's error)"
+            + ("; muon peak / Lu-176 = {:.3f} ({:.1f} sigma apart)".format(*gap(E, lu)[:2]) if lu is not None else ""))
     else:
-        say(f"  no keV scale: {E.why}; the spectra stay in ADC x ns")
-    (L, why_sums), (lu, why_lu) = sums, lus
-    if lu is not None:
-        say(f"  Lu-176 scale for comparison (L3 lyso_energy, {lu['runs']}; {lu['script']}, {lu['created']}): k = "
-            f"{lu['k']:.5g} +- {lu['err']:.2g} keV per ADC x ns (statistical and systematic)"
-            + ("; muon peak / Lu-176 = {:.3f} ({:.1f} sigma apart); plot energy_calibration".format(*gap(E, lu))
-               if E.ok else ""))
-    else:
-        say(f"  Lu-176 scale for comparison: none ({why_lu})")
+        say(f"  muon-peak scale: none ({E.why_mip})")
+    if E.note:
+        say(f"  {E.note}")
+    if not E.ok:
+        say(f"  no keV scale: {E.why}")
     if L is not None:
         say(f"  LYSO panel spectrum (plots lyso_sum_spectrum, lyso_sum_spectrum_full"
             f"{'' if E.ok else ', not drawn without the keV scale'}): {int(L.s_full.sum()):,} complete events with "
@@ -1080,21 +1045,26 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
         hf, why_h = humps
         if hf is not None:
             (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
-            say(f"  Lu-176 humps (lyso_sum_spectrum: two Gaussians fitted together, {hf['range'][0]:,.0f}-"
+            say(f"  Lu-176 humps of the whole panel (lyso_sum_spectrum: two Gaussians fitted together, "
+                f"{hf['range'][0]:,.0f}-"
                 f"{hf['range'][1]:,.0f} keV, started where the spectrum bends down most, {hf['seeds'][0]:,.0f} and "
                 f"{hf['seeds'][1]:,.0f} keV): shoulder {m1:,.1f} +- {a1:.1f} (stat) +- {b1:.1f} (range, smoothing) "
                 f"keV, peak "
-                f"{m2:,.1f} +- {a2:.1f} +- {b2:.1f} keV on the muon-peak scale"
+                f"{m2:,.1f} +- {a2:.1f} +- {b2:.1f} keV on the {'Lu-176' if E.kind == 'lu176' else 'muon-peak'} scale"
                 + (f"; {m1 * lu['k'] / E.k:,.0f} and {m2 * lu['k'] / E.k:,.0f} keV on the Lu-176 scale (onsets "
-                   "290, 395, 597 keV)" if lu is not None and E.ok else "")
+                   "290, 395, 597 keV)" if lu is not None and E.kind == "muon" else "")
                 + f"; chi2/ndf = {hf['chi2']:,.0f}/{hf['ndf']} (the humps are not Gaussians)"
                 + (f"; {hf['left_out']} of {len(HUMP_VARIATIONS) - 1} variations left out (no fit, or a centre at "
                    "its limit)" if hf["left_out"] else ""))
         elif E.ok:
-            say(f"  Lu-176 humps: no fit ({why_h})")
+            say(f"  Lu-176 humps of the whole panel: no fit ({why_h})")
     else:
         say(f"  LYSO panel spectrum: none ({why_sums})")
     say("")
+    if C is not None:
+        for line in ep.report_lines(C, E, lu):
+            say(line)
+        say("")
     sel = np.where(S.prompt)[0]
     sel = sel[np.lexsort((T["event"][sel], T["run"][sel], ~S.four[sel]))]
     say(f"Candidates with a prompt LYSO event ({len(sel)}; four-corner events first):")
@@ -1140,8 +1110,10 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
     say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, " + ", ".join(f"plots/{m}.png" for m in made)
         + ("" if "stop_crystals" in made else " (no prompt event with a charge: no stop_crystals.png)")
         + ("" if "lyso_mip_fit" in made else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)")
-        + ("" if E.ok else " (no keV scale: no energy_calibration.png, lyso_sum_spectrum.png, "
-                           "lyso_sum_spectrum_full.png, stop_spectrum_xray.png)")
+        + ("" if "energy_calibration" in made else " (no calibration point: no energy_calibration.png)")
+        + ("" if "lu176_humps" in made else " (no Lu-176 hump points, see above: no lu176_humps.png)")
+        + ("" if E.ok else " (no keV scale: no lyso_sum_spectrum.png, lyso_sum_spectrum_full.png, "
+                           "stop_spectrum_xray.png)")
         + ("" if not E.ok or "lyso_sum_spectrum" in made else " (no LYSO panel spectrum, see above)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
@@ -1153,7 +1125,9 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
             ("note", lambda r: "" if S.four[r] else why_partial(T, r)), ("kind", lambda r: S.kind[r]),
             ("X_corners", lambda r: f"{S.X[r]:.4f}" if np.isfinite(S.X[r]) else ""),
             ("Y_corners", lambda r: f"{S.Y[r]:.4f}" if np.isfinite(S.Y[r]) else ""),
-            ("energy_kev", lambda r: f"{E.k * T['lyso_q'][r]:.1f}" if E.ok and np.isfinite(T["lyso_q"][r]) else "")]
+            ("energy_kev", lambda r: f"{E.k * T['lyso_q'][r]:.1f}" if E.ok and np.isfinite(T["lyso_q"][r]) else ""),
+            ("energy_kev_line", lambda r: f"{C.line.a + C.line.b * T['lyso_q'][r]:.1f}"
+             if C is not None and C.line is not None and np.isfinite(T["lyso_q"][r]) else "")]
     for k, spec in (("vetoed", "{:d}"), ("bottom_hits", "{:d}"), (f"n_ab_{bot}", "{:d}"), (f"n_one_{bot}", "{:d}"),
                     ("x_block", "{:.2f}"), ("y_block", "{:.2f}"), ("path_block_cm", "{:.2f}"),
                     ("theta_tm_deg", "{:.1f}"), (hm, "{:.3f}"), ("heavy", "{:d}"), ("late", "{:d}"),
@@ -1173,6 +1147,20 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, "")):
             w.writerow([fn(r) for _, fn in cols])
 
 
+def xray_shift_text(E, lu, C):
+    """Where Al K-alpha (346.8 keV) would show on the spectra's axis with the other scales."""
+    ka, out = AL_LINES[2][1], []
+    if E.kind == "lu176" and C.line is not None and C.line.b > 0:
+        out.append(f"with the line fitted through the calibration points (E = a + b × s, plot energy_calibration) at "
+                   f"{E.k * (ka - C.line.a) / C.line.b:.0f} keV")
+    if E.kind == "lu176" and E.mip_ok:
+        out.append(f"with the muon-peak scale at {ka * E.k / E.k_mip:.0f} keV")
+    if E.kind == "muon" and lu is not None:
+        out.append(f"with the Lu-176 scale of {lu['runs']} at {ka * E.k / lu['k']:.0f} keV")
+    return (f" Were another scale right at these energies, Kα ({ka:.1f} keV) would show on this axis "
+            + " and ".join(out) + ".") if out else ""
+
+
 # ---- main ----
 
 def main():
@@ -1181,6 +1169,9 @@ def main():
                     help="A run folder, or an L2 muonic folder (or its muonic.root)")
     ap.add_argument("--multi", nargs="*", default=None, metavar="RUN", help=mc.MULTI_HELP)
     ap.add_argument("--out", default=None, help="Output folder (default: the L3/muonic_xray beside the L2 results)")
+    ap.add_argument("--scale", choices=SCALES, default=SCALES[0],
+                    help="The spectra's keV scale: lu176 (default), L3 lyso_energy's Lu-176 scale through 0; muon, "
+                         "the line through 0 and the muon peak (0.4.0-0.8.1)")
     args = ap.parse_args()
     path, out = locate(args)
     out = os.path.realpath(out)
@@ -1188,13 +1179,20 @@ def main():
     T, info = load(path)
     names = {int(v): k for k, v in (info.get("run_index") or {}).items()}
     S = numbers(T, info)
-    E = energy_scale(T, info)
+    sums, lus = read_sums(info), read_lu176(out, info)
+    E = energy_scale(T, info, lus, args.scale)
     label = mc.combined_name(info.get("runs") or [])
     foot = f"{label}  ·  L3 muonic_xray.py {VERSION}  ·  {datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
     plot_mip(ctx, T, E, info)
-    sums, lus = read_sums(info), read_lu176(out, info)
-    plot_calibration(ctx, E, *lus)
+    print("Calibration points: the muon peak, the Lu-176 humps (Geant4 made to look like the data), the sources")
+    C = ep.calibrate(E, lus[0], info.get("setup"))
+    print(f"  {len(C.points)} point{'s' if len(C.points) != 1 else ''}"
+          + (f"; line E = {C.line.a:,.1f} + {C.line.b:.4e} x s, chi2/ndf {C.line.chi2:.2f}/{C.line.ndf}"
+             if C.line is not None else "; no line") + (f"; no Lu-176 humps: {C.why_humps}" if C.humps is None else ""))
+    ep.plot_calibration(ctx, C, E, lus[0], [(n.replace(r"$_\alpha$", "α").replace(r"$_\beta$", "β"), v)
+                                           for n, v in AL_LINES])
+    ep.plot_humps(ctx, C)
     humps = (fit_humps(sums[0].s_edges * E.k, sums[0].s_plot) if E.ok and sums[0] is not None else
              (None, "no keV scale or no LYSO panel spectrum"))
     if E.ok and sums[0] is not None:
@@ -1253,9 +1251,7 @@ def main():
                  "the sum is too low, so those events' true energy is higher. Dotted: the measured energies of muonic "
                  f"Al, Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV (Geant4's cascade model in the simulation: "
                  f"{AL_MODEL})."
-                 + (f" If the Lu-176 scale of {lu['runs']} is the right one at these energies, a line of energy E "
-                    f"shows at {E.k / lu['k']:.2f} × E on this axis (Kα at {346.8 * E.k / lu['k']:.0f} keV)."
-                    if lu is not None else "") + scale,
+                 + xray_shift_text(E, lu, C) + scale,
                  part=(q4, f"of them four corners: {n4_in}"), line=True, marks=("muonic Al lines", AL_LINES),
                  legend={"loc": "upper left",          # right of the L lines' names, left of the K lines
                          "bbox_to_anchor": ((AL_LINES[1][1] - lo) / (hi - lo) + 0.06, 1.0)})
@@ -1265,7 +1261,7 @@ def main():
               "(stop_spectrum_missing_corners)." + scale)
     plot_crystals(ctx, T, S, names, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
-    report(out, path, T, info, S, E, names, made, sums, lus, humps)
+    report(out, path, T, info, S, E, names, made, sums, lus, humps, C)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
 

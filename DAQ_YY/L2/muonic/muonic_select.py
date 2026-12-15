@@ -94,8 +94,8 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
                               edge: into the block / control, all / heavy or late
         middle_signal         middle-layer signal: into the block with and without a bottom hit, control
         time_of_flight        dt of the same three samples
-        candidates_top_view   where the tracks meet the block's top face, three nested sets: every accepted track
-                              in the block's area + 10 cm, those without a bottom hit, those also with a LYSO event
+        candidates_top_view   where the tracks meet the block's top face: every accepted track in the block's
+                              area + 10 cm, those with a LYSO event, those without a bottom hit, those with both
         delayed_hits          when the first later hit in the middle or bottom layer came: tracks into the block
                               without a bottom hit, tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
@@ -130,7 +130,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -920,12 +920,12 @@ class Sums:
                 c[1] += len(v)
                 c[2] += int((v < bins[0]).sum())
                 c[3] += int((v >= bins[-1]).sum())
-        # plot candidates_top_view: every accepted track in the block's area + TOP_VIEW_MARGIN_CM, with its set
-        # (0: a bottom hit; 1: none; 2: none, with a prompt LYSO event)
+        # plot candidates_top_view: every accepted track in the block's area + TOP_VIEW_MARGIN_CM, with two bits
+        # (1: no bottom hit; 2: a prompt LYSO event)
         area = acc & (T["edge_block_cm"] <= TOP_VIEW_MARGIN_CM)
         self.area_x.append(T["x_block"][area].astype(np.float32))
         self.area_y.append(T["y_block"][area].astype(np.float32))
-        self.area_set.append((vet.astype(np.int8) + (vet & (T["lyso_n"] > 0)))[area].astype(np.int8))
+        self.area_set.append((vet.astype(np.int8) | 2 * (T["lyso_n"] > 0).astype(np.int8))[area])
         # delayed hits: plot delayed_hits (tracks that went through) and the table
         have = T[f"dly_{mid}"] >= 0
         thr = masks["through"] & have
@@ -1050,24 +1050,29 @@ def plot_shapes(ctx, sums, args, key, bins, xlabel, name, ttl, cap, cut=None):
 
 
 def plot_top_view(ctx, sums, block, lyso_obj, setup):
-    """Where the tracks meet the block's top face: three nested sets, drawn from the biggest to the smallest (the
-    user's choice, 2026-12-15): 1 every accepted track in the block's area + TOP_VIEW_MARGIN_CM on each side (the
-    whole plot), 2 those of them without a bottom hit, 3 those of 2 with a prompt LYSO event; block and LYSO
-    outlines."""
+    """Where the tracks meet the block's top face (the user's choice, 2026-12-15): 1 every accepted track in the
+    block's area + TOP_VIEW_MARGIN_CM on each side (the whole plot), 2 those of 1 with a prompt LYSO event, 3 those
+    of 1 without a bottom hit, 4 those of 3 with a prompt LYSO event (= in 2 and 3), drawn from the biggest set to
+    the smallest so the smaller ones lie on top; block and LYSO outlines."""
     top = mc.TopView(setup)
     x, y, k = (np.concatenate(v) for v in (sums.area_x, sums.area_y, sums.area_set))
     margin = TOP_VIEW_MARGIN_CM
     fig, ax = mc.figure(6.4, 6.4)
-    sets = ((k >= 0, dict(ms=1.2, alpha=0.4, color=SAMPLE_COLORS["through"]),
-             f"1  every accepted track in the block's area + {margin:g} cm: {len(k)}"),
-            (k >= 1, dict(ms=1.4, alpha=0.6, color=INK), f"2  of them without a bottom hit: {int((k >= 1).sum())}"),
-            (k == 2, dict(ms=5.5, color=CATEGORICAL[2], mec="white", mew=0.7),
-             f"3  of these with a LYSO event at the same time: {int((k == 2).sum())}"))
-    handles = []
-    for sel, kw, text in sets:
+    nb, ly = (k & 1) > 0, (k & 2) > 0                # no bottom hit; a prompt LYSO event
+    sets = {1: (k >= 0, dict(ms=1.2, alpha=0.4, color=SAMPLE_COLORS["through"]),
+                f"every accepted track in the block's area + {margin:g} cm"),
+            2: (ly, dict(ms=3.6, color=CATEGORICAL[4], mec="white", mew=0.5),
+                "of 1, with a LYSO event at the same time"),
+            3: (nb, dict(ms=1.4, alpha=0.6, color=INK), "of 1, without a bottom hit"),
+            4: (nb & ly, dict(ms=5.5, color=CATEGORICAL[2], mec="white", mew=0.7),
+                "of 3, with a LYSO event at the same time")}
+    handles = {}
+    for i in sorted(sets, key=lambda j: -int(sets[j][0].sum())):     # the biggest set first: the smaller ones on top
+        sel, kw, text = sets[i]
         ax.plot(*top.page(x[sel], y[sel]), "o", **{"mec": "none", **kw})
-        handles.append(plt.Line2D([], [], ls="none", marker="o", ms=max(kw["ms"], 4.5), color=kw["color"],
-                                  mec=kw.get("mec", "none"), mew=kw.get("mew", 0), label=text))
+        handles[i] = plt.Line2D([], [], ls="none", marker="o", ms=max(kw["ms"], 4.5), color=kw["color"],
+                                mec=kw.get("mec", "none"), mew=kw.get("mew", 0), label=f"{i}  {text}: {int(sel.sum())}")
+    handles = [handles[i] for i in sorted(handles)]
     lo, hi = box(block)
     outlines = [(lo, hi, dict(ec=mc.OBJECT_COLOR["target"], lw=1.4,
                               label=f"{block['name']} ({hi[0] - lo[0]:g} x {hi[1] - lo[1]:g} cm)"))]
@@ -1090,8 +1095,8 @@ def plot_top_view(ctx, sums, block, lyso_obj, setup):
     view = "TOP view (seen from above" + (f", {top.up} up)" if top.turned else ")")
     mc.title(ax, "Where the tracks meet the block's top face", f"accepted top + middle tracks, {view}")
     mc.caption(ax, "Accepted: one particle in the top and in the middle layer, and their line crosses the bottom "
-                   "layer inside its edges, so a muon that goes on should fire it. Each set lies inside the one "
-                   "before and is drawn on top of it.")
+                   "layer inside its edges, so a muon that goes on should fire it. 2 and 3 lie inside 1, and 4 inside "
+                   "both; the sets are drawn from the biggest to the smallest, so the smaller ones lie on top.")
     ctx.save(fig, "candidates_top_view")
 
 

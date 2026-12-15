@@ -72,7 +72,8 @@ the candidates. Every accepted track into the block is kept with its bottom hits
 tracks with a bottom hit were hidden under the others).
 0.4.2 (the user: keep it simple): `candidates_top_view` is one plot of three nested sets, drawn from the biggest to
 the smallest: every accepted track in the block's area + 10 cm on each side (`TOP_VIEW_MARGIN_CM`), those without a
-bottom hit, and those of them with a prompt LYSO event.
+bottom hit, and those of them with a prompt LYSO event. 0.4.3: a new set 2, every accepted track there with a prompt
+LYSO event (with or without a bottom hit); the two sets without a bottom hit are now 3 and 4.
 
 0.3.3 (2026-12-14): the LYSO live share (`core_live / core` in `muonic.root`'s info) counts only the runs that have
 LYSO events (before, a run without `lyso_events.root` lowered it); a run of another setup than the first run stops

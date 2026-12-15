@@ -730,7 +730,7 @@ if [ "$TO" -ge 5 ]; then
                printf '  %-15s %s\n' "" "$(first_line "$f" 'peak \(energy_peak')" ;;
             6) printf '  %-15s %s\n' "L2 muonic" "$(first_line "$f" 'offset t_LYSO|no LYSO events|no clear peak')" ;;
             7) printf '  %-15s stop candidates %s, with a prompt LYSO event %s, with all four corners %s\n' "L3" \
-                   "$(last_word "$f" 'stop candidates')" "$(last_word "$f" 'with a prompt LYSO event')" "$(last_word "$f" 'all four corners')" ;;
+                   "$(last_word "$f" '(into): candidates')" "$(last_word "$f" 'with a prompt LYSO event')" "$(last_word "$f" 'all four corners')" ;;
             8) printf '  %-15s %s\n' "L2 muons" "$(first_line "$f" 'measured / expected')" ;;
         esac
     done

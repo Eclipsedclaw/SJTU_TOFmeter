@@ -244,7 +244,7 @@ for s in $(seq "$FROM" "$TO"); do
         4) printf '  %-15s %s\n' "L2 muonic" "$(first_line L2/muonic/muonic_summary.txt 'offset t_LYSO|no LYSO events|no clear peak')" ;;
         5) f=L3/muonic_xray/muonic_xray_summary.txt
            printf '  %-15s stop candidates %s, with a prompt LYSO event %s, with all four corners %s\n' "L3" \
-               "$(last_word $f 'stop candidates')" "$(last_word $f 'with a prompt LYSO event')" "$(last_word $f 'all four corners')" ;;
+               "$(last_word $f '(into): candidates')" "$(last_word $f 'with a prompt LYSO event')" "$(last_word $f 'all four corners')" ;;
         6) printf '  %-15s %s\n' "L2 muons" "$(first_line L2/muons/muons_summary.txt 'measured / expected')" ;;
     esac
 done

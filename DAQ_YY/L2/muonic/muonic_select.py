@@ -94,8 +94,8 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
                               edge: into the block / control, all / heavy or late
         middle_signal         middle-layer signal: into the block with and without a bottom hit, control
         time_of_flight        dt of the same three samples
-        candidates_top_view   where the candidates meet the block's top face: two panels, with and without a
-                              bottom hit (block and LYSO outlines)
+        candidates_top_view   where the tracks meet the block's top face, three nested sets: every accepted track
+                              in the block's area + 10 cm, those without a bottom hit, those also with a LYSO event
         delayed_hits          when the first later hit in the middle or bottom layer came: tracks into the block
                               without a bottom hit, tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
@@ -130,7 +130,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -139,6 +139,7 @@ FINE_HALF_NS = 150.0       # +-150 ns around it in
 FINE_NS = 2.0              # 2 ns bins (the sampling), fitted with a Gaussian on a flat background
 MIN_WINDOW_NS = 10.0       # prompt window: at least +-10 ns
 LYSO_CORE_CM = 2.0         # the LYSO's live share: tracks whose line crosses the panel 2 cm inside its edges
+TOP_VIEW_MARGIN_CM = 10.0  # plot candidates_top_view: the block's area + 10 cm on each side (the user, 2026-12-15)
 DELAY_MIN_NS = 100.0       # delayed hits: from 100 ns after the track (L0 events last 30 ns) ...
 SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # distance to the bottom layer's edge (sigma)
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
@@ -857,7 +858,7 @@ class Sums:
         self.groups = {}             # threshold group -> sample ('into', 'cont') -> sums for self_matched
         self.veto = {}               # threshold group -> set -> [tracks per bin, vetoed per bin, tracks]
         self.shape = {}              # (column, sample) -> [counts, values, below the bins, above]
-        self.control_x, self.control_y = [], []
+        self.area_x, self.area_y, self.area_set = [], [], []     # plot candidates_top_view
         self.delayed_bins = np.logspace(np.log10(DELAY_MIN_NS), np.log10(args.delayed_us * 1e3), 11)
         self.thr_n, self.thr_hist = 0, np.zeros(len(self.delayed_bins) - 1, np.int64)
         self.dly = {k: {"n": 0, "mid": 0, "bot": 0, "any": 0} for k in DELAYED_KEYS}
@@ -919,9 +920,12 @@ class Sums:
                 c[1] += len(v)
                 c[2] += int((v < bins[0]).sum())
                 c[3] += int((v >= bins[-1]).sum())
-        # plot candidates_top_view: the control tracks without a bottom hit
-        self.control_x.append(T["x_block"][masks["control"]])
-        self.control_y.append(T["y_block"][masks["control"]])
+        # plot candidates_top_view: every accepted track in the block's area + TOP_VIEW_MARGIN_CM, with its set
+        # (0: a bottom hit; 1: none; 2: none, with a prompt LYSO event)
+        area = acc & (T["edge_block_cm"] <= TOP_VIEW_MARGIN_CM)
+        self.area_x.append(T["x_block"][area].astype(np.float32))
+        self.area_y.append(T["y_block"][area].astype(np.float32))
+        self.area_set.append((vet.astype(np.int8) + (vet & (T["lyso_n"] > 0)))[area].astype(np.int8))
         # delayed hits: plot delayed_hits (tracks that went through) and the table
         have = T[f"dly_{mid}"] >= 0
         thr = masks["through"] & have
@@ -1045,33 +1049,25 @@ def plot_shapes(ctx, sums, args, key, bins, xlabel, name, ttl, cap, cut=None):
     ctx.save(fig, name)
 
 
-def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
-    """Where the candidates meet the block's top face, in two panels on the same axes, so that neither group hides
-    the other: left the candidates with a bottom hit, right those without one (grey; heavy or late: black) with,
-    around the block, the control tracks without a bottom hit; in each, the prompt LYSO events (green) and the
-    block and LYSO outlines."""
-    masks = sample_masks(A)
+def plot_top_view(ctx, sums, block, lyso_obj, setup):
+    """Where the tracks meet the block's top face: three nested sets, drawn from the biggest to the smallest (the
+    user's choice, 2026-12-15): 1 every accepted track in the block's area + TOP_VIEW_MARGIN_CM on each side (the
+    whole plot), 2 those of them without a bottom hit, 3 those of 2 with a prompt LYSO event; block and LYSO
+    outlines."""
     top = mc.TopView(setup)
-    P = lambda m: top.page(A["x_block"][m], A["y_block"][m])          # noqa: E731  (page coordinates)
-    fig, (left, right) = plt.subplots(1, 2, figsize=(10.8, 5.6), sharex=True, sharey=True)
-    hit, s = masks["through"], masks["stop"]
-    slow = s & ((A["heavy"] == 1) | (A["late"] == 1))
-    lyso = A["lyso_n"] > 0
-    left.plot(*P(hit), "o", ms=1.6, color=SAMPLE_COLORS["through"], alpha=0.5, mec="none",
-              label=f"candidates with a bottom hit: {int(hit.sum())}")
-    if (hit & lyso).any():
-        left.plot(*P(hit & lyso), "o", ms=2.4, color=CATEGORICAL[2], mec="none",
-                  label=f"of them with a prompt LYSO event: {int((hit & lyso).sum())}")
-    cx, cy = np.concatenate(sums.control_x), np.concatenate(sums.control_y)
-    right.plot(*top.page(cx, cy), "o", ms=2.2, color=CATEGORICAL[1], alpha=0.6, mec="none",
-               label=f"outside the block, no bottom hit (control): {len(cx)}")
-    right.plot(*P(s & ~slow), "o", ms=3.2, color=MUTED, mec="none",
-               label=f"candidates without a bottom hit, neither heavy nor late: {int((s & ~slow).sum())}")
-    right.plot(*P(slow), "o", ms=4.2, color=INK, mec="white", mew=0.6,
-               label=f"candidates without a bottom hit, heavy or late: {int(slow.sum())}")
-    if (s & lyso).any():
-        right.plot(*P(s & lyso), "s", ms=8, mfc="none", mec=CATEGORICAL[2], mew=1.2,
-                   label=f"of them with a prompt LYSO event: {int((s & lyso).sum())}")
+    x, y, k = (np.concatenate(v) for v in (sums.area_x, sums.area_y, sums.area_set))
+    margin = TOP_VIEW_MARGIN_CM
+    fig, ax = mc.figure(6.4, 6.4)
+    sets = ((k >= 0, dict(ms=1.2, alpha=0.4, color=SAMPLE_COLORS["through"]),
+             f"1  every accepted track in the block's area + {margin:g} cm: {len(k)}"),
+            (k >= 1, dict(ms=1.4, alpha=0.6, color=INK), f"2  of them without a bottom hit: {int((k >= 1).sum())}"),
+            (k == 2, dict(ms=5.5, color=CATEGORICAL[2], mec="white", mew=0.7),
+             f"3  of these with a LYSO event at the same time: {int((k == 2).sum())}"))
+    handles = []
+    for sel, kw, text in sets:
+        ax.plot(*top.page(x[sel], y[sel]), "o", **{"mec": "none", **kw})
+        handles.append(plt.Line2D([], [], ls="none", marker="o", ms=max(kw["ms"], 4.5), color=kw["color"],
+                                  mec=kw.get("mec", "none"), mew=kw.get("mew", 0), label=text))
     lo, hi = box(block)
     outlines = [(lo, hi, dict(ec=mc.OBJECT_COLOR["target"], lw=1.4,
                               label=f"{block['name']} ({hi[0] - lo[0]:g} x {hi[1] - lo[1]:g} cm)"))]
@@ -1079,21 +1075,23 @@ def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
         llo, lhi = box(lyso_obj)
         outlines.append((llo, lhi, dict(ec=mc.OBJECT_COLOR["detector"], lw=1.2, ls="--",
                                         label=f"LYSO panel, {lo[2] - lhi[2]:.1f} cm below the block")))
-    lim = 0.5 * max(block["size"][0], block["size"][1]) + 12
+    for blo, bhi, kw in outlines:
+        (x0, y0), (x1, y1) = top.page(blo[0], blo[1]), top.page(bhi[0], bhi[1])
+        handles.append(ax.add_patch(plt.Rectangle((min(x0, x1), min(y0, y1)), abs(x1 - x0), abs(y1 - y0),
+                                                  fill=False, **kw)))
+    (x0, y0), (x1, y1) = top.page(lo[0] - margin, lo[1] - margin), top.page(hi[0] + margin, hi[1] + margin)
+    ax.set_xlim(min(x0, x1), max(x0, x1))
+    ax.set_ylim(min(y0, y1), max(y0, y1))
+    ax.set_aspect("equal")
+    top.label_axes(ax)
+    ax.set_xlabel(ax.get_xlabel() + " at the block's top face")
+    ax.set_ylabel(ax.get_ylabel() + " at the block's top face")
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.11), fontsize=7.5, frameon=False)
     view = "TOP view (seen from above" + (f", {top.up} up)" if top.turned else ")")
-    for ax, name in ((left, "with a bottom hit"), (right, "without a bottom hit")):
-        for blo, bhi, kw in outlines:
-            (x0, y0), (x1, y1) = top.page(blo[0], blo[1]), top.page(bhi[0], bhi[1])
-            ax.add_patch(plt.Rectangle((min(x0, x1), min(y0, y1)), abs(x1 - x0), abs(y1 - y0), fill=False, **kw))
-        ax.set_xlim(-lim, lim)
-        ax.set_ylim(-lim, lim)
-        ax.set_aspect("equal")
-        top.label_axes(ax)
-        ax.set_xlabel(ax.get_xlabel() + " at the block's top face")
-        ax.set_ylabel(ax.get_ylabel() + " at the block's top face")
-        ax.tick_params(labelleft=True)
-        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), fontsize=7, frameon=False, ncol=1)
-        mc.title(ax, f"Where the candidates meet the block: {name}", f"accepted top + middle tracks, {view}")
+    mc.title(ax, "Where the tracks meet the block's top face", f"accepted top + middle tracks, {view}")
+    mc.caption(ax, "Accepted: one particle in the top and in the middle layer, and their line crosses the bottom "
+                   "layer inside its edges, so a muon that goes on should fire it. Each set lies inside the one "
+                   "before and is drawn on top of it.")
     ctx.save(fig, "candidates_top_view")
 
 
@@ -1587,7 +1585,7 @@ def run(runs_paths, out, args):
                 f"longer path with ⟨1/β⟩ = {args.inv_beta_value:.4f}, the median of EXPACS sea-level muons through "
                 f"the lab's lead (Geant4 lead scan), not β = 1.",
                 cut=(args.late_sigma * sigma, f"'late': dt > {args.late_sigma:g} σ"))
-    plot_top_view(ctx, A, sums, block, lyso_obj, args, first)
+    plot_top_view(ctx, sums, block, lyso_obj, first)
     plot_delayed(ctx, A, sums, runs, mid, bot, args)
     plot_offset(ctx, off)
     plot_lyso_signal(ctx, A)

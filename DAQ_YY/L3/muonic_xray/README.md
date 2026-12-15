@@ -3,7 +3,7 @@
 A negative muon that stops in the Al block is caught by an Al atom and falls to the atom's ground state within
 ~1e-13 s, sending out muonic X-rays at once (Al K-alpha 347 keV, K-beta 413 keV, L lines ~66 keV). The LYSO panel
 2 cm under the block can catch them at the time of the muon. [`muonic_xray.py`](muonic_xray.py) makes the LYSO
-spectrum of the stopped-muon candidates only.
+spectrum of the candidates: the tracks into the Al block, with or without a hit in the bottom layer (since 0.8.0).
 
 It reads only L2 muonic's results ([`../../L2/muonic`](../../L2/muonic/): `muonic.root`, which holds the stop
 candidates and the tracks with a prompt LYSO event, and in its `info` the counts of all kept tracks), which carry
@@ -13,7 +13,7 @@ everything:
 |---|---|---|
 | clear single track | one particle in the top and in the middle layer (one two-end hit, or two neighbouring paddles hit together), both points inside their paddles | L2 muonic (`clean`) |
 | passes the Al block | the straight line through the top and middle points has a path in the block (`into`) and meets the bottom layer inside its edges (`accepted`): a muon that went on would cross the bottom layer | L2 muonic |
-| stopped | no hit at all (either end, any paddle) in the bottom layer (`vetoed`) | L2 muonic |
+| bottom layer | not a cut since 0.8.0 (the user, 2026-12-15: loosen first, cut later; an unrelated bottom hit must not throw away a stopped muon): the candidates are kept with and without a bottom hit; `vetoed` (1 = no hit at all, either end, any paddle) and the hits are in the summary's event list and `stop_lyso_events.csv` | L2 muonic |
 | LYSO at the same time | a LYSO event in the prompt window, t_LYSO − t_middle = board-8 offset ± 3 σ (20.7–40.7 ns for runs 102–107) | L2 muonic |
 | position | the event's crystal on the flood map (row, column; its centre in the panel's own frame) from the setup's crystal ID map ([`setups/<setup>_lyso_id_map.csv`](../../setups/README.md#lyso-crystal-id-map)); crystal 0 = no crystal spot there (the panel's corners and outer rings). Without an ID map: the run's own crystal map, or that of all the runs given for a run with too few LYSO events | [`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) |
 | signal | s = P + Q + R + S as measured (ADC × ns), no crystal gain correction | pqrs_area.py |
@@ -101,3 +101,9 @@ within half their distance d of that place; the fit runs from the shoulder − 0
 0.4 d and 0.8 d and with 70 and 140 keV smoothing for the systematic. In 0.7.0 the fit range was 'above half the top':
 on runs 102-161 that starts right at the shoulder, and above 60 % of the top the two Gaussians swapped roles (a broad
 one under a narrow peak), which moved the shoulder by 215 keV.
+
+**No bottom-hit cut (0.8.0, 2026-12-15).** The user loosens the selection first and cuts later: the candidates are
+every accepted track into the Al block, with or without a hit in the bottom layer (until 0.7.1 only those without
+one). The summary counts both, and the event list (`Bh`) and `stop_lyso_events.csv` (`vetoed`, `bottom_hits`,
+`n_ab_bottom`, `n_one_bottom`) carry the bottom hits for the cuts. File and plot names stay. L3 lyso_energy takes the
+same candidates (it imports `numbers()`).

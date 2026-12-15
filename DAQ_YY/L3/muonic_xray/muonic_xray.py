@@ -68,7 +68,7 @@ folder given: the L3/muonic_xray beside its L2; or --out):
         stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
         stop_spectrum_all                every prompt LYSO event of the candidates with a charge, four
                                          corners or not, as a line (the four-corner ones also drawn on their own)
-        stop_spectrum_xray               the same at 20-500 keV in 10 keV bins (the simulation's spectra's range),
+        stop_spectrum_xray               the same at 20-500 keV in 2 keV bins (the simulation's spectra's range),
                                          the muonic Al lines marked (only with the keV scale)
         stop_spectrum_logx               the same on a log energy axis from 10 keV (bins of equal width in log E):
                                          the X-ray range and the muon peak in one view
@@ -105,7 +105,7 @@ matplotlib.use("Agg")
 import matplotlib.patheffects as patheffects  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
@@ -121,7 +121,8 @@ STRAIGHT_SIGMA = 3.0            # straight through-going: the bottom point withi
 PARTIAL_EVENTS = os.path.join("pqrs", "partial_events.npz")   # in runNNNNN/LYSO: the run's spectra (pqrs_area.py)
 SUM_KEYS = ("s_edges", "s_plot", "n_en", "s_full", "s_max", "n_low")   # its sum spectra: the only arrays read
 LU_FILE = os.path.join("lyso_energy", "lyso_calibration.json")   # in an L3 folder: the Lu-176 scale (lyso_energy.py)
-XRAY_VIEW = (20.0, 500.0, 10.0)   # stop_spectrum_xray: keV from, to, bin width (the simulation's 20-500 keV spectra)
+XRAY_VIEW = (20.0, 500.0, 2.0)    # stop_spectrum_xray: keV from, to, bin width (20-500 keV as the simulation's
+                                  # spectra; 2 keV bins: the user, 2026-12-15)
 AL_LINES = ((r"L$_\alpha$", 66.1), (r"L$_\beta$", 89.2),     # the muonic Al lines, keV (measured energies)
             (r"K$_\alpha$", 346.8), (r"K$_\beta$", 412.9))
 AL_MODEL = "65.7, 88.7, 354.9 and 420.6 keV"   # the same lines in Geant4's cascade model (the TOFmeter simulation)

@@ -67,7 +67,7 @@ effect of the fit range and the smoothing; and Lu-176's onsets 290, 395 and 597 
 bracket — see below) and `lyso_sum_spectrum_full` (the same from 0
 up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
 (every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
-`stop_spectrum_xray` (the same at 20–500 keV in 10 keV bins, the range of the simulation's spectra, with the muonic Al
+`stop_spectrum_xray` (the same at 20–500 keV in 2 keV bins, the range of the simulation's spectra, with the muonic Al
 lines marked at their measured energies Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV; only with the keV scale),
 `stop_spectrum_logx` (the same on a log energy axis from 10 keV, 20 bins of equal width in log E a decade: the X-ray
 range and the muon peak in one view),

@@ -1,0 +1,9 @@
+# Frozen constants of setup three_layer_2026-12-10: every run of the setup uses them, so the runs can be summed
+# one after the other (pqrs_area.py --combined-only, combine_run_analysis.sh step 5).
+# Made 2026-12-14 11:23 by pqrs_area.py 1.5.0 --freeze from run00102-00134 (31 runs): 6,951,307 complete LYSO events.
+# May be edited by hand; the runs' partial_events.npz are then made again by themselves.
+
+[lyso]
+en_min = 64000.0    # ADC x ns: bottom of the crystal spectra and the flood-map cut (en_max / 10)
+en_max = 640000.0   # ADC x ns: top of the crystal spectra (99.5 % of s below it, rounded up)
+en_bin = 640.0      # ADC x ns: spectrum bin (en_max / 1000)

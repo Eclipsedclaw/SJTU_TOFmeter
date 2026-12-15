@@ -21,7 +21,11 @@ Method (per run; the runs of --multi taken together):
               its own errors inside): a muon that kept going would cross the bottom layer
     into      the line has a path in the block; 'outside' (the control sample): no path in the block, and it meets
               the block's top face more than --outside-cm (2 cm) beyond the block's edge
-    veto      no hit at all (either end, any paddle) in the bottom layer in the event (L0's 30 ns window)
+    veto      no hit at all (either end, any paddle) in the bottom layer in the event (L0's 30 ns window): the flag
+              'vetoed' (1 = no bottom hit; bottom_hits, n_ab_bottom, n_one_bottom: the hits it counts)
+    candidates every accepted track into the block, WITH OR WITHOUT a bottom hit (since 0.4.0, the user's choice
+              2026-12-15: a loose selection first, the bottom-layer cut in L3; until 0.3.3 only the vetoed ones).
+              The stop test below still compares the tracks with and without a bottom hit
     expected  most vetoed tracks are not stops: each paddle layer misses ~10 % of the muons that cross it (gaps
               between paddles; measured here on the middle layer with top + bottom tracks), and lines near the
               bottom layer's edge often miss it. So the slow tracks (heavy or late) of a sample are compared with
@@ -61,9 +65,9 @@ Method (per run; the runs of --multi taken together):
               (../../common/tracking.py), --delayed-us or the partial format change, or with --remake. The runs
               are then read from their partials twice: first for what is measured on all runs at once (each paddle
               pair's median dt per calibration, the early width, the board-8 offset), then for the flags of the
-              settings, the LYSO matches, the counts and the fixed-bin histograms. Only the stop candidates and the
-              tracks with a prompt LYSO event are kept to the end (~0.3 MB per 25-min run). The numbers are the
-              same as when every run is held in memory at once.
+              settings, the LYSO matches, the counts and the fixed-bin histograms. Only the candidates and the
+              tracks with a prompt LYSO event are kept to the end (~1.2 MB per 25-min run; ~0.3 MB until 0.3.3,
+              which kept only the vetoed ones). The numbers are the same as when every run is held in memory.
 No MIP energy or muon energy is put into the data: times, signals and LYSO charges stay as measured (ns, muon
 peaks, ADC x ns). The one expectation used is <1/beta> in dt's path term (longer paths of inclined tracks): not
 beta = 1 but the median 1/beta of EXPACS sea-level muons through the lab's lead, from the Geant4 lead scan of
@@ -80,18 +84,20 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
     muonic_summary.txt   the runs, the selection step by step, the middle layer's own inefficiency, slow
                          against all tracks (into the block and the control, per threshold group), the LYSO offset
                          and live share, the delayed hits, the candidates
-    candidates.csv       every vetoed track into the block (stop candidates) with its numbers and LYSO events
-    muonic.root          tree 'tracks': the stop candidates and every track with a prompt LYSO event (--all-rows:
+    candidates.csv       every candidate (accepted track into the block, with or without a bottom hit: column
+                         vetoed) with its numbers and LYSO events
+    muonic.root          tree 'tracks': the candidates and every track with a prompt LYSO event (--all-rows:
                          every kept track; the memory then grows with the runs again), with the numbers above;
                          'info' with the counts of all kept tracks (read by ../../L3/muonic_xray)
     plots/ (one plot per file):
         no_bottom_fraction    share of tracks without a bottom hit against the distance to the bottom layer's
                               edge: into the block / control, all / heavy or late
-        middle_signal         middle-layer signal: through the block with a bottom hit, stop candidates, control
+        middle_signal         middle-layer signal: into the block with and without a bottom hit, control
         time_of_flight        dt of the same three samples
-        candidates_top_view   where the stop candidates meet the block's top face (block and LYSO outlines)
-        delayed_hits          when the first later hit in the middle or bottom layer came: stop candidates,
-                              tracks that went through, chance
+        candidates_top_view   where the candidates meet the block's top face, with and without a bottom hit
+                              (block and LYSO outlines)
+        delayed_hits          when the first later hit in the middle or bottom layer came: tracks into the block
+                              without a bottom hit, tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
         lyso_muon_signal      LYSO charge of the prompt LYSO events of the tracks crossing the panel
     and in each run's L2/muonic: partial.npz (see 'in turn'; used again by the next combination of runs)
@@ -124,7 +130,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.3.3"
+VERSION = "0.4.0"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -843,8 +849,8 @@ def poisson_sig(obs, exp, err):
 
 class Sums:
     """What the summary and the plots need from ALL kept tracks, added run by run: counts (per run, per threshold
-    group and sample for the stop test) and fixed-bin histograms. Rows are kept only for the stop candidates and
-    the tracks with a prompt LYSO event (all rows with --all-rows)."""
+    group and sample for the stop test) and fixed-bin histograms. Rows are kept only for the candidates (into the
+    block, with or without a bottom hit) and the tracks with a prompt LYSO event (all rows with --all-rows)."""
 
     def __init__(self, top, mid, bot, args):
         self.top, self.mid, self.bot, self.args = top, mid, bot, args
@@ -932,7 +938,7 @@ class Sums:
             D["mid"] += int((T[f"dly_ab_{mid}"][m] > 0).sum())
             D["bot"] += int((T[f"dly_ab_{bot}"][m] > 0).sum())
             D["any"] += int(((T[f"dly_{mid}"][m] > 0) | (T[f"dly_{bot}"][m] > 0)).sum())
-        keep = np.ones(len(T["event"]), bool) if args.all_rows else (stop | (T["lyso_n"] > 0))
+        keep = np.ones(len(T["event"]), bool) if args.all_rows else (masks["cand"] | (T["lyso_n"] > 0))
         self.rows.append({k: v[keep] for k, v in T.items()})
 
     def table(self):
@@ -996,13 +1002,14 @@ def accept_text(args):
 
 def sample_masks(A):
     acc = A["accepted"] == 1
-    return {"through": acc & (A["into"] == 1) & (A["vetoed"] == 0),
+    return {"cand": acc & (A["into"] == 1),          # the candidates: with or without a bottom hit (0.4.0)
+            "through": acc & (A["into"] == 1) & (A["vetoed"] == 0),
             "stop": acc & (A["into"] == 1) & (A["vetoed"] == 1),
             "control": acc & (A["control"] == 1) & (A["vetoed"] == 1)}
 
 
 SAMPLE_LABEL = {"through": "into the block, bottom hit (went through)",
-                "stop": "into the block, no bottom hit (stop candidates)",
+                "stop": "into the block, no bottom hit (stopped?)",
                 "control": "outside the block, no bottom hit (control)"}
 
 
@@ -1039,6 +1046,9 @@ def plot_shapes(ctx, sums, args, key, bins, xlabel, name, ttl, cap, cut=None):
 
 
 def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
+    """Where the candidates meet the block's top face: with a bottom hit (light, drawn first), without one (grey;
+    heavy or late: black), their prompt LYSO events (dots with a bottom hit, squares without); around the block
+    the control tracks without a bottom hit."""
     masks = sample_masks(A)
     top = mc.TopView(setup)
     P = lambda m: top.page(A["x_block"][m], A["y_block"][m])          # noqa: E731  (page coordinates)
@@ -1057,16 +1067,23 @@ def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
     cx, cy = np.concatenate(sums.control_x), np.concatenate(sums.control_y)
     ax.plot(*top.page(cx, cy), "o", ms=2.2, color=CATEGORICAL[1], alpha=0.6, mec="none",
             label=f"outside the block, no bottom hit (control): {len(cx)}")
+    hit = masks["through"]
+    ax.plot(*P(hit), "o", ms=2.0, color=SAMPLE_COLORS["through"], alpha=0.35, mec="none",
+            label=f"candidates with a bottom hit: {int(hit.sum())}")
     s = masks["stop"]
     slow = s & ((A["heavy"] == 1) | (A["late"] == 1))
     ax.plot(*P(s & ~slow), "o", ms=3.2, color=MUTED, mec="none",
-            label=f"stop candidates, neither heavy nor late: {int((s & ~slow).sum())}")
+            label=f"candidates without a bottom hit, neither heavy nor late: {int((s & ~slow).sum())}")
     ax.plot(*P(slow), "o", ms=4.2, color=INK, mec="white", mew=0.6,
-            label=f"stop candidates, heavy or late: {int(slow.sum())}")
+            label=f"candidates without a bottom hit, heavy or late: {int(slow.sum())}")
+    ly_hit = hit & (A["lyso_n"] > 0)
+    if ly_hit.any():
+        ax.plot(*P(ly_hit), "o", ms=2.6, color=CATEGORICAL[2], mec="none",
+                label=f"with a bottom hit and a prompt LYSO event: {int(ly_hit.sum())}")
     ly = s & (A["lyso_n"] > 0)
     if ly.any():
         ax.plot(*P(ly), "s", ms=8, mfc="none", mec=CATEGORICAL[2], mew=1.2,
-                label=f"with a prompt LYSO event: {int(ly.sum())}")
+                label=f"without a bottom hit, with a prompt LYSO event: {int(ly.sum())}")
     lim = 0.5 * max(block["size"][0], block["size"][1]) + 12
     ax.set_xlim(-lim, lim)
     ax.set_ylim(-lim, lim)
@@ -1075,14 +1092,14 @@ def plot_top_view(ctx, A, sums, block, lyso_obj, args, setup):
     ax.set_xlabel(ax.get_xlabel() + " at the block's top face")
     ax.set_ylabel(ax.get_ylabel() + " at the block's top face")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), fontsize=7, frameon=False, ncol=1)
-    mc.title(ax, "Where the tracks without a bottom hit meet the block",
+    mc.title(ax, "Where the candidates meet the block, with and without a bottom hit",
              "accepted top + middle tracks, TOP view (seen from above" + (f", {top.up} up)" if top.turned else ")"))
     ctx.save(fig, "candidates_top_view")
 
 
 def plot_delayed(ctx, A, sums, runs, mid, bot, args):
-    """When the first later hit in the middle or bottom layer came: stop candidates against the tracks that went
-    through (scaled to the same number of tracks) and the chance level."""
+    """When the first later hit in the middle or bottom layer came: the tracks into the block without a bottom hit
+    against the tracks that went through (scaled to the same number of tracks) and the chance level."""
     if not any(R["work"] is not None for R in runs):
         return
     masks = sample_masks(A)
@@ -1111,14 +1128,15 @@ def plot_delayed(ctx, A, sums, runs, mid, bot, args):
     down, up = mc.poisson_band(h)
     m = h > 0
     ax.errorbar(c[m], h[m], yerr=[down[m], up[m]], fmt="o", ms=4.5, color=INK, mec="white", mew=0.8,
-                elinewidth=0.9, capsize=0, label=f"stop candidates: {int(h.sum())} of {n_stop} tracks", zorder=5)
+                elinewidth=0.9, capsize=0, label=f"into the block, no bottom hit: {int(h.sum())} of {n_stop} tracks",
+                zorder=5)
     ax.set_xscale("log")
     ax.set_xlabel(f"time of the first later two-end hit in the {mid} or {bot} layer (ns after the track)")
     ax.set_ylabel("tracks per bin")
     ax.set_ylim(0, None)
     mc.headroom(ax, 1.45)
     ax.legend(loc="upper left", fontsize=7, frameon=False)
-    mc.title(ax, "Later hits after the stop candidates: decay electrons?",
+    mc.title(ax, "Later hits after the tracks without a bottom hit: decay electrons?",
              "two-end hits (a particle crossed the paddle), one-layer events included")
     mc.caption(ax, f"A stopped muon decays after ~2200 ns (µ+) or 864 ns (µ− in Al, 39 %; the rest are captured); "
                    f"its electron often crosses the {mid} layer just above the block. Tracks that went through can "
@@ -1243,8 +1261,8 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
     rows = [("events with a two-end hit in the top and the middle layer", tot["rows"]),
             ("  one particle in each, both points inside their paddles (kept)", tot["clean"]),
             (f"    the line crosses the bottom layer {accept_text(args)} (accepted)", tot["accepted"]),
-            ("      into the block (path in it > 0)", tot["into"]),
-            ("        no bottom hit: stop candidates", tot["into_vetoed"]),
+            ("      into the block (path in it > 0): candidates", tot["into"]),
+            ("        of them without a bottom hit", tot["into_vetoed"]),
             (f"      control: > {args.outside_cm:g} cm outside the block", tot["control"]),
             ("        no bottom hit", tot["control_vetoed"])]
     for text, n in rows:
@@ -1325,17 +1343,17 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
             + (f", median {np.median(qa):,.0f} ADC x ns" if len(qa) else ""))
         rate = sum(R["lyso"]["n"] for R in runs if R["lyso"] is not None) / max(
             sum(R["lyso"]["span_s"] for R in runs if R["lyso"] is not None), 1e-9)
-        stop = acc & (A["into"] == 1) & (A["vetoed"] == 1)
-        n_stop = int(stop.sum())
         say(f"  LYSO events per second (all runs): {rate:,.0f}; by chance in the prompt window: "
             f"{rate * (w1 - w0) * 1e-9:.1e} per track, in the delayed window: "
             f"{rate * (args.delayed_us * 1e3 - w1 + off['offset']) * 1e-9:.3f} per track")
-        say(f"  stop candidates with a prompt LYSO event: {int((stop & (A['lyso_n'] > 0)).sum())} of {n_stop} "
-            f"({int((stop & (A['lyso_n'] > 0) & (A['lyso_complete'] == 1)).sum())} with all four corners); "
-            f"with a delayed one: {int((stop & (A['lyso_delayed_n'] > 0)).sum())} (by chance about "
-            f"{n_stop * rate * (args.delayed_us * 1e3 - w1 + off['offset']) * 1e-9:.1f})")
+        for text, sel in (("candidates", acc & (A["into"] == 1)),
+                          ("  of them without a bottom hit", acc & (A["into"] == 1) & (A["vetoed"] == 1))):
+            n_sel = int(sel.sum())
+            say(f"  {text}: {int((sel & (A['lyso_n'] > 0)).sum())} of {n_sel} with a prompt LYSO event "
+                f"({int((sel & (A['lyso_n'] > 0) & (A['lyso_complete'] == 1)).sum())} with all four corners); "
+                f"with a delayed one: {int((sel & (A['lyso_delayed_n'] > 0)).sum())} (by chance about "
+                f"{n_sel * rate * (args.delayed_us * 1e3 - w1 + off['offset']) * 1e-9:.1f})")
     say("")
-    stop = acc & (A["into"] == 1) & (A["vetoed"] == 1)
     say(f"Delayed hits ({DELAY_MIN_NS:g} ns .. {args.delayed_us:g} us after the track, every hit of L0 incl. "
         "one-layer events): a stopped muon decays (mu+: 2.2 us; mu- in Al: 0.86 us, 39 %, else captured) and the "
         f"electron often crosses the {mid} layer just above the block")
@@ -1348,7 +1366,7 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
         say(f"  {'sample':44s} {'tracks':>7s} {'two-end hit in ' + mid:>20s} {'two-end hit in ' + bot:>20s} "
             f"{'any hit, ' + mid + '/' + bot:>20s}")
         say(f"  {'':44s} {'':>7s} {'seen (chance)':>20s} {'seen (chance)':>20s} {'seen (chance)':>20s}")
-        for key, label in (("stop", "stop candidates (into block, no bottom hit)"),
+        for key, label in (("stop", "into the block, no bottom hit"),
                            ("stop_heavy", f"  heavy (>= {args.heavy_mip:g} peaks)"),
                            ("stop_late", f"  late (> {args.late_sigma:g} sigma)"),
                            ("through", "into the block, bottom hit (went through)"),
@@ -1365,14 +1383,15 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
             "summed over the tracks; one-end hits are mostly noise and afterpulses, a particle gives a two-end hit; "
             f"tracks that went through can also have a muon that stopped below the {bot} layer)")
     say("")
-    S = subset(A, stop)
+    S = subset(A, sample_masks(A)["cand"])
     order = np.lexsort((-np.nan_to_num(S[f"hmip_{mid}"]), -(S["heavy"] + S["late"]),
                         -((S[f"dly_ab_{mid}"] > 0) | (S[f"dly_ab_{bot}"] > 0)).astype(int)))
-    say(f"Stop candidates ({len(order)}; with a delayed two-end hit first, then heavy and late, then by the middle "
-        "signal; all in candidates.csv):")
+    say(f"Candidates ({len(order)}: tracks into the block with or without a bottom hit, {int(S['vetoed'].sum())} "
+        "without; with a delayed two-end hit first, then heavy and late, then by the middle signal; all in "
+        "candidates.csv):")
     hdr = (f"  {'run':9s} {'event':>8s} {'t (s)':>8s} {'top':>5s} {'mid':>5s} {'x blk':>6s} {'y blk':>6s} "
            f"{'path':>5s} {'zen':>4s} {'dt ps':>6s} {'top pk':>6s} {'mid pk':>6s} {'H':>1s} {'L':>1s} "
-           f"{'LYSO q (ADC ns)':>16s} {'Ld':>2s} {'m/b':>4s} {'1st us':>6s}")
+           f"{'Bh':>2s} {'LYSO q (ADC ns)':>16s} {'Ld':>2s} {'m/b':>4s} {'1st us':>6s}")
     say(hdr)
     names = {R["index"]: R["name"] for R in runs}
     pname = {p.index: p.name for p in setup.paddles}
@@ -1384,7 +1403,7 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
             f"{S['theta_tm_deg'][r]:4.0f} {fmt(S['dt_rel_ns'][r] * mc.PS_PER_NS, '{:6.0f}')} "
             f"{fmt(S[f'hmip_{top}'][r], '{:6.2f}')} {fmt(S[f'hmip_{mid}'][r], '{:6.2f}')}"
             f"{'s' if S[f'saturated_{mid}'][r] else ' '}{'H' if S['heavy'][r] else '.'} "
-            f"{'L' if S['late'][r] else '.'} "
+            f"{'L' if S['late'][r] else '.'} {int(S['bottom_hits'][r]):2d} "
             f"{((f'{lyq:,.0f}' if np.isfinite(lyq) else 'no charge') + ('' if S['lyso_complete'][r] else ' (part)')) if S['lyso_n'][r] else '-':>16s} "
             f"{int(S['lyso_delayed_n'][r]):2d} "
             f"{(str(int(S[f'dly_ab_{mid}'][r])) + '/' + str(int(S[f'dly_ab_{bot}'][r]))) if S[f'dly_{mid}'][r] >= 0 else '-':>4s} "
@@ -1393,8 +1412,8 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
         say(f"  ... {len(order) - args.list} more in candidates.csv")
     say("  (x/y blk: where the line meets the block's top face, cm; path: in the block, cm; zen: zenith, deg; dt: "
         "late (+) or early (-) against the pair's fast muons; pk: signal in muon peaks, s = saturated (a lower "
-        f"limit); H heavy, L late; Ld: delayed LYSO events; m/b: delayed two-end hits in the {mid} / {bot} layer; "
-        "1st us: the first of them)")
+        f"limit); H heavy, L late; Bh: hits in the {bot} layer (either end, any paddle; 0 = vetoed); Ld: delayed "
+        f"LYSO events; m/b: delayed two-end hits in the {mid} / {bot} layer; 1st us: the first of them)")
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_summary.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -1407,6 +1426,7 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
     for k, spec in (("x_block", "{:.2f}"), ("y_block", "{:.2f}"), ("sx_block", "{:.2f}"), ("sy_block", "{:.2f}"),
                     ("edge_block_cm", "{:.2f}"), ("path_block_cm", "{:.2f}"), ("theta_tm_deg", "{:.1f}"),
                     ("x_bottom", "{:.1f}"), ("y_bottom", "{:.1f}"), ("bottom_sigma", "{:.2f}"),
+                    ("vetoed", "{:d}"), ("bottom_hits", "{:d}"), (f"n_ab_{bot}", "{:d}"), (f"n_one_{bot}", "{:d}"),
                     ("tof_tm_ns", "{:.3f}"), ("dt_rel_ns", "{:.3f}"), (f"hmip_{top}", "{:.3f}"),
                     (f"hmip_{mid}", "{:.3f}"), (f"saturated_{mid}", "{:d}"), ("heavy", "{:d}"), ("late", "{:d}"),
                     ("crosses_lyso", "{:d}"), ("lyso_n", "{:d}"), ("lyso_dt_ns", "{:.1f}"), ("lyso_q", "{:.0f}"),
@@ -1443,7 +1463,7 @@ def write_root(out, A, runs, sums, off, sigma, setup, args):
                          "inv_beta_from": args.inv_beta_text},
             "lyso_offset": {k: v for k, v in off.items() if not isinstance(v, np.ndarray)},
             "rows": "all kept tracks" if args.all_rows else
-                    "stop candidates (accepted, into, vetoed) and tracks with a prompt LYSO event",
+                    "candidates (accepted, into; with or without a bottom hit) and tracks with a prompt LYSO event",
             "counts": {"tracks": tot["rows"], "kept": tot["clean"], "accepted": tot["accepted"], "into": tot["into"],
                        "stop": tot["into_vetoed"], "core": sums.core, "core_live": sums.core_live}}
     have = [R["lyso"] for R in runs if R["lyso"] is not None]          # for the chance coincidences of L3
@@ -1553,7 +1573,7 @@ def run(runs_paths, out, args):
     ctx = mc.PlotContext(out, foot)
     plot_veto_share(ctx, sums, runs, top, mid, bot, args)
     plot_shapes(ctx, sums, args, f"hmip_{mid}", MIDDLE_BINS, "middle-layer signal (× the paddle's muon peak)",
-                "middle_signal", "Signal in the middle layer: stop candidates against tracks that went through",
+                "middle_signal", "Signal in the middle layer: tracks without a bottom hit against those with one",
                 f"Each sample scaled to one. Muons that stop in the 4 cm of Al are slow at the middle layer and "
                 f"leave a bigger signal there; 'heavy' = ≥ {args.heavy_mip:g} muon peaks. The control (no bottom hit "
                 "outside the block) is mostly muons the bottom layer missed. Saturated pulses count at their "
@@ -1594,9 +1614,9 @@ def main():
     ap.add_argument("--window-ns", type=float, default=None,
                     help="Half width of the prompt LYSO window (ns); default 3 sigma of the offset peak, >= 10 ns")
     ap.add_argument("--delayed-us", type=float, default=10.0, help="Delayed LYSO events up to this time (10 us)")
-    ap.add_argument("--list", type=int, default=60, help="Stop candidates listed in the summary (60)")
+    ap.add_argument("--list", type=int, default=60, help="Candidates listed in the summary (60)")
     ap.add_argument("--all-rows", action="store_true",
-                    help="muonic.root keeps every kept track, not only the stop candidates and the tracks with a "
+                    help="muonic.root keeps every kept track, not only the candidates and the tracks with a "
                          "prompt LYSO event (the memory then grows with the runs)")
     ap.add_argument("--inv-beta", type=float, default=None,
                     help="<1/beta> of dt's path term; default: the median of EXPACS muons from the lead scan")

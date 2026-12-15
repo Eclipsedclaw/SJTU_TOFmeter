@@ -31,7 +31,8 @@ above.
 | line | through the top and middle points only, so tracks with and without a bottom hit are treated alike; its error at any height from the points' errors |
 | accepted | the line meets the bottom layer inside its edges (`--bottom-sigma` 0; more: that many of its own errors inside) |
 | into / control | the line has a path in the block / meets the block's top face > `--outside-cm` (2 cm) beyond its edge |
-| veto | no hit at all (either end, any paddle) in the bottom layer in the event |
+| veto | no hit at all (either end, any paddle) in the bottom layer in the event: the flag `vetoed`, with the hits it counts (`bottom_hits` = `n_ab_bottom` two-end + `n_one_bottom` one-end) |
+| candidates | every accepted track into the block, **with or without a bottom hit** (since 0.4.0: a loose selection here, the bottom-layer cut in L3; until 0.3.3 only the vetoed ones) |
 | expected | for a subset (heavy, late, ...) of a sample (into the block / control): the vetoed share of *all* the sample's tracks in the same bin of distance to the bottom layer's edge, so geometry and the layer's inefficiency cancel; per threshold group (runs with the same thresholds). Stops make heavy/late tracks *into the block* lose their bottom hit more often; the control shows what slow-looking tracks do anyway, so the block's own stops = excess per track into the block − that of the control |
 | heavy / late | middle signal ≥ `--heavy-mip` (1.6) muon peaks / dt > `--late-sigma` (2) x the early width of its paddle pair's fast muons; dt = (t_middle − t_top) − path × ⟨1/β⟩ / c, minus the pair's median |
 | LYSO | the run's PQRS events ([`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py)) on L0's time axis (an event's time: the earliest trigger stamp of its corners, `pqrs_area.py` 1.5.0); the board-8 offset from the peak of t_LYSO − t_middle of all tracks; the prompt event's signal, corners and crystal on the flood map (row, column, its centre in the panel's own frame) go into `muonic.root` for [`../../L3/muonic_xray`](../../L3/muonic_xray/) |
@@ -55,12 +56,18 @@ python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # the stops' LYSO 
 
 Outputs: `muonic_summary.txt` (the runs, the selection step by step, the vetoed tracks against the control's
 expectation for all / heavy / late tracks, the LYSO offset and live share, the delayed hits, the candidates),
-`candidates.csv` (every stop candidate), `muonic.root` (the stop candidates and the tracks with a prompt LYSO
-event, with the numbers above; the counts of all kept tracks in its `info`; `--all-rows`: every kept track) and one
+`candidates.csv` (every candidate, with `vetoed`, `bottom_hits`, `n_ab_bottom`, `n_one_bottom`), `muonic.root` (the
+candidates and the tracks with a prompt LYSO event, with the numbers above; the counts of all kept tracks in its `info`; `--all-rows`: every kept track) and one
 plot per file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`,
 `delayed_hits`, `lyso_time_offset`, `lyso_muon_signal`. `inv_beta_cache.json` keeps ⟨1/β⟩ from the lead scan
 (reading the scan takes ~13 s): it is used while the scan files (size, time), `--lead`, this script and
 `../muons/leadscan_compare.py` are unchanged, and made again otherwise (0.3.3).
+
+0.4.0 (2026-12-15, the user: loosen the selection first, cut later in L3): the bottom layer is no longer a veto for
+the candidates. Every accepted track into the block is kept with its bottom hits (57 runs 102–161: 80,339 instead of
+19,157), so L3 can cut on them. The stop test, `no_bottom_fraction`, `middle_signal`, `time_of_flight` and
+`delayed_hits` still compare the tracks with and without a bottom hit; `candidates_top_view` shows both. L3
+`muonic_xray.py` still takes only the tracks without a bottom hit as its stop candidates (its own cut in `numbers()`).
 
 0.3.3 (2026-12-14): the LYSO live share (`core_live / core` in `muonic.root`'s info) counts only the runs that have
 LYSO events (before, a run without `lyso_events.root` lowered it); a run of another setup than the first run stops
@@ -74,8 +81,8 @@ only the LYSO events near a track (−5.6 … +15.2 µs). A partial is made agai
 results, its calibration or setup file, `../../common/tracking.py`, `--delayed-us` or the partial format change
 (`--remake`: always). The combination then reads the partials twice: first for what all runs measure together
 (each paddle pair's median dt per calibration, the early width, the board-8 offset), then for the settings' flags,
-the LYSO matches, the counts and the fixed-bin histograms. Only the stop candidates and the tracks with a prompt
-LYSO event stay in memory (~0.3 MB per 25-min run). The numbers, `candidates.csv` and the plots are the same as
+the LYSO matches, the counts and the fixed-bin histograms. Only the candidates and the tracks with a prompt
+LYSO event stay in memory (~0.3 MB per 25-min run; ~1.2 MB since 0.4.0 keeps the tracks with a bottom hit too). The numbers, `candidates.csv` and the plots are the same as
 with 0.2.0, which held every run at once (tested on synthetic runs).
 
 First look (runs 102–107, 42 min, 2026-12-10): 2020 tracks into the block, 487 without a bottom hit. In runs

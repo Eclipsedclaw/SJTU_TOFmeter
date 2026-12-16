@@ -131,7 +131,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -258,8 +258,34 @@ def thresholds(info0, setup):
     return out
 
 
-def read_lyso(run, origin_ns):
-    """The run's LYSO events (pqrs_area.py), on L0's time axis and sorted by time; None if there are none."""
+_PICK = False
+
+
+def read_entries(path, cols, entries):
+    """{column: array} of the tree 'events' at the given entry numbers (sorted), read in one pass (RDataFrame)."""
+    global _PICK
+    if not _PICK:
+        mc.ROOT.gInterpreter.Declare("""
+#include <algorithm>
+#include <vector>
+namespace muonic_pick {
+std::vector<ULong64_t> entries;
+void set(const void* p, size_t n) { auto q = static_cast<const ULong64_t*>(p); entries.assign(q, q + n); }
+bool has(ULong64_t e) { return std::binary_search(entries.begin(), entries.end(), e); }
+}""")
+        _PICK = True
+    e = np.ascontiguousarray(entries, dtype=np.uint64)
+    mc.ROOT.muonic_pick.set(e if len(e) else np.zeros(1, np.uint64), len(e))
+    d = mc.ROOT.RDataFrame("events", path).Filter("muonic_pick::has(rdfentry_)").AsNumpy(cols)
+    mc.ROOT.muonic_pick.set(np.zeros(1, np.uint64), 0)
+    return {k: np.asarray(v) for k, v in d.items()}
+
+
+def read_lyso(run, origin_ns, t0=None, near=None):
+    """The run's LYSO events (pqrs_area.py), on L0's time axis and sorted by time; None if there are none. With t0
+    (the tracks' middle-layer times, ns) and near (ns from them): only the events near a track, the ones a partial
+    keeps (a multi-thread DAQ run has ~20 million LYSO events, ~10 GB in memory all together); out["n_all"] counts
+    them all (0.4.5)."""
     path = os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)
     if not os.path.isfile(path):
         return None
@@ -272,7 +298,23 @@ def read_lyso(run, origin_ns):
     if "time_t50_ns" not in have:            # pqrs_area.py before 1.5.0: time_ns = mean of the corners' t50
         print(f"  {path}: LYSO event time = mean of the corners' t50 (pqrs_area.py before 1.5.0, two peaks): "
               "rerun ../../scripts/pqrs_area.py for the earliest trigger stamp")
-    L = mc.read_tree(path, "events", cols + newer)
+    if t0 is None:
+        L = mc.read_tree(path, "events", cols + newer)
+        n_all = len(L["time_ns"])
+    else:                                    # as make_partial's selection, on the times alone first
+        t = mc.read_tree(path, "events", ["time_ns"])["time_ns"] - origin_ns
+        n_all = len(t)
+        order = np.argsort(t, kind="stable")
+        ts = t[order]
+        del t
+        a = np.searchsorted(ts, t0 + near[0], "left")
+        b = np.searchsorted(ts, t0 + near[1], "right")
+        del ts
+        d = np.zeros(n_all + 1, np.int64)
+        np.add.at(d, a, 1)
+        np.add.at(d, b, -1)
+        L = read_entries(path, cols + newer, np.sort(order[np.cumsum(d)[:-1] > 0]))
+        del order, d
     t = L["time_ns"] - origin_ns
     order = np.argsort(t, kind="stable")
     out = {k: np.asarray(v)[order] for k, v in L.items()}
@@ -291,6 +333,7 @@ def read_lyso(run, origin_ns):
     out["busy"] = float(np.mean(list(busy.values()))) if busy else float("nan")
     out["span_s"] = float(info.get("span_s", float("nan")))
     out["path"] = path
+    out["n_all"] = n_all
     return out
 
 
@@ -325,9 +368,10 @@ def middle_share(T, setup, top, mid, bot, block):
     return int(inside.sum()), int((inside & hit).sum())
 
 
-def read_run(run, run_index, top, mid, bot, block):
+def read_run(run, run_index, top, mid, bot, block, near=None):
     """One run's kept tracks with everything the selection needs (one row per event with a top and a middle
-    point), its LYSO events, every hit (if L0 kept them) and its numbers."""
+    point), its LYSO events (near: only those within near[0] .. near[1] ns of a track's middle-layer time), every
+    hit (if L0 kept them) and its numbers."""
     l0, l1 = mc.l0_of(run), mc.l1_of(run)
     info0 = mc.read_info(os.path.join(l0, mc.L0_FILE))
     info1 = mc.read_info(os.path.join(l1, mc.L1_FILE))
@@ -359,7 +403,8 @@ def read_run(run, run_index, top, mid, bot, block):
     return {"run": run, "index": run_index, "name": os.path.basename(run), "setup": setup, "calibration": cal_path,
             "span_s": float(info0.get("span_ns", float("nan"))) * 1e-9, "thresholds": thresholds(info0, setup),
             "note": str((info0.get("conf") or {}).get("note", "")), "tracks": T, "middle_share": mid_share,
-            "lyso": read_lyso(run, origin_ns), "work": read_work_hits(run)}
+            "lyso": read_lyso(run, origin_ns, None if near is None else T[f"t_{mid}"], near),
+            "work": read_work_hits(run)}
 
 
 # ---- one run's partial ----
@@ -426,7 +471,7 @@ def read_meta(path):
 
 def make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near):
     """Read one run completely (as before), keep what the merge needs, write it to `path`; returns its record."""
-    R = read_run(run, 0, top, mid, bot, block)
+    R = read_run(run, 0, top, mid, bot, block, near)
     derive(R, top, mid, bot, block, lyso_obj)
     match_delayed([R], mid, bot, args)
     T = R["tracks"]
@@ -444,8 +489,8 @@ def make_partial(run, path, key, top, mid, bot, block, lyso_obj, args, near):
         np.add.at(d, b, -1)
         keep = np.cumsum(d)[:-1] > 0               # every LYSO event near at least one track, still sorted by time
         arrays.update({f"N.{k}": np.asarray(L[k])[keep] for k in NEAR_COLS})
-        lyso = {"busy": L["busy"], "span_s": L["span_s"], "n": int(len(L["t"])), "near": int(keep.sum()),
-                "path": L["path"]}
+        lyso = {"busy": L["busy"], "span_s": L["span_s"], "n": int(L.get("n_all", len(L["t"]))),
+                "near": int(keep.sum()), "path": L["path"]}
     poor = sorted(nm for nm, v in (mc.read_json(R["calibration"]).get("paddles") or {}).items()
                   if (v or {}).get("timing_poor"))
     meta = {"partial_version": PARTIAL_VERSION, "script": f"muonic_select.py {VERSION}", "created": mc.now_text(),

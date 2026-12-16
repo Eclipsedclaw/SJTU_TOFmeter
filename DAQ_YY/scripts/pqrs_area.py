@@ -24,6 +24,12 @@ Steps (for each run, and for all the given runs together when there are several)
      Speed (1.5.1): the loop is compiled with optimisation (#pragma cling optimize(2)) and the four corners are
      read side by side in READ_THREADS threads; the plots are drawn in PLOT_PROCS forked processes. A 30-min run:
      85 s -> 32 s, the same numbers and plots.
+     File by file (1.7.0): with the setup's ID map a run's files are read one after the other (the next one is read
+     while a file's events are built and written), so the memory no longer grows with the run (a multi-thread DAQ
+     run: 18 files, ~66 million LYSO records, ~30 GB; before 1.7.0 all its records were in memory at once and the
+     step was killed for want of memory). The events that a record of the next file could still join (those ending
+     less than the window before the earliest time that file can bring) wait for it; every number, plot and event
+     is the same as when the whole run is read at once.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
      The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
      corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
@@ -161,7 +167,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -225,8 +231,10 @@ FLAGS = [
 
 CPP = r"""
 #pragma cling optimize(2)
+#include "TFile.h"
 #include "TTree.h"
 #include "TLeaf.h"
+#include <string>
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -316,6 +324,66 @@ Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int s
   t->SetBranchStatus("*", 1);
   return last - first;
 }
+// The ttt of a channel tree's first entry: the channel's earliest record in the file (they come in time order).
+ULong64_t first_ttt(TTree* t)
+{
+  ULong64_t tt = 0;
+  if (t->GetEntries() < 1) return 0;
+  t->SetBranchStatus("*", 0);
+  t->SetBranchStatus("ttt", 1);
+  t->SetBranchAddress("ttt", &tt);
+  t->GetEntry(0);
+  t->ResetBranchAddresses();
+  t->SetBranchStatus("*", 1);
+  return tt;
+}
+// lyso_events.root's tree written a slice of events at a time (analyse_run): the branches in the given order,
+// types[k] 'D' (Double_t) or 'I' (Int_t); fill() takes a slice as two row-major tables, its D and its I columns.
+struct Writer {
+  TFile* f = nullptr;
+  TTree* t = nullptr;
+  std::vector<Double_t> d;
+  std::vector<Int_t> iv;
+  int nd = 0, ni = 0;
+  bool open(const char* path, const char* name, int comp, const std::vector<std::string>& cols, const char* types)
+  {
+    const std::string ty(types);
+    if (ty.size() != cols.size()) return false;
+    f = TFile::Open(path, "RECREATE", "", comp);
+    if (!f || f->IsZombie()) return false;
+    for (char c : ty) { if (c == 'D') ++nd; else ++ni; }
+    d.assign(nd, 0.0);                                  // sized before the branches take their addresses
+    iv.assign(ni, 0);
+    t = new TTree(name, name);
+    int jd = 0, ji = 0;
+    for (size_t k = 0; k < cols.size(); ++k) {
+      const std::string leaf = cols[k] + (ty[k] == 'D' ? "/D" : "/I");
+      if (ty[k] == 'D') t->Branch(cols[k].c_str(), &d[jd++], leaf.c_str());
+      else t->Branch(cols[k].c_str(), &iv[ji++], leaf.c_str());
+    }
+    return true;
+  }
+  void fill(Long64_t n, const Double_t* D, const Int_t* I)
+  {
+    for (Long64_t r = 0; r < n; ++r) {
+      for (int j = 0; j < nd; ++j) d[j] = D[r * nd + j];
+      for (int j = 0; j < ni; ++j) iv[j] = I[r * ni + j];
+      t->Fill();
+    }
+  }
+  Long64_t close()
+  {
+    if (!f) return -1;
+    f->cd();
+    const Long64_t n = t->GetEntries();
+    t->Write("", TObject::kOverwrite);
+    f->Close();
+    delete f;                                           // the tree goes with its file
+    f = nullptr;
+    t = nullptr;
+    return n;
+  }
+};
 }
 """
 _declared = False
@@ -328,6 +396,7 @@ def declare():
         if not ROOT.gInterpreter.Declare(CPP):
             sys.exit("ERROR: the C++ waveform reader did not compile")
         ROOT.pqrs.measure.__release_gil__ = True     # the threads run the C++ loop at the same time
+        ROOT.pqrs.Writer.fill.__release_gil__ = True  # the reading threads go on while a slice is written
         _declared = True
 
 
@@ -374,8 +443,12 @@ def lyso_channels(args, path):
     return [int(det[k]) for k in READOUTS], os.path.basename(setup.path)
 
 
-def read_run(folder, args):
-    """Every record of the four LYSO channels of one run, measured. Returns a namespace (see the end)."""
+MEASURED = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np.float32, "noise": np.float32,
+            "height": np.float32, "t50": np.float32, "charge": np.float64, "gend": np.int32, "flags": np.int32}
+
+
+def run_meta(folder, args):
+    """What read_run knows of a run before its records: files, entries and first ttt per channel and file, .conf."""
     declare()
     rf = mc.run_files(folder)
     mc.check_run_files(rf) if hasattr(mc, "check_run_files") else None
@@ -392,70 +465,84 @@ def read_run(folder, args):
     for c in chans:
         pos = conf.positive(c)
         signs.append(-1 if pos is False else 1)
-    files = []
-    total = 0
+    counts, firsts = [], []
     for path in rf.files:
         f = ROOT.TFile.Open(path)
         if not f or f.IsZombie():
             sys.exit(f"ERROR: cannot open {path}")
-        n = {}
+        n, ft = {}, {}
         for c in chans:
             t = f.Get(f"ch{c}")
             n[c] = int(t.GetEntries()) if t else 0
             if args.max_records:
                 n[c] = min(n[c], args.max_records)
+            ft[c] = int(ROOT.pqrs.first_ttt(t)) if n[c] else None
         f.Close()
-        files.append((path, n))
-        total += sum(n.values())
-    name = os.path.basename(os.path.normpath(rf.folder))
-    cols = {c: {k: [] for k in ("ttt", "tbusy", "nsamps", "base", "noise", "height", "t50", "charge", "gend",
-                                "flags", "file")} for c in chans}
+        counts.append(n)
+        firsts.append(ft)
+    return argparse.Namespace(name=os.path.basename(os.path.normpath(rf.folder)), folder=rf.folder,
+                              files=list(rf.files), counts=counts, first_ttt=firsts, conf=conf, ref=ref, nb=nb,
+                              chans=chans, chan_source=chan_source, signs=signs, file_ids=file_ids)
+
+
+def measure_job(meta, args, job, bar, lock):
+    """One channel of one file measured (pqrs::measure), in its own TFile (the threads share no ROOT object).
+    job = (file index, path, channel, sign, entries)."""
+    fi, path, c, sign, n_c = job
     mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
-    bar = Progress(f"Reading {name}", total)
+    f = ROOT.TFile.Open(path)
+    t = f.Get(f"ch{c}")
+    v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
+         "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
+         "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
+         "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
+         "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
+    for start in range(0, n_c, CHUNK):
+        stop = min(start + CHUNK, n_c)
+        ROOT.pqrs.measure(t, start, stop, meta.ref, meta.nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
+                          v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
+                          v["charge"], v["gend"], v["flags"])
+        with lock:
+            bar.update(stop - start, note=f"ch{c} file {fi}")
+    out = {k: as_array(vec, MEASURED[k]) for k, vec in v.items()}
+    f.Close()
+    return out
+
+
+def record_times(d, ref):
+    """time = ttt x 2 ns + (t50 - trigger sample) x 2 ns (the trigger stamp alone where t50 is NaN)."""
+    rel = np.where(np.isfinite(d["t50"]), d["t50"] - ref, 0.0)
+    return d["ttt"].astype(np.int64).astype(np.float64) * mc.NS_PER_TICK + rel.astype(np.float64) * mc.NS_PER_SAMPLE
+
+
+def read_run(folder, args):
+    """Every record of the four LYSO channels of one run, measured, all in memory (without an ID map: main_in_memory;
+    with one, analyse_run reads the run file by file). Returns a namespace (see the end)."""
+    meta = run_meta(folder, args)
+    chans = meta.chans
+    total = sum(sum(n.values()) for n in meta.counts)
+    cols = {c: {k: [] for k in tuple(MEASURED) + ("file",)} for c in chans}
+    bar = Progress(f"Reading {meta.name}", total)
     lock = threading.Lock()
-    dt = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np.float32, "noise": np.float32,
-          "height": np.float32, "t50": np.float32, "charge": np.float64, "gend": np.int32, "flags": np.int32}
-
-    def measure(job):
-        """One channel of one file, in its own TFile (the threads share no ROOT object)."""
-        fi, path, c, sign, n_c = job
-        f = ROOT.TFile.Open(path)
-        t = f.Get(f"ch{c}")
-        v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
-             "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
-             "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
-             "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
-             "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
-        for start in range(0, n_c, CHUNK):
-            stop = min(start + CHUNK, n_c)
-            ROOT.pqrs.measure(t, start, stop, ref, nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
-                              v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
-                              v["charge"], v["gend"], v["flags"])
-            with lock:
-                bar.update(stop - start, note=f"ch{c} file {fi}")
-        out = {k: as_array(vec, dt[k]) for k, vec in v.items()}
-        f.Close()
-        return out
-
-    jobs = [(fi, path, c, sign, n[c]) for fi, (path, n) in enumerate(files) for c, sign in zip(chans, signs) if n[c]]
+    jobs = [(fi, path, c, sign, n[c]) for fi, (path, n) in enumerate(zip(meta.files, meta.counts))
+            for c, sign in zip(chans, meta.signs) if n[c]]
     with ThreadPoolExecutor(max_workers=READ_THREADS) as pool:
-        done = list(pool.map(measure, jobs))         # in the order of the jobs: file by file, P Q R S
+        done = list(pool.map(lambda job: measure_job(meta, args, job, bar, lock), jobs))   # file by file, P Q R S
     for (fi, _, c, _, _), out in zip(jobs, done):
         for k, a in out.items():
             cols[c][k].append(a)
         cols[c]["file"].append(np.full(len(out["ttt"]), fi, np.int16))
     bar.close()
     if not any(len(a) for c in chans for a in cols[c]["ttt"]):
-        sys.exit(f"ERROR: {name}: no record in the LYSO channels " + ", ".join(f"ch{c}" for c in chans))
+        sys.exit(f"ERROR: {meta.name}: no record in the LYSO channels " + ", ".join(f"ch{c}" for c in chans))
     chan = {}
     for c in chans:
-        d = {k: (np.concatenate(a) if a else np.zeros(0, dt.get(k, np.int16))) for k, a in cols[c].items()}
+        d = {k: (np.concatenate(a) if a else np.zeros(0, MEASURED.get(k, np.int16))) for k, a in cols[c].items()}
         ttt = d["ttt"].astype(np.int64)
         if len(ttt) and np.any(np.diff(ttt) < 0):
             print(f"WARNING: ch{c}: ttt goes back {int((np.diff(ttt) < 0).sum())} time(s) inside the run "
                   "(a counter reset?): the event building needs time-ordered records")
-        rel = np.where(np.isfinite(d["t50"]), d["t50"] - ref, 0.0)
-        d["t"] = ttt.astype(np.float64) * mc.NS_PER_TICK + rel.astype(np.float64) * mc.NS_PER_SAMPLE
+        d["t"] = record_times(d, meta.ref)
         chan[c] = d
     first = min(int(chan[c]["ttt"].min()) for c in chans if len(chan[c]["ttt"]))
     last = max(int(chan[c]["ttt"].max()) for c in chans if len(chan[c]["ttt"]))
@@ -464,9 +551,7 @@ def read_run(folder, args):
     for c in chans:
         tb = chan[c]["tbusy"].astype(np.int64)
         busy[c] = float((tb[-1] - tb[0]) * mc.NS_PER_BUSY_TICK * 1e-9 / span_s) if len(tb) > 1 and span_s > 0 else 0.0
-    return argparse.Namespace(name=name, folder=rf.folder, files=[p for p, _ in files], conf=conf, ref=ref, nb=nb,
-                              chans=chans, chan_source=chan_source, signs=signs, chan=chan, span_s=span_s,
-                              ttt_first=first, busy=busy, file_ids=file_ids)
+    return argparse.Namespace(**vars(meta), chan=chan, span_s=span_s, ttt_first=first, busy=busy)
 
 
 # =====================================================================
@@ -1212,18 +1297,39 @@ def lyso_tree(run, ev, s, X, Y, xx, yy, pix, kind, pitch):
     return cols
 
 
-def multiplicity_lines(ev):
-    n_ev = len(ev["complete"])
+def mult_stats(ev):
+    """multiplicity_lines' numbers of some events; summed over a run's files with add_stats."""
     nch = (ev["counts"] > 0).sum(axis=1)
+    return {"n_ev": int(len(ev["complete"])), "nch": np.array([int((nch == k).sum()) for k in (1, 2, 3, 4)], np.int64),
+            "dup": int((ev["counts"] > 1).any(axis=1).sum()), "complete": int(ev["complete"].sum()),
+            "spread": [ev["spread"][ev["complete"]]]}
+
+
+def add_stats(A, B):
+    """A + B of mult_stats or chan_stats (A None: B); lists are joined, dicts of counts added key by key."""
+    if A is None:
+        return B
+    out = {}
+    for k, v in A.items():
+        if isinstance(v, dict):
+            out[k] = dict(v)
+            for x, n in B[k].items():
+                out[k][x] = out[k].get(x, 0) + n
+        else:
+            out[k] = v + B[k]
+    return out
+
+
+def multiplicity_lines(m):
+    n_ev = m["n_ev"]
     lines = [f"  events               : {n_ev:,}"]
     for k in (1, 2, 3, 4):
-        m = int((nch == k).sum())
-        lines.append(f"  with {k} channel{'s' if k > 1 else ' '}       : {m:>10,}  ({100 * m / max(n_ev, 1):5.1f} %)")
-    dup = int((ev["counts"] > 1).any(axis=1).sum())
-    c = int(ev["complete"].sum())
+        c = int(m["nch"][k - 1])
+        lines.append(f"  with {k} channel{'s' if k > 1 else ' '}       : {c:>10,}  ({100 * c / max(n_ev, 1):5.1f} %)")
+    dup, c = m["dup"], m["complete"]
     lines.append(f"  a channel twice      : {dup:>10,}  ({100 * dup / max(n_ev, 1):5.1f} %)")
     lines.append(f"  complete (4 x 1, clean): {c:,}  ({100 * c / max(n_ev, 1):.1f} % of the events)")
-    sp = ev["spread"][ev["complete"]]
+    sp = np.concatenate(m["spread"]) if m["spread"] else np.zeros(0)
     if len(sp):
         p = np.percentile(sp, [50, 90, 99])
         lines.append(f"  time spread of the complete events (first to last record): median {p[0]:.1f} ns, "
@@ -1281,13 +1387,23 @@ def write_crystal_csv(res, path):
                 f"{res.en_res[c]:.4f}", f"{r[3]:.4f}" if r else "", f"{r[4]:.3f}" if r else "")) + "\n")
 
 
-def run_lines(run, ev):
+def chan_stats(d, ref):
+    """run_lines' numbers of one channel's records; summed over a run's files with add_stats."""
+    fl = d["flags"]
+    sel = (fl == 0) & (d["gend"] >= 0)
+    v, k = np.unique(d["gend"][sel].astype(np.int64) - ref, return_counts=True)
+    return {"n": int(len(fl)), "bad": np.array([int(((fl & bit) > 0).sum()) for bit, _, _ in FLAGS], np.int64),
+            "ge": dict(zip(v.tolist(), k.tolist())), "cut": int((d["gend"][sel] > d["nsamps"][sel] - 1).sum())}
+
+
+def run_lines(run, cst, mst):
+    """The run's block of the summary; cst: chan_stats per channel, mst: mult_stats of its events."""
     conf = run.conf
     lines = [f"Run {run.name}: {len(run.files)} file(s), {run.span_s:.1f} s from the first to the last LYSO record",
              f"  folder     : {run.folder}",
              f"  started    : {conf.started or '?'}   note: {conf.note or '-'}",
              f"  pulse_pre  : {conf.pulse_pre} (trigger sample {run.ref}); baseline samples 0..{run.nb - 1}",
-             f"  channels   : " + ", ".join(f"{r} = ch{c}" for r, c in zip(READOUTS, run.chans))
+             "  channels   : " + ", ".join(f"{r} = ch{c}" for r, c in zip(READOUTS, run.chans))
              + f"  (from {run.chan_source})"]
     th = [conf.threshold(c) for c in run.chans]
     pol = ["+" if s > 0 else "-" for s in run.signs]
@@ -1295,22 +1411,20 @@ def run_lines(run, ev):
                  + " ADC; polarity " + "".join(pol))
     lines.append("  per channel: records, rate, busy (dead) fraction of the run, flagged records")
     for r, c in zip(READOUTS, run.chans):
-        d = run.chan[c]
-        n = len(d["ttt"])
-        fl = d["flags"]
-        bad = {name: int(((fl & bit) > 0).sum()) for bit, name, _ in FLAGS}
-        bad_text = ", ".join(f"{k} {v}" for k, v in bad.items() if v) or "none"
+        st = cst[c]
+        n = st["n"]
+        bad_text = ", ".join(f"{name} {int(v)}" for (_, name, _), v in zip(FLAGS, st["bad"]) if v) or "none"
         lines.append(f"    {r} ch{c}: {n:>9,} records, {n / max(run.span_s, 1e-9):7.1f} /s, busy "
                      f"{100 * run.busy[c]:5.1f} %, flagged: {bad_text}")
-        sel = (fl == 0) & (d["gend"] >= 0)
-        ge = d["gend"][sel] - run.ref
+        vals = sorted(st["ge"])
+        ge = np.repeat(np.array(vals, np.int64), [st["ge"][v] for v in vals])
         if len(ge):
-            cut = int((d["gend"][sel] > d["nsamps"][sel] - 1).sum())
+            cut = st["cut"]
             lines.append(f"      charge gate of its clean records ends at trigger sample + "
                          f"{np.median(ge):.0f} (1-99 %: {np.percentile(ge, 1):.0f} .. {np.percentile(ge, 99):.0f})"
                          + (f"; {cut:,} ({100 * cut / len(ge):.1f} %) summed only to the record's end" if cut else ""))
     lines.append("  events (records closer than the window):")
-    lines += ["  " + x for x in multiplicity_lines(ev)]
+    lines += ["  " + x for x in multiplicity_lines(mst)]
     return lines
 
 
@@ -1507,9 +1621,17 @@ def events_key(en, idm, events_file):
             "events_file": file_id(events_file)}
 
 
+def complete_events(path, columns):
+    """{column: array} of a lyso_events.root's events with a number s (the complete ones; s is NaN for the others):
+    a multi-thread run holds ~20 million events, of which event_sums and the energy range need only these."""
+    d = ROOT.RDataFrame("events", path).Filter("s == s").AsNumpy(list(columns))
+    return {k: np.asarray(v) for k, v in d.items()}
+
+
 def events_from_file(path, en, idm):
-    """event_sums from a run's lyso_events.root (s is NaN and xx, yy -1 for incomplete events, as pqrs_position)."""
-    L = mc.read_tree(path, "events", ["s", "xx", "yy"])
+    """event_sums from a run's lyso_events.root (s is NaN and xx, yy -1 for incomplete events, as pqrs_position:
+    event_sums takes only the complete ones)."""
+    L = complete_events(path, ["s", "xx", "yy"])
     return event_sums(L["s"].astype(np.float64), L["xx"].astype(np.int64), L["yy"].astype(np.int64), en, idm)
 
 
@@ -1552,7 +1674,7 @@ def energy_of_runs(runs, args):
     one after the other, in log bins of FREEZE_LOG_BIN), rounded up; en_min, en_bin as energy_range."""
     hist, below, n = np.zeros(0, np.int64), 0, 0
     for folder in runs:
-        s = mc.read_tree(os.path.join(run_pqrs_dir(folder), "lyso_events.root"), "events", ["s"])["s"]
+        s = complete_events(os.path.join(run_pqrs_dir(folder), "lyso_events.root"), ["s"])["s"]
         s = s[np.isfinite(s) & (s > 0)]
         n += len(s)
         below += int((s < 1).sum())
@@ -1683,36 +1805,210 @@ def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
             "crystal_map": map_text, "crystal_pitch_cm": pitch}
 
 
+POOL = ("t", "ttt", "charge", "height", "flags")     # what build_events takes of a record
+STREAM_MARGIN_NS = 1000.0      # analyse_run: room left below the earliest time the next file's records can have
+TREE_SLICE = 250_000           # events per slice handed to the C++ writer of lyso_events.root
+EVENTS_COMPRESSION = 101       # lyso_events.root: zlib level 1, as the RDataFrame snapshot of mc.write_tree
+
+
+class TreeWriter:
+    """lyso_events.root's tree 'events' written a slice at a time (pqrs::Writer): lyso_tree's columns in their order,
+    the same branches as mc.write_tree (float64 /D, int32 /I)."""
+
+    def __init__(self, path):
+        self.path, self.w, self.cols, self.n = path, None, None, 0
+
+    def add(self, cols):
+        if self.w is None:
+            self.cols = list(cols)
+            types = "".join("D" if cols[k].dtype == np.float64 else "I" if cols[k].dtype == np.int32 else "?"
+                            for k in self.cols)
+            if "?" in types:
+                raise TypeError("lyso_tree columns must be float64 or int32")
+            self.dcols = [k for k, t in zip(self.cols, types) if t == "D"]
+            self.icols = [k for k, t in zip(self.cols, types) if t == "I"]
+            names = ROOT.std.vector["std::string"]()
+            for k in self.cols:
+                names.push_back(k)
+            self.w = ROOT.pqrs.Writer()
+            if not self.w.open(self.path, "events", EVENTS_COMPRESSION, names, types):
+                sys.exit(f"ERROR: cannot write {self.path}")
+        n = len(cols[self.cols[0]])
+        for a in range(0, n, TREE_SLICE):
+            b = min(n, a + TREE_SLICE)
+            D = np.empty((b - a, len(self.dcols)), np.float64)
+            for j, k in enumerate(self.dcols):
+                D[:, j] = cols[k][a:b]
+            I = np.empty((b - a, len(self.icols)), np.int32)
+            for j, k in enumerate(self.icols):
+                I[:, j] = cols[k][a:b]
+            self.w.fill(b - a, D.ravel(), I.ravel())
+        self.n += n
+
+    def close(self):
+        if self.w is None:
+            return 0
+        n, self.w = int(self.w.close()), None
+        return n
+
+
+def stream_bound(meta, fi, edge):
+    """The earliest time (ns) a record of the files after file fi can have: a channel's records come in time order,
+    from file to file too (analyse_run checks it), and a record's time is at least its ttt x 2 ns minus the trigger
+    sample x 2 ns (t50 >= 0); less STREAM_MARGIN_NS. +inf after the last file."""
+    lo = math.inf
+    later = range(fi + 1, len(meta.files))
+    for c in meta.chans:
+        nxt = [g for g in later if meta.counts[g][c]]
+        if not nxt:                                   # no record of this channel any more
+            continue
+        tt = edge[c]["ttt_last"] if edge[c] is not None else meta.first_ttt[nxt[0]][c]
+        lo = min(lo, tt * mc.NS_PER_TICK - meta.ref * mc.NS_PER_SAMPLE)
+    return lo - STREAM_MARGIN_NS
+
+
+def split_final(pool, chans, bound, window):
+    """The pool's records of the events that no later record can join (they end more than `window` ns before
+    `bound`, the earliest time a later record can have), and the others (carried to the next file); both keep the
+    records' order within each channel, so build_events sorts them as it sorts the whole run."""
+    sizes = [len(pool[c]["t"]) for c in chans]
+    t = np.concatenate([pool[c]["t"] for c in chans])
+    k = np.concatenate([np.full(n, j, np.int8) for j, n in enumerate(sizes)])
+    order = np.lexsort((k, t))
+    ts = t[order]
+    cut = int(np.searchsorted(ts, bound - window, "left"))      # records before cut: earlier than bound - window
+    if cut < len(ts):                                            # the event holding record cut stays: cut back to
+        new = np.r_[True, np.diff(ts[:cut + 1]) > window]        # its first record
+        cut = int(np.flatnonzero(new)[-1])
+    fin = np.zeros(len(t), bool)
+    fin[order[:cut]] = True
+    final, carry, o = {}, {}, 0
+    for c, n in zip(chans, sizes):
+        m = fin[o:o + n]
+        final[c] = {key: pool[c][key][m] for key in POOL}
+        carry[c] = {key: pool[c][key][~m] for key in POOL}
+        o += n
+    return final, carry
+
+
 def analyse_run(folder, args, en_fixed, en_how, idm):
-    """One run with the reference ID map: its plots, summary, lyso_events.root and the two partial files. Nothing
-    of it stays in memory."""
-    run = read_run(folder, args)
-    ev = build_events(run, args.window)
-    print(f"{run.name}: {len(ev['complete']):,} events, {int(ev['complete'].sum()):,} complete; "
-          f"busy " + ", ".join(f"{100 * run.busy[c]:.0f} %" for c in run.chans))
-    s, X, Y, xx, yy = pqrs_position(ev)
-    if en_fixed is None:
-        en, en_how = energy_range(s[np.isfinite(s)], args), \
-            ("given" if args.en_max else f"en_max = {EN_PERCENTILE} percentile of s, rounded up")
-    else:
-        en = en_fixed
-    out = run_pqrs_dir(run.folder)
-    print(f"{run.name}: PQRS analysis -> {out}")
-    S = event_sums(s, xx, yy, en, idm)
-    res = res_from_sums(S, en, idm)
-    if not res.crystals:
-        print(f"  {res.why}")
-    qh = charge_hists([run.chan[c] for c in run.chans])
-    block = (run_lines(run, ev), len(ev["complete"]), int(ev["complete"].sum()))
-    outputs(out, f"Run {run.name}", foot_of(run.name), [block], res, qh, run.chans, args, en_how)
-    pix = event_crystals(res.lut, s, xx, yy)
-    pitch = crystal_pitch(args, run)
+    """One run with the reference ID map: its plots, summary, lyso_events.root and the two partial files. The files
+    are read one after the other (1.7.0): each file's records are measured (the next file is read meanwhile) and
+    grouped into events with the records carried over from the file before; the events that no later record can
+    join go to lyso_events.root at once, the others wait for the next file. Kept until the end: the summable
+    numbers and the complete events' s and map bins (~20 bytes per complete event)."""
+    meta = run_meta(folder, args)
+    chans, window = meta.chans, args.window
+    out = run_pqrs_dir(meta.folder)
+    os.makedirs(out, exist_ok=True)
     path = os.path.join(out, "lyso_events.root")
     tmp = f"{path}.{os.getpid()}.writing"          # tree and info first, then the name: never half a file
-    mc.write_tree(tmp, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, 3, pitch))
-    mc.write_info(tmp, events_info(run, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
-    os.replace(tmp, path)
-    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args, idm, run.file_ids),
+    pitch = crystal_pitch(args, meta)
+    bar = Progress(f"Reading {meta.name}", sum(sum(n.values()) for n in meta.counts))
+    lock = threading.Lock()
+    cst = {c: None for c in chans}                 # chan_stats per channel, summed
+    qh = [{"hist": np.zeros(0, np.int64), "neg": 0} for _ in chans]
+    edge = {c: None for c in chans}                # per channel: first / last ttt and tbusy, lowest / highest ttt
+    mst = None                                     # mult_stats of the events, summed
+    keep = {"s": [], "xx": [], "yy": []}           # the complete events (event_sums, the energy range)
+    pool = {c: {key: np.zeros(0, MEASURED.get(key, np.float64)) for key in POOL} for c in chans}
+    bound_hi = -math.inf
+    writer = TreeWriter(tmp)
+    futs = {}
+    try:
+        with ThreadPoolExecutor(max_workers=READ_THREADS) as ex:
+            def submit(fi):
+                if fi < len(meta.files) and fi not in futs:
+                    futs[fi] = [(c, ex.submit(measure_job, meta, args, (fi, meta.files[fi], c, sign, meta.counts[fi][c]),
+                                              bar, lock)) for c, sign in zip(chans, meta.signs) if meta.counts[fi][c]]
+            submit(0)
+            for fi in range(len(meta.files)):
+                submit(fi + 1)                     # read while this file's events are built and written
+                got = {c: fut.result() for c, fut in futs.pop(fi)}
+                lo = math.inf
+                for j, c in enumerate(chans):
+                    d = got.pop(c, None) or {k: np.zeros(0, dt) for k, dt in MEASURED.items()}
+                    if not len(d["ttt"]):
+                        continue
+                    d["t"] = record_times(d, meta.ref)
+                    lo = min(lo, float(d["t"].min()))
+                    cst[c] = add_stats(cst[c], chan_stats(d, meta.ref))
+                    h = charge_hists([d])[0]
+                    qh[j]["hist"], qh[j]["neg"] = add_hist(qh[j]["hist"], h["hist"]), qh[j]["neg"] + h["neg"]
+                    tt, tb = d["ttt"].astype(np.int64), d["tbusy"].astype(np.int64)
+                    e = edge[c]
+                    back = int((np.diff(tt) < 0).sum()) + int(e is not None and tt[0] < e["ttt_last"])
+                    edge[c] = {"ttt_last": int(tt[-1]), "tb_last": int(tb[-1]), "n": len(tt) + (e["n"] if e else 0),
+                               "tb_first": e["tb_first"] if e else int(tb[0]), "back": back + (e["back"] if e else 0),
+                               "lo": min(int(tt.min()), e["lo"] if e else int(tt.min())),
+                               "hi": max(int(tt.max()), e["hi"] if e else int(tt.max()))}
+                    pool[c] = {key: np.concatenate([pool[c][key], d[key]]) for key in POOL}
+                del got
+                if lo < bound_hi:
+                    sys.exit(f"ERROR: {meta.name}: file {fi} has LYSO records {(bound_hi - lo) / 1e3:.1f} us earlier "
+                             "than its channels' records in the files before allow (a channel's records out of time "
+                             "order from file to file): these runs need the whole run in memory, which this version "
+                             "no longer does")
+                bound = stream_bound(meta, fi, edge)
+                bound_hi = max(bound_hi, bound)
+                final, pool = split_final(pool, chans, bound, window)
+                ev = build_events(argparse.Namespace(chans=chans, chan=final), window)
+                del final
+                if not len(ev["complete"]):
+                    continue
+                s, X, Y, xx, yy = pqrs_position(ev)
+                pix = event_crystals(idm.lut, s, xx, yy)
+                writer.add(lyso_tree(meta, ev, s, X, Y, xx, yy, pix, 3, pitch))
+                mst = add_stats(mst, mult_stats(ev))
+                c = ev["complete"]
+                keep["s"].append(s[c])
+                keep["xx"].append(xx[c].astype(np.int32))
+                keep["yy"].append(yy[c].astype(np.int32))
+                del ev, s, X, Y, xx, yy, pix
+        bar.close()
+        if any(len(pool[c]["t"]) for c in chans):
+            sys.exit(f"ERROR: {meta.name}: records left over after the last file (a bug of the file-by-file reading)")
+        if mst is None:
+            sys.exit(f"ERROR: {meta.name}: no record in the LYSO channels " + ", ".join(f"ch{c}" for c in chans))
+        writer.close()
+        for c in chans:
+            if edge[c] is not None and edge[c]["back"]:
+                print(f"WARNING: ch{c}: ttt goes back {edge[c]['back']} time(s) inside the run "
+                      "(a counter reset?): the event building needs time-ordered records")
+        seen = [edge[c] for c in chans if edge[c] is not None]
+        meta.span_s = (max(e["hi"] for e in seen) - min(e["lo"] for e in seen)) * mc.NS_PER_TICK * 1e-9
+        meta.busy = {c: float((edge[c]["tb_last"] - edge[c]["tb_first"]) * mc.NS_PER_BUSY_TICK * 1e-9 / meta.span_s)
+                     if edge[c] is not None and edge[c]["n"] > 1 and meta.span_s > 0 else 0.0 for c in chans}
+        cst = {c: cst[c] or chan_stats({k: np.zeros(0, dt) for k, dt in MEASURED.items()}, meta.ref) for c in chans}
+        s_c = np.concatenate(keep["s"])
+        xx_c, yy_c = (np.concatenate(keep[k]).astype(np.int64) for k in ("xx", "yy"))
+        del keep
+        print(f"{meta.name}: {mst['n_ev']:,} events, {mst['complete']:,} complete; "
+              f"busy " + ", ".join(f"{100 * meta.busy[c]:.0f} %" for c in chans))
+        if en_fixed is None:
+            en, en_how = energy_range(s_c, args), \
+                ("given" if args.en_max else f"en_max = {EN_PERCENTILE} percentile of s, rounded up")
+        else:
+            en = en_fixed
+        print(f"{meta.name}: PQRS analysis -> {out}")
+        S = event_sums(s_c, xx_c, yy_c, en, idm)
+        del s_c, xx_c, yy_c
+        res = res_from_sums(S, en, idm)
+        if not res.crystals:
+            print(f"  {res.why}")
+        block = (run_lines(meta, cst, mst), mst["n_ev"], mst["complete"])
+        outputs(out, f"Run {meta.name}", foot_of(meta.name), [block], res, qh, chans, args, en_how)
+        mc.write_info(tmp, events_info(meta, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
+        os.replace(tmp, path)
+    except BaseException:
+        for fl in futs.values():
+            for _, fut in fl:
+                fut.cancel()
+        writer.close()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(meta.folder, chans, args, idm, meta.file_ids),
                  records_arrays(block[0], block[1], block[2], qh, path))
     save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, path), S)
 
@@ -1836,7 +2132,8 @@ def height_flood(runs, en_min):
         path = os.path.join(run_pqrs_dir(folder), "lyso_events.root")
         if not os.path.isfile(path):
             sys.exit(f"ERROR: no {path}: run pqrs_area.py on {os.path.basename(os.path.normpath(folder))} first")
-        L = mc.read_tree(path, "events", ["complete", "s"] + [f"h{r}" for r in READOUTS])
+        L = {k: np.asarray(v) for k, v in ROOT.RDataFrame("events", path).Filter("complete == 1")
+             .AsNumpy(["complete", "s"] + [f"h{r}" for r in READOUTS]).items()}     # complete events only
         c = L["complete"] == 1
         s = L["s"][c].astype(np.float64)
         _, _, xx, yy = flood_bins(*(L[f"h{r}"][c].astype(np.float64) for r in READOUTS), np.ones(len(s), bool))
@@ -2308,7 +2605,8 @@ def main_in_memory(runs, args):
             if not res.crystals:
                 print(f"  {res.why}")
             outputs(out, f"Run {run.name}", foot_of(run.name),
-                    [(run_lines(run, ev), len(ev["complete"]), int(ev["complete"].sum()))], res,
+                    [(run_lines(run, {c: chan_stats(run.chan[c], run.ref) for c in chans}, mult_stats(ev)),
+                      len(ev["complete"]), int(ev["complete"].sum()))], res,
                     charge_hists([run.chan[c] for c in chans]), chans, args, en_how)
             pix, kind = np.zeros(len(s), np.int64), 0
             if res.crystals or res.idm is not None:     # the ID map gives crystals at any number of events
@@ -2328,7 +2626,8 @@ def main_in_memory(runs, args):
         chan_data = [{"charge": np.concatenate([r.chan[c]["charge"] for r in data]),
                       "flags": np.concatenate([r.chan[c]["flags"] for r in data])} for c in chans]
         outputs(out, f"Runs {name}", foot_of(name),
-                [(run_lines(r, e), len(e["complete"]), int(e["complete"].sum())) for r, e in zip(data, evs)],
+                [(run_lines(r, {c: chan_stats(r.chan[c], r.ref) for c in chans}, mult_stats(e)), len(e["complete"]),
+                  int(e["complete"].sum())) for r, e in zip(data, evs)],
                 res_all, charge_hists(chan_data), chans, args, en_how, combined=True)
 
 

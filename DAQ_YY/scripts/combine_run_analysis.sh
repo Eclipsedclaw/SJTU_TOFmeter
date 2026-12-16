@@ -19,8 +19,9 @@
 # time and keep small partial files in each run (LYSO/pqrs/partial_*.npz, L2/muonic/partial.npz,
 # L2/muons/partial_tracks.npz; made once and used again while what they are made from is unchanged: their key holds
 # the input files and the script's PARTIAL_VERSION, so a code change that alters them needs PARTIAL_VERSION raised,
-# or the partial files deleted; --force does not make them again), so their memory does not grow with the runs: step 5 needs ~0.25 GiB per million LYSO
-# records of the biggest run (without the setup's crystal ID map: of all the runs together; the script estimates it
+# or the partial files deleted; --force does not make them again), so their memory does not grow with the runs: step 5 needs ~0.5 GiB per million LYSO
+# records of the biggest file (pqrs_area.py 1.7.0 reads a run file by file; without the setup's crystal ID map: 0.25
+# GiB per million records of all the runs together; the script estimates it
 # first). Step 5 sums the runs in the setup's frozen energy range (setups/frozen/<setup>.toml): if there is none
 # yet, the script freezes it first from the runs of this combination (pqrs_area.py --freeze; logged).
 #
@@ -357,15 +358,16 @@ combined_state() {              # done | missing | unfinished | older N (N input
     n=0; [ ${#INP[@]} -gt 0 ] && n=$(find "${INP[@]}" -maxdepth 0 -newer "${OUT[0]}" 2>/dev/null | wc -l)
     if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
 }
-step5_gib() {                   # step 5's memory, ~0.25 GiB per million LYSO records held (counted in the runs' LYSO
-    local r f nomap=1           # summaries): one run at a time when the setup has a crystal ID map (the biggest run
-    [ -n "$(idmap_of)" ] && nomap=0   # counts; every run then uses it, whatever older summaries say), every run's
-    for r in "${RUNS[@]}"; do   # records together without one
-        f=$(res "$r" LYSO/pqrs/summary.txt) || continue
-        grep -E 'ch[0-9]+: +[0-9,]+ records' "$f" |
-            awk -F'records' '{ n = split($1, w, " "); gsub(",", "", w[n]); s += w[n] } END { printf "run %d\n", s }'
-    done | awk -v nomap="$nomap" '$1 == "run" { s += $2; if ($2 > m) m = $2 }
-                END { printf "%.1f", 1.0 + (nomap ? s : m) * 0.25 / 1e6 }'   # 1.0: Python + ROOT (fake runs: 0.98 GiB peak)
+step5_gib() {                   # step 5's memory, counted in the runs' LYSO summaries (records, files): with the setup's
+    local r f nomap=1           # crystal ID map pqrs_area.py (1.7.0) reads a run file by file, ~0.5 GiB per million
+    [ -n "$(idmap_of)" ] && nomap=0   # records of the biggest file (run 199: 3.8 million a file, 2.5 GiB peak; every
+    for r in "${RUNS[@]}"; do   # run then uses the map, whatever older summaries say); without one, 0.25 GiB per million
+        f=$(res "$r" LYSO/pqrs/summary.txt) || continue           # records of every run together (all in memory)
+        awk '/^Run run[0-9]+.*: [0-9]+ file\(s\)/ { nf = $3 }
+             /ch[0-9]+: +[0-9,]+ records/ { split($0, a, "records"); n = split(a[1], w, " "); gsub(",", "", w[n]); s += w[n] }
+             END { printf "run %d %d\n", s, (nf > 0 ? nf : 1) }' "$f"
+    done | awk -v nomap="$nomap" '$1 == "run" { s += $2; if ($2 / $3 > m) m = $2 / $3 }
+                END { printf "%.1f", 1.0 + (nomap ? s * 0.25 : m * 0.5) / 1e6 }'   # 1.0: Python + ROOT (fake runs: 0.98 GiB peak)
 }
 idmap_of() {                    # the setup's crystal ID map, as the runs' LYSO summaries name it; nothing without one
     local r f idm
@@ -709,7 +711,7 @@ for s in 4 5 6 7 8; do
             echo "Go on later, with fewer runs, or without step 5: $(again 6)" >&2
             exit 3
         fi
-        echo; echo "(step 5 needs ~$need GiB of memory: 0.25 GiB per million LYSO records held; $avail GiB available)"
+        echo; echo "(step 5 needs ~$need GiB of memory: the LYSO records of the biggest file, or of all runs without an ID map; $avail GiB available)"
         frz=$(frozen_of)
         if [ -n "$frz" ] && [ ! -f "$frz" ]; then          # the setup's first combination: freeze its energy range
             log "step 5: no frozen energy range for the setup yet: pqrs_area.py --freeze with these runs -> $frz"

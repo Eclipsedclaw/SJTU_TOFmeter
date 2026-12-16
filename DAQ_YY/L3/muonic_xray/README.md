@@ -123,6 +123,28 @@ are muon-sized too, 1 is 312,573 ADC × ns (corners Q and R only), 2 have no cha
 was live for only 5.4 % of the muons crossing it (board 8 busy 85–99 %), and only 0–21 % of its events have all
 four corners (run 102: 36 of 190,000; runs 103 and 105: 6 %; run 107: 21 %).
 
+**Corner selection (corner_select.py, since 0.11.0, 2026-12-16).** As the simulation's
+`analysis/muonic_xray_target_select.C` does (its plot `corner_after`, in output/lyso/analysis/al_60d), the muonic
+X-ray events are chosen by hand: [`corner_select.py`](corner_select.py) draws ten variables of the candidates over the
+block (L2 muonic's set 2: accepted tracks within the block's area + 10 cm, with a prompt LYSO event) in pairs and
+alone, `corner/plots/corner`: the track at the block, the zenith angle, the top- and middle-layer signals (× the
+paddle's muon peak), 1/β, the LYSO energy, LYSO time − track time, the bottom-layer hits, the delayed LYSO event and
+four clean corners, with the al_60d simulation's signal (its events with a muonic X-ray of the target) in orange. It
+applies the cuts of [`setups/<setup>_muonic.cuts`](../../setups/README.md#muonic-x-ray-cuts) (written with every cut
+open; edit it) and makes `corner/plots/cutflow` (tracks left after each cut, with the Al X-ray events expected from
+the simulation and the chance LYSO events expected), `spectrum_before` and `spectrum_after` (20–500 keV, the Al lines
+marked), `corner_events.csv` and `corner_select_summary.txt`. muonic_xray.py runs it at its end (combine step 7,
+single-run step 5); alone: `python3 corner_select.py <L2 muonic folder>` (half a minute).
+
+What it shows for runs 102–195 (87 runs, 39.3 h of TOF data, 2026-12-16): 2,710 tracks, and expected among them 3.7
+Al X-ray events (the simulation's 58.5 a day with its LYSO always recording × 1.64 days × the LYSO's live share for
+muons, 3.9 %) and 3.0 chance LYSO events (1,030 recorded a second × the 22.7 ns prompt window × the 129,968 tracks into
+the block). The TOF does take the Lu-176 away (the panel recorded about 1.5 × 10⁸ events in these runs), but too
+little signal is left: with cuts like the simulation's (a trial, not in the cuts file: track ≤ 9 cm, no bottom hit,
+top and middle ≥ 1.4 × the muon peak, 1/β ≥ 1.2) 2 tracks remain, both muon-sized in the LYSO (2.7 and 3.6 MeV),
+none at 20–500 keV, where 3.0 Al X-ray events and 0.018 chance events are expected. The limit is the LYSO's live
+time: it recorded only 3.9 % of the muons that crossed it.
+
 **Lu-176 in the panel spectrum (0.7.0).** A Lu-176 decay sends out an electron (0–596 keV, shared with a neutrino)
 and then three gammas, 307, 202 and 88 keV. The four corners add up the light of every crystal, so the panel sees the
 electron plus the gammas that stay in it, never a gamma alone: there is no 307 keV peak. The sum starts at 290 keV

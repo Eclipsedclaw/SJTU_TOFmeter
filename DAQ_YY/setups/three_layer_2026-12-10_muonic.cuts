@@ -1,0 +1,30 @@
+# Cuts of L3/muonic_xray/corner_select.py for setup three_layer_2026-12-10: the muonic X-ray selection, chosen by hand
+# from plots/corner (L3/muonic_xray/corner). One line per variable: name lo hi; '-' is an open side.
+# A cut keeps lo <= value <= hi; a track without a value (none) fails a cut on that variable. The cut
+# flow takes the cuts in this file's order (reorder the lines to change it).
+# Written with every cut open (no cut) on 2026-12-16. The variables:
+#   track     max(|x|, |y|) where the line meets the block's top face, from its centre (cm)
+#   zenith    the zenith angle of the top-middle line (deg)
+#   top       the top-layer signal, x its paddle's measured muon peak (L1's hmip) (× peak)
+#   middle    the middle-layer signal, x its paddle's measured muon peak (× peak)
+#   inv_beta  c x time of flight / path from the top to the middle layer; none with a paddle of poor timing
+#   energy    the prompt LYSO event, E = k x s (without four clean corners k x the corners with a charge: too low); none without a charge (keV)
+#   dt        the prompt LYSO event's time - the middle layer's time (L2's prompt window) (ns)
+#   bottom    hits in the bottom layer, two-end and one-end (3: 3 or more)
+#   delayed   the first later LYSO event, up to 10 us after the track (L2's delayed window); none without (µs)
+#   corners   1: the prompt LYSO event has four clean corners, 0: not
+# For comparison, the simulation's profile lyso_60d (its units: MeV, kinetic energy; not this setup):
+#   track < 9 cm, zenith < 45 deg, top-TOF 1.5-3 MeV, middle-TOF > 1.6 MeV, kinetic energy 20-80 MeV,
+#   entry < 600 keV (plus other pixels < 0.5 MeV and at most 4 pixels, which this panel cannot measure);
+#   its muon peak is about 1.06 MeV in both stations, so top 1.4-2.8 and middle > 1.5 x the muon peak
+# variable   lo      hi
+track        -       -
+zenith       -       -
+top          -       -
+middle       -       -
+inv_beta     -       -
+energy       -       -
+dt           -       -
+bottom       -       -
+delayed      -       -
+corners      -       -

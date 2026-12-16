@@ -12,6 +12,7 @@
 #   5  LYSO all runs   scripts/pqrs_area.py <runs> --combined-only             flood map, crystals of all the runs
 #   6  L2 muonic       L2/muonic/muonic_select.py --multi <runs>               stops in the Al block, LYSO match
 #   7  L3 muonic_xray  L3/muonic_xray/muonic_xray.py --multi <runs>            LYSO spectrum of the stop candidates
+#                      (+ corner_select.py: the hand-chosen cuts of setups/<setup>_muonic.cuts; editing them redoes 7)
 #   8  L2 muons        L2/muons/run_muons.py --multi <runs> --to 3             tracks, angles, 1/beta, event pages
 # Times for runs 109-111 (3 x 30 min, everything per run there): steps 4-8 took 0:03, 2:08, 0:53, 0:08 and 2:07
 # (~5 min); they grow about in proportion to the runs (109-118: ~17 min). Steps 5, 6 and 8 take the runs one at a
@@ -65,7 +66,8 @@ ORIG=("$@")
 SHORT=("" "L0" "L1" "LYSO" "L1 table" "LYSO all runs" "L2 muonic" "L3 muonic_xray" "L2 muons")
 WHAT=("" "pulses, times, events" "calibration, physical hits" "P, Q, R, S charges, flood map, crystals"
       "each run's L1 constants side by side" "flood map and crystals of all the runs together"
-      "stops in the Al block, LYSO match" "LYSO spectrum of the stop candidates" "tracks, angles, 1/beta, event pages")
+      "stops in the Al block, LYSO match" "LYSO spectrum of the stop candidates, corner selection"
+      "tracks, angles, 1/beta, event pages")
 SUMMARY=("" "" "" "" L1/constants_by_run.txt LYSO/pqrs/summary.txt L2/muonic/muonic_summary.txt
          L3/muonic_xray/muonic_xray_summary.txt L2/muons/muons_summary.txt)
 # plots no longer made (2026-12-11): removed before the step that made them, in a run (L0) or the combined folder
@@ -322,13 +324,16 @@ outputs_of() {
                done
            done
            f=$(setup_file_of); [ -n "$f" ] && [ -f "$f" ] && INP+=("$f") ;;
-        7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt"); INP=("$COMB/L2/muonic/muonic.root")
+        7) OUT=("$COMB/L3/muonic_xray/muonic_xray_summary.txt" "$COMB/L3/muonic_xray/corner/corner_select_summary.txt")
+           INP=("$COMB/L2/muonic/muonic.root")
            for r in "${RUNS[@]}"; do      # the panel's sum spectrum and the runs' own Lu-176 keV scales
                for p in LYSO/pqrs/partial_events.npz L3/lyso_energy/lyso_calibration.json; do
                    f=$(res "$r" "$p") && INP+=("$f")
                done
            done
-           for f in "$(mipsim_of)" "$COMB/L3/lyso_energy/lyso_calibration.json"; do [ -f "$f" ] && INP+=("$f"); done ;;
+           for f in "$(mipsim_of)" "$(cuts_of)" "$COMB/L3/lyso_energy/lyso_calibration.json"; do
+               [ -f "$f" ] && INP+=("$f")
+           done ;;
         8) OUT=("$COMB/L2/muons/track_sums.npz" "$COMB/L2/muons/muons_summary.txt")
            for r in "${RUNS[@]}"; do
                for p in L0/l0.root L1/l1.root L1/calibration.json; do f=$(res "$r" "$p") && INP+=("$f"); done
@@ -384,6 +389,11 @@ mipsim_of() {                   # the setup's simulated muon peak, setups/simula
     local idm
     idm=$(idmap_of)
     [ -n "$idm" ] && echo "$(dirname -- "$idm")/simulation/$(basename -- "$idm" _lyso_id_map.csv)_lyso_mip.toml"
+}
+cuts_of() {                     # the setup's muonic X-ray cuts, setups/<setup>_muonic.cuts (step 7, corner_select.py)
+    local idm
+    idm=$(idmap_of)
+    [ -n "$idm" ] && echo "$(dirname -- "$idm")/$(basename -- "$idm" _lyso_id_map.csv)_muonic.cuts"
 }
 state_text() {
     case $1 in

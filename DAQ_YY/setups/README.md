@@ -148,3 +148,18 @@ python3 <SJTU_TOFmeter>/DAQ_YY/L3/muonic_xray/lyso_mip_sim.py    # fit -> simula
 ```
 
 A setup without this file gets no keV scale: muonic_xray.py's spectra stay in ADC × ns and say why.
+
+## Muonic X-ray cuts
+
+`<setup>_muonic.cuts` (e.g. [`three_layer_2026-12-10_muonic.cuts`](three_layer_2026-12-10_muonic.cuts)) holds the
+cuts that choose the muonic X-ray events by hand from the corner plot of
+[`../L3/muonic_xray/corner_select.py`](../L3/muonic_xray/corner_select.py) (`L3/muonic_xray/corner/plots/corner`),
+written like the simulation's `analysis/cuts/*.cuts`: one line `name lo hi` per variable, `-` for an open side. A
+cut keeps lo ≤ value ≤ hi; a track without a value (none) fails it; the cut flow takes the lines in their order.
+The variables (track, zenith, top, middle, inv_beta, energy, dt, bottom, delayed, corners) are explained in the
+file's header. The script writes the file with every cut open (no cut) when it is missing. Edit it, then run the
+script again (half a minute), or the combine: its step 7 is made again when this file is newer than its results.
+
+```bash
+python3 ../L3/muonic_xray/corner_select.py /data/data/jiancheng/DAQ_yy_data/combined/run_LYSO/L2/muonic
+```

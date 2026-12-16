@@ -8,7 +8,7 @@ level before wrote, and never changes it:
 | **L0** | Only what the raw data need: baseline, pulse height, rising-edge fit (time), trigger time tags, event matching (a paddle's two ends paired into hits, hits into events), the run's information and event-quality plots. Keeps only the **track events** | each run | [`L0/`](L0/) `run_l0.py` | `runNNNNN/L0/l0.root` |
 | **L1** | Event reconstruction: the paddles' calibration from the run's own muons (signal speed, offsets, time resolution, attenuation, muon peak), every hit of the track events as a **physical hit** (position, time, signal, as measured), each event **tagged** (single hit per layer, several, ...); paddle plots, resolutions, hit maps, heat maps | each run | [`L1/`](L1/) `run_l1.py` | `runNNNNN/L1/l1.root`, `calibration.json` |
 | **L2** | Physics with detector corrections: muon reconstruction (tracks, angles, speed; the detector's effects taken out: ECP, ESC, Bayesian unfolding), the trident search (late hits and trident candidates), slow muons against the simulation; one folder per physics goal | one run, or several runs as one data set | [`L2/`](L2/) | `runNNNNN/L2/<analysis>/`, `combined/runAAAAA-BBBBB/L2/<analysis>/` |
-| **L3** | Pure physics: no detector characteristic left. First analyses (2026-12-11): the LYSO spectrum of the muons that stop in the Al block, [`L3/muonic_xray`](L3/muonic_xray/); the LYSO's keV scale from its own Lu-176 and those events in keV, [`L3/lyso_energy`](L3/lyso_energy/) | L2's results (lyso_energy also the LYSO events) | [`L3/`](L3/) | `runNNNNN/L3/<analysis>/`, `combined/runAAAAA-BBBBB/L3/<analysis>/` |
+| **L3** | Pure physics: no detector characteristic left. First analyses (2026-12-11): the LYSO spectrum of the muons that stop in the Al block, [`L3/muonic_xray`](L3/muonic_xray/); the LYSO's keV scale from its own Lu-176 and those events in keV, [`L3/lyso_energy`](L3/lyso_energy/); the muonic X-ray events chosen by hand from a corner plot, [`L3/muonic_xray/corner_select.py`](L3/muonic_xray/corner_select.py) (2026-12-16, its cuts in `setups/<setup>_muonic.cuts`) | L2's results (lyso_energy also the LYSO events) | [`L3/`](L3/) | `runNNNNN/L3/<analysis>/`, `combined/runAAAAA-BBBBB/L3/<analysis>/` |
 
 Detector effects are handled in L0–L2, so that L3 can work with physics quantities only.
 
@@ -243,7 +243,7 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | Folder | Holds |
 |---|---|
 | [`common/`](common/) | `muon_common.py` (setup files, run folders, levels, ROOT trees, fits, the toy, the plot style, `--multi`), `tracking.py` (the track points and the track fit), `event_display.py` (event pages) |
-| [`setups/`](setups/) | the setup files (`*.toml`, one per hardware state, by date), their spreadsheets, `setup_from_xlsx.py` and the LYSO crystal ID maps (`*_lyso_id_map.csv`) |
+| [`setups/`](setups/) | the setup files (`*.toml`, one per hardware state, by date), their spreadsheets, `setup_from_xlsx.py` the LYSO crystal ID maps (`*_lyso_id_map.csv`) and the hand-chosen muonic X-ray cuts (`*_muonic.cuts`) |
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |

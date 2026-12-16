@@ -86,6 +86,10 @@ folder given: the L3/muonic_xray beside its L2; or --out):
                                          the X-ray range and the muon peak in one view
         stop_crystals                    the 20 x 20 panel: the candidates' four-corner prompt LYSO events per
                                          crystal (blank: no spot in setups/<setup>_lyso_id_map.csv)
+    corner/                   (since 0.11.0) corner_select.py, run at the end on the same tracks: the muonic X-ray
+                              selection chosen by hand from a corner plot, with the cuts of setups/<setup>_muonic.cuts,
+                              the cut flow with the Al X-ray and chance LYSO events expected, the spectra before and
+                              after the cuts, corner_events.csv (see corner_select.py)
     Dropped in 0.10.0 (the user, 2026-12-16; old files deleted): lyso_sum_spectrum_full (= pqrs_area.py's
     sum_spectrum_full in keV), stop_spectrum_missing_corners and stop_spectrum_all (both are the black line of
     stop_spectrum_xray and stop_spectrum_logx; why events lack corners is in the summary).
@@ -120,7 +124,7 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (pqrs_area.py --build-id-map)
 NPIX = 20                       # crystals per side of the LYSO panel
@@ -1174,6 +1178,8 @@ def main():
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
     report(out, path, T, info, S, E, names, made, sums, lus, humps, C)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
+    import corner_select        # the hand-chosen selection of the same tracks (0.11.0); after the summary, so that
+    corner_select.run(path, os.path.join(out, corner_select.OUT_DIR), T, info, E)    # its files are the newer ones
     print(f"Results in {out}")
 
 

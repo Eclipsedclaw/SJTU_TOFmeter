@@ -70,6 +70,7 @@ Differences from PQRS_area.m (bugs there; the intended behaviour here):
   * The MATLAB's crystal plots of the peaks, resolutions, window counts and 16 fits were dropped in 1.6.0 (rough:
     the highest bin jumps between the Lu-176 humps; L3 lyso_energy fits each crystal properly). The peaks and fits
     are still in crystals.csv and the summary.
+  * Charge axes in ADC x ns with x 10^3 at the axis' end, no "1000 ADC x ns" unit (1.6.1, the user's rule of 2026-12-14).
 
 The reference crystal ID map (--build-id-map; was lyso_id_map.py until 1.6.0, extended by the run-186 study):
   1. Flood map: the complete events with s > en_min of the given runs (their LYSO/pqrs/lyso_events.root, positions
@@ -160,7 +161,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -967,6 +968,12 @@ def points_counts(ax, counts, edges, label="data"):
                 mew=1.0, elinewidth=0.9, capsize=0, label=label, zorder=4)
 
 
+def kilo_x(ax):
+    """A charge axis in ADC x ns: tick labels in thousands, x 10^3 at the axis' end (no "1000 ADC x ns" unit)."""
+    ax.ticklabel_format(axis="x", style="sci", scilimits=(3, 3), useMathText=True)
+    ax.xaxis.get_offset_text().set_color(INK2)          # as the tick labels (it takes the ticks' light colour)
+
+
 def plot_channel_spectra(qh, chans, path, foot, gate):
     """qh: per channel the clean records' charges in Q_BIN bins from 0 ('hist') and how many lie below 0 ('neg').
     Up to the 99.9th percentile of all of them, in ~300 bins of a whole number of Q_BIN."""
@@ -984,8 +991,9 @@ def plot_channel_spectra(qh, chans, path, foot, gate):
                   label=f"{READOUTS[j]} = ch{c}  ({int(h['hist'].sum()) + h['neg']:,} records)")
     ax.set_yscale("log")
     ax.set_xlim(0, edges[-1])
+    kilo_x(ax)
     ax.set_xlabel(f"charge (ADC × ns), {gate_text(gate, short=True)}")
-    ax.set_ylabel(f"records per {w:.0f} ADC × ns")
+    ax.set_ylabel(f"records per {w:,.0f} ADC × ns")
     ax.legend(loc="upper right")
     mc.title(ax, "LYSO corner channels: charge of every clean record")
     finish(fig, ax, path, "Each channel triggers on its own threshold, so these spectra include records whose event "
@@ -997,12 +1005,11 @@ def plot_sum_spectrum(res, path, foot, full=False):
     fig, ax = plt.subplots(figsize=(6.6, 4.2))
     if not full:
         edges = res.s_edges
-        points_counts(ax, res.s_plot, edges / 1000.0)
-        ax.set_xlim(res.en_min / 1000.0, edges[-1] / 1000.0)
+        points_counts(ax, res.s_plot, edges)
+        ax.set_xlim(res.en_min, edges[-1])
         ax.set_ylabel(f"events per {5 * res.en_bin:,.0f} ADC × ns")
         mc.title(ax, "LYSO: sum of the four corners, complete events",
-                 f"s = P + Q + R + S in {res.en_min / 1000.0:.0f} … {res.en_max / 1000.0:.0f} × 1000 ADC × ns  "
-                 f"({res.n_en:,} events)")
+                 f"s = P + Q + R + S in {res.en_min:,.0f} … {res.en_max:,.0f} ADC × ns  ({res.n_en:,} events)")
         note = ("Bins of en_max / 200 (the crystal analysis uses en_max / 1000). Only events with all four corners "
                 "recorded have a sum. No energy calibration here (L3 lyso_energy gives keV).")
     else:
@@ -1011,18 +1018,19 @@ def plot_sum_spectrum(res, path, foot, full=False):
         step = max(1, int(round(hi * 1.02 / 200 / res.en_bin)))      # ~200 bins of a whole number of en_bin
         nb = max(int(math.ceil(hi * 1.02 / (step * res.en_bin))), int(math.ceil(len(fine) / step)), 1)
         counts = np.pad(fine, (0, nb * step - len(fine))).reshape(nb, step).sum(axis=1)
-        edges = np.arange(nb + 1) * step * res.en_bin / 1000.0
+        edges = np.arange(nb + 1) * step * res.en_bin
         points_counts(ax, counts, edges)
         ax.set_yscale("log")
         ax.set_xlim(0, edges[-1])
-        ax.axvline(res.en_max / 1000.0, color=MUTED, lw=0.8, ls=":")
-        ax.set_ylabel(f"events per {1000.0 * (edges[1] - edges[0]):,.0f} ADC × ns")
+        ax.axvline(res.en_max, color=MUTED, lw=0.8, ls=":")
+        ax.set_ylabel(f"events per {edges[1] - edges[0]:,.0f} ADC × ns")
         mc.title(ax, "LYSO: sum of the four corners, complete events, whole range",
-                 f"{int(fine.sum()):,} events; dotted line: en_max = {res.en_max / 1000.0:.0f} × 1000 ADC × ns")
+                 f"{int(fine.sum()):,} events; dotted line: en_max = {res.en_max:,.0f} ADC × ns")
         note = ("Log scale, to show the tail above the range of the crystal analysis (en_max)."
                 + (f" {n_low} complete event(s) with s ≤ 0 (baseline larger than the pulse) are not drawn."
                    if n_low else ""))
-    ax.set_xlabel("s = P + Q + R + S (1000 ADC × ns)")
+    kilo_x(ax)
+    ax.set_xlabel("s = P + Q + R + S (ADC × ns)")
     finish(fig, ax, path, note, foot)
 
 
@@ -1042,7 +1050,7 @@ def flood_axes(res, title_text, sub, vmax_frac=1.0):
 
 
 def plot_flood(res, path, foot):
-    fig, ax = flood_axes(res, "LYSO flood map (PQRS)", f"{res.n_map:,} complete events with s > {res.en_min:.0f}")
+    fig, ax = flood_axes(res, "LYSO flood map (PQRS)", f"{res.n_map:,} complete events with s > {res.en_min:,.0f} ADC × ns")
     finish(fig, ax, path, "Position from the corner pulse heights hP … hS, h = hP + hQ + hR + hS (since pqrs_area.py "
            "1.6.0; the charges give blurred spots); s from the charges. Rows xx (top down), columns yy, as in "
            "PQRS_area.m. Empty bins are left blank.", foot)
@@ -1600,7 +1608,7 @@ def plot_counts(res, path, foot, warn):
     v = np.where(res.has, np.asarray(res.sc1, dtype=np.float64).reshape(NPIX, NPIX), np.nan)
     idm = res.idm is not None
     plot_crystal_map(v, path, "Events per crystal" + ("" if idm else " (rough)"),
-                     f"complete events with s > {res.en_min / 1000.0:.0f} × 1000 ADC × ns", "events",
+                     f"complete events with s > {res.en_min:,.0f} ADC × ns", "events",
                      lambda x: f"{x / 1000:.1f}k" if x >= 1000 else f"{x:.0f}",
                      "The flood-map bins of each crystal's cell, added up" + ("; blank: no spot in the ID map"
                                                                               if idm else "") + ".\n" + warn, foot)

@@ -1223,6 +1223,29 @@ def combined_name(runs):
         f" ({len(runs)} run{'s' if len(runs) > 1 else ''})"
 
 
+def run_ranges(runs, max_parts=6):
+    """Runs (names such as run00134, folders or numbers) as short text for titles: '134–181, 184, 185, 188'. Three or
+    more runs in a row become one range; with more than max_parts pieces (None: no limit, for summaries) only
+    'first–last, with gaps'. A title that lists every run grows with the runs (2026-12-16: 80 runs made a 5570 px plot)."""
+    def num(r):
+        if isinstance(r, (int, np.integer)):
+            return int(r)
+        m = re.match(r"run(\d+)", os.path.basename(os.path.normpath(str(r))))
+        return int(m.group(1)) if m else None
+    nums = sorted({num(r) for r in runs} - {None})
+    if not nums:
+        return ", ".join(str(r) for r in runs)
+    parts, start = [], nums[0]
+    for a, b in zip(nums, nums[1:] + [None]):
+        if b == a + 1:
+            continue
+        parts += [f"{start}–{a}"] if a - start >= 2 else [str(n) for n in range(start, a + 1)]
+        start = b
+    if max_parts is not None and len(parts) > max_parts:
+        return f"{nums[0]}–{nums[-1]}, with gaps"
+    return ", ".join(parts)
+
+
 def setup_of(folder, explicit=None):
     """The setup a run was analysed with: the one recorded in the info of the folder's analysis file (l0.root,
     l1.root, tracks.root, L0's work/pulses.root, or L2 muons' track_sums.npz), or the given one. A recorded file that is gone (e.g. the setups

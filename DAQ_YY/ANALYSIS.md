@@ -247,7 +247,7 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |
-| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel), `lyso_id_map.py` (its crystal ID map), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
+| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
 
 ## Reference results
 

@@ -59,7 +59,7 @@ expectation for all / heavy / late tracks, the LYSO offset and live share, the d
 `candidates.csv` (every candidate, with `vetoed`, `bottom_hits`, `n_ab_bottom`, `n_one_bottom`), `muonic.root` (the
 candidates and the tracks with a prompt LYSO event, with the numbers above; the counts of all kept tracks in its `info`; `--all-rows`: every kept track) and one
 plot per file in `plots/`: `no_bottom_fraction`, `middle_signal`, `time_of_flight`, `candidates_top_view`,
-`delayed_hits`, `lyso_time_offset`, `lyso_muon_signal`. `inv_beta_cache.json` keeps ⟨1/β⟩ from the lead scan
+`delayed_hits`, `lyso_time_offset` (`lyso_muon_signal` was dropped in 0.4.4: the muons' LYSO signal is L3 muonic_xray's `lyso_mip_fit`). `inv_beta_cache.json` keeps ⟨1/β⟩ from the lead scan
 (reading the scan takes ~13 s): it is used while the scan files (size, time), `--lead`, this script and
 `../muons/leadscan_compare.py` are unchanged, and made again otherwise (0.3.3).
 

@@ -59,21 +59,20 @@ Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 
   crystal map the runs' crystal numbers come from (`crystal_map`; 0.1.1: a warning when the runs used different
   maps, since crystal N is then not the same crystal in every run).
 - `crystals.csv`: per crystal, its share, window, k_c and factor, and how the factor was found.
-- `stop_candidates_kev.csv`: the stop candidates' prompt LYSO events in keV.
+- `stop_candidates_kev.csv`: the stop candidates' prompt LYSO events in keV (their spectra: L3 muonic_xray's
+  `stop_spectrum*` plots, which the combine keeps up to date).
 - `plots/`, one plot per file:
-  - `lyso_spectrum_raw`: s of every four-corner event, as measured;
   - `crystal_window`: where each crystal's window starts, in keV;
   - `crystal_factors`: the factors f, with the crystals that are not measured left blank;
   - `lu176_fit`: the events in the windows against the fitted simulation, and their ratio; since 0.2.0 Lu-176's
     onsets dotted (290 keV: the 307 keV gamma escaped; 395 keV: the 202 keV one escaped; 597 keV: all three kept;
     the electron adds on top, so each is a step up) and a bracket 597 − 290 = 307 keV, the 307 keV gamma (the panel
-    adds up every crystal, so no gamma shows as a peak of its own; ../muonic_xray/README.md);
-  - `lyso_spectrum_kev`: every four-corner event in keV;
-  - `stop_spectrum_kev`: the stop candidates' four-corner events in keV;
-  - `stop_spectrum_missing_corners_kev`: their events with a corner missing;
-  - `stop_spectrum_all_kev`: every prompt event of the stop candidates, four corners or not (the four-corner ones
-    also as a line). The stop spectra have bins of one round width (at least 20 keV, at most 80 bins: 100 keV for
-    runs 102–118 together); an Al K line (σ ≈ 24 keV) then lies in one or two bins.
+    adds up every crystal, so no gamma shows as a peak of its own; ../muonic_xray/README.md).
+  - Dropped in 0.2.1 (the user, 2026-12-16: duplicated plots; old files are deleted when the script runs):
+    `lyso_spectrum_raw` (= `LYSO/pqrs/sum_spectrum_full`), `lyso_spectrum_kev` (≈ the same in keV; L3 muonic_xray's
+    `lyso_sum_spectrum` shows its central part, there without crystal factors) and `stop_spectrum_kev`,
+    `stop_spectrum_missing_corners_kev`, `stop_spectrum_all_kev` (= muonic_xray's `stop_spectrum` and the black lines
+    of its `stop_spectrum_xray` and `stop_spectrum_logx`).
 
 **First result** (2026-12-11, runs 102–107 and 109–114, 12 runs, 3.7 h of LYSO data)
 

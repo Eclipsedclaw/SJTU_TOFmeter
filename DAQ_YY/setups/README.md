@@ -93,20 +93,26 @@ channels = { A = 10010, B = 10011 }  # DAQ_YY id = 10000 + 10 x board + channel
 `<setup>_lyso_id_map.csv` (e.g. [`three_layer_2026-12-10_lyso_id_map.csv`](three_layer_2026-12-10_lyso_id_map.csv))
 says which spot of the LYSO flood map is which crystal of the 20 × 20 panel. [`../scripts/pqrs_area.py`](../scripts/pqrs_area.py)
 reads it for every run of that setup (`--id-map file` takes another file; `--own-map` the old way: 400 spots searched in
-each run's own map). It lists only the crystals that show a spot. The panel's corners and outer rings show none (their
-far PQRS corner stays below the trigger threshold), so their events get crystal 0. Rows and columns are positions on the
-panel, 1–20; the centre of the flood map lies between rows and columns 10 and 11.
+each run's own map). It lists only the crystals that show a spot; the others get crystal 0. Rows and columns are
+positions on the panel, 1–20. Since pqrs_area.py 1.6.0 the flood map's positions come from the corner pulse heights
+(sharper spots than the charges: 387 crystals instead of 232), and the file says so in its line
+`# positions: heights`; a map without that line (charge positions) is refused.
 
-Build it from runs with many LYSO events, look at the plots (`combined/<runs>/LYSO/id_map`), edit it by hand if a spot
-is wrong, then rerun the LYSO steps (pqrs_area, L2 muonic, L3):
+Build it with pqrs_area.py from runs with many LYSO events. It starts from the crystals of the map it replaces (each
+moved to the nearest spot, so every crystal keeps its number; spots placed by hand stay), then follows every row and
+column outwards to the panel's edge. Look at `flood_spots.png`, `flood_grid.png` and `crystal_counts.png` beside
+`id_map_summary.txt` in `combined/<runs>/LYSO/pqrs`, edit the file by hand if a spot is wrong, then rerun the LYSO
+steps (pqrs_area on the runs, L2 muonic, L3):
 
 ```bash
-python3 ../scripts/lyso_id_map.py 109-118            # writes three_layer_2026-12-10_lyso_id_map.csv and its plots
-# edit a line (xx, yy; source = hand), or add or delete one, then
-python3 ../scripts/lyso_id_map.py 109-118 --check    # plots and summary of the edited file
+python3 ../scripts/pqrs_area.py 186 --build-id-map --force    # three_layer_2026-12-10_lyso_id_map.csv again (old kept)
+# edit a line (xx, yy; source = hand), or add or delete one, then rerun pqrs_area.py on the runs
 ```
 
-A new setup file has no ID map until one is built for it; until then pqrs_area.py falls back to each run's own map.
+The map of three_layer_2026-12-10 comes from run 186 (2026-12-16: the LYSO alone at 50 ADC with the clean power
+supply, 1.0 million complete events), 387 crystals. A new setup file has no ID map until one is built for it
+(`--build-id-map` then grows the lattice from the flood map's centre); until then pqrs_area.py falls back to each
+run's own map.
 
 ## LYSO energy range frozen per setup
 

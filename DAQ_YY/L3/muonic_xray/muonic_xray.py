@@ -22,9 +22,8 @@ Selection, with L2 muonic's flags:
                       centre in the panel's own frame)
       missing corners the other prompt events: the sum of the corners that have a charge (too low when a corner is
                       missing; no crystal); shown apart
-    position          every prompt event with a charge, at X, Y of its corners' charges (pqrs_area.py's formula,
-                      the flood map's axes; a corner without a charge counted as 0, so rough for the events
-                      without four clean corners), on the crystal spots of the setup's ID map
+    crystal           the four-corner events' crystal (L2 muonic: the setup's ID map on pqrs_area.py's flood map,
+                      positions from the corner heights since pqrs_area.py 1.6.0), counted per crystal
 Expected by chance: L2's LYSO event rate x the prompt window x the candidates (Lu-176 in the crystals).
 
 Energy (since 0.9.0, the user's choice 2026-12-15): the spectra use the Lu-176 scale of L3 lyso_energy, E = k x s
@@ -78,19 +77,18 @@ folder given: the L3/muonic_xray beside its L2; or --out):
                                          fitted to its Lu-176 humps (shoulder and peak), and Lu-176's onsets 290,
                                          395, 597 keV (307 keV gamma escaped, 202 keV escaped, all three kept)
                                          placed with the Lu-176 scale, with a 307 keV bracket
-        lyso_sum_spectrum_full           the same from 0 to the largest s, on a log scale (sum_spectrum_full)
         stop_spectrum                    the four-corner prompt LYSO events of the candidates
-        stop_spectrum_missing_corners    the sum of the corners present, for their other prompt LYSO events
-        stop_spectrum_all                every prompt LYSO event of the candidates with a charge, four
-                                         corners or not, as a line (the four-corner ones also drawn on their own)
-        stop_spectrum_xray               the same at 20-500 keV in 5 keV bins (the simulation's spectra's range),
-                                         the muonic Al lines marked (only with the keV scale)
+        stop_spectrum_xray               every prompt LYSO event of the candidates with a charge, four corners or
+                                         not, as a line (the four-corner ones also on their own), at 20-500 keV in
+                                         5 keV bins (the simulation's spectra's range), the muonic Al lines marked
+                                         (only with the keV scale)
         stop_spectrum_logx               the same on a log energy axis from 10 keV (bins of equal width in log E):
                                          the X-ray range and the muon peak in one view
-        stop_crystals                    where every prompt event with a charge hit the panel: X, Y of its
-                                         corners' charges, a marker for each kind (four clean corners in a
-                                         crystal or not, a bad corner, three, two, one corner), on the crystal
-                                         spots of setups/<setup>_lyso_id_map.csv
+        stop_crystals                    the 20 x 20 panel: the candidates' four-corner prompt LYSO events per
+                                         crystal (blank: no spot in setups/<setup>_lyso_id_map.csv)
+    Dropped in 0.10.0 (the user, 2026-12-16; old files deleted): lyso_sum_spectrum_full (= pqrs_area.py's
+    sum_spectrum_full in keV), stop_spectrum_missing_corners and stop_spectrum_all (both are the black line of
+    stop_spectrum_xray and stop_spectrum_logx; why events lack corners is in the summary).
 """
 
 import os
@@ -111,7 +109,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
-from muon_common import INK, INK2, MUTED, GRID, CATEGORICAL  # noqa: E402
+from muon_common import INK, INK2, MUTED, CATEGORICAL  # noqa: E402
 
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
@@ -122,15 +120,16 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 L2_FILE = "muonic.root"
-ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
+ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (pqrs_area.py --build-id-map)
+NPIX = 20                       # crystals per side of the LYSO panel
+RETIRED_PLOTS = ("lyso_sum_spectrum_full", "stop_spectrum_missing_corners", "stop_spectrum_all")   # dropped in 0.10.0
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by
 MIP_SUFFIX = "_lyso_mip.toml"   # lyso_mip_sim.py; a subfolder: every *.toml in setups/ itself is a setup file)
 MIP_PAPER = {"mev": 4.8624, "sigma_mev": 0.2624, "mm": 6.0,          # the muon peak of the user's 6 mm LYSO block,
              "what": "Sun 2026, JINST 21 P11038, table 2, CH0"}       # after its track correction; sigma: width
 PANEL_MM = 3.0                  # the panel's crystals (the user, 2026-12-15)
-MAP_HALF = 256.0                # flood-map bins per unit of X and Y (pqrs_area.py: xx = floor((X + 1) x 256))
 STEPS_ADC = (10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3)   # bin widths to choose from (ADC x ns)
 STEPS_KEV = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)   # the same in keV
 MAX_BINS = 80
@@ -151,20 +150,11 @@ LU_ONSETS = ((290.0, "the 307 keV γ escaped: 88 + 202 keV kept"),    # keV: whe
              (597.0, "all three γ kept: 88 + 202 + 307 keV"))
 LU_GAMMA = 307.0                # keV: the gamma between the first and the last onset (597 - 290)
 SCALES = ("lu176", "muon")      # --scale: the spectra's keV scale (the user, 2026-12-15: the Lu-176 one)
-LABEL_EVENTS = 6                # stop_crystals labels each event (run, event, s) only up to this many
 NEEDED = ("run", "event", "t_ns", "clean", "accepted", "into", "vetoed", "heavy", "late", "x_block", "y_block",
           "path_block_cm", "theta_tm_deg", "x_lyso", "y_lyso", "crosses_lyso", "lyso_core", "lyso_n",
           "lyso_dt_ns", "lyso_q", "lyso_complete", "lyso_mask", "lyso_flags", "lyso_n_records", "lyso_crystal",
           "lyso_row", "lyso_col", "lyso_xp_cm", "lyso_yp_cm", "lyso_map", "lyso_qP", "lyso_qQ", "lyso_qR", "lyso_qS")
 MAP_TEXT = {0: "-", 1: "own", 2: "all runs", 3: "ID map"}
-# stop_crystals: the kinds of prompt events (key, legend, marker, colour, filled); blue = four clean corners (the
-# flood map's own position), orange = rough (a corner without a charge counted as 0, or a bad corner)
-KINDS = (("crystal", "four clean corners, in a crystal", "s", CATEGORICAL[0], True),
-         ("edge", "four clean corners, outside every crystal cell", "D", CATEGORICAL[0], True),
-         ("bad", "four corners, not all clean", "o", CATEGORICAL[1], False),
-         ("three", "three corners", "^", CATEGORICAL[1], False),
-         ("two", "two corners", "v", CATEGORICAL[1], False),
-         ("one", "one corner", "x", CATEGORICAL[1], False))
 FLAG_WORDS = ((1, "short"), (2, "no-edge"), (4, "saturated"), (8, "clipped"), (16, "long"))   # pqrs_area.py's pulse flags
 
 
@@ -268,8 +258,8 @@ def ref_text(r):
 
 
 def read_spots(info):
-    """The crystal spots of the setup's ID map (setups/<setup>_lyso_id_map.csv: row, col and the spot's centre xx, yy
-    in flood-map bins, 0-based) at their X, Y; None without one."""
+    """The crystals with a spot in the setup's ID map (setups/<setup>_lyso_id_map.csv: row, col, and the spot's
+    centre xx, yy in flood-map bins); None without one."""
     path = os.path.join(mc.SETUPS, f"{info['setup']}{ID_MAP_SUFFIX}") if info.get("setup") else None
     if not path or not os.path.isfile(path):
         return None
@@ -280,8 +270,7 @@ def read_spots(info):
     except (KeyError, TypeError, ValueError):
         print(f"  {path}: no columns row, col, xx, yy: stop_crystals has no crystal spots")
         return None
-    return {"X": (v["xx"] + 0.5) / MAP_HALF - 1.0, "Y": (v["yy"] + 0.5) / MAP_HALF - 1.0,   # bin centres
-            "row": v["row"].astype(int), "col": v["col"].astype(int), "path": path}
+    return {"row": v["row"].astype(int), "col": v["col"].astype(int), "path": path}
 
 
 def runs_text(runs):
@@ -424,7 +413,7 @@ def numbers(T, info):
     S.part_q = S.part & np.isfinite(T["lyso_q"]) & (T["lyso_q"] > 0)
     S.X, S.Y = corner_position(T)
     n_corners = sum((T["lyso_mask"].astype(int) >> j) & 1 for j in range(4))
-    S.kind = np.full(len(n_corners), "", dtype=object)       # stop_crystals: every prompt event with a position
+    S.kind = np.full(len(n_corners), "", dtype=object)       # stop_lyso_events.csv: the kind of each prompt event
     with_pos = S.prompt & np.isfinite(S.X) & np.isfinite(S.Y)
     for key, sel in (("crystal", S.four & (T["lyso_row"] > 0)), ("edge", S.four & (T["lyso_row"] <= 0)),
                      ("bad", S.part & (n_corners == 4)), ("three", S.part & (n_corners == 3)),
@@ -728,89 +717,67 @@ def plot_mip(ctx, T, E, info):
     return True
 
 
-def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
-    """lyso_sum_spectrum (en_min .. en_max in pqrs_area.py's bins of 5 en_bin; with the hump fit (fit_humps) and,
-    with a Lu-176 scale, Lu-176's onsets) or lyso_sum_spectrum_full (from 0 to the largest s in ~200 bins of whole
-    en_bin, log scale): the panel's sum spectrum of the runs in keV."""
+def plot_sum(ctx, L, E, lu, humps=(None, "")):
+    """lyso_sum_spectrum: the panel's sum spectrum of the runs in keV, en_min .. en_max in pqrs_area.py's bins of
+    5 en_bin, with the hump fit (fit_humps) and, with a Lu-176 scale, Lu-176's onsets. (The whole range on a log
+    scale, lyso_sum_spectrum_full until 0.9.3, is pqrs_area.py's sum_spectrum_full.)"""
     fig, ax = mc.figure(6.4, 4.2)
-    if not full:
-        edges, counts, width = L.s_edges * E.k, L.s_plot, 5 * L.en_bin
-    else:
-        hi = L.s_max if len(L.s_full) else L.en_bin
-        step = max(1, int(round(hi * 1.02 / 200 / L.en_bin)))
-        nb = max(int(math.ceil(hi * 1.02 / (step * L.en_bin))), int(math.ceil(len(L.s_full) / step)), 1)
-        counts = np.pad(L.s_full, (0, nb * step - len(L.s_full))).reshape(nb, step).sum(axis=1)
-        edges, width = np.arange(nb + 1) * step * L.en_bin * E.k, step * L.en_bin
+    edges, counts, width = L.s_edges * E.k, L.s_plot, 5 * L.en_bin
     runs = f"{len(L.runs)} run{'s' if len(L.runs) != 1 else ''}"
     ax.stairs(counts, edges, color=INK, lw=1.1, label=f"complete LYSO events: {int(counts.sum()):,}")
-    if full:
-        ax.axvline(L.en_max * E.k, color=MUTED, lw=0.9, ls=":",
-                   label=f"en_max = {L.en_max * E.k:,.0f} keV: the end of lyso_sum_spectrum")
-        if np.isfinite(muon_peak(E)):
-            ax.axvline(muon_peak(E), color=INK2, lw=0.9, ls="--", label=peak_label(E))
-        ax.set_yscale("log")
-        ax.set_ylim(0.5, max(10.0, float(counts.max())) * 30)
-        ax.set_xlim(0, edges[-1])
-        mc.title(ax, "LYSO panel spectrum in keV, whole range",
-                 f"{int(counts.sum()):,} complete events with s > 0, {runs}; log scale")
-        cap = ("Log scale, to show the tail above en_max (the end of lyso_sum_spectrum and of the crystal analysis) "
-               "up to the largest s. Dashed: the muon peak (straight through-going muons; muons crossing at an "
-               "angle leave more)."
-               + (f" {L.n_low:,} complete events with s ≤ 0 are not drawn." if L.n_low else ""))
+    ax.set_xlim(edges[0], edges[-1])
+    mc.headroom(ax, 1.6)
+    hf, why_h = humps
+    if hf is not None:
+        xs, p = np.linspace(*hf["range"], 400), hf["p"]
+        ax.plot(xs, two_gauss(xs, *p), color=CATEGORICAL[0], lw=1.3, label="two Gaussians, fitted")
+        for j, m in enumerate(hf["mu"]):
+            a, sg = p[3 * j], p[3 * j + 2]
+            ax.plot(xs, a * np.exp(-0.5 * ((xs - m) / sg) ** 2), color=CATEGORICAL[0], lw=0.9, ls="--",
+                    label="each Gaussian, ▼ its centre" if j == 0 else None)
+            ax.plot([m], [a], "v", ms=5, color=CATEGORICAL[0], mec=mc.SURFACE, mew=0.6, zorder=5)
+            ax.annotate(f"{m:,.0f} keV", (m, a), xytext=(0, 6), textcoords="offset points", ha="center",
+                        va="bottom", fontsize=7, color=INK, zorder=6,
+                        path_effects=[patheffects.withStroke(linewidth=2.5, foreground=mc.SURFACE)])
+    r = E.k / lu["k"] if lu is not None else float("nan")
+    if np.isfinite(r):
+        inb = (edges[:-1] >= r * LU_ONSETS[0][0]) & (edges[1:] <= r * LU_ONSETS[-1][0])
+        yb = 1.12 * float(counts[inb].max()) / ax.get_ylim()[1] if inb.any() else 0.6
+        mark_lu176(ax, r, min(0.8, max(0.3, yb)), label="Lu-176 onsets, Lu-176 scale")
+    mc.title(ax, "LYSO panel spectrum in keV: every complete event",
+             f"E = k × (P + Q + R + S), {L.en_min * E.k:,.0f}–{L.en_max * E.k:,.0f} keV: {L.n_en:,} events, "
+             f"{runs}")
+    cap = ("Every LYSO event with all four corners recorded (mostly the crystals' own Lu-176), all crystals "
+           "together: pqrs_area.py's sum spectrum (LYSO/pqrs/sum_spectrum.png, in ADC × ns), here in keV. "
+           "With one k for every crystal (no crystal gains) each crystal's Lu-176 hump lands at its own place, "
+           "so the panel's hump is broader than a crystal's.")
+    if hf is not None:
+        (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
+        cap += (" Blue: two Gaussians fitted together (solid: their sum, dashed: each) from "
+                f"{hf['range'][0]:,.0f} to {hf['range'][1]:,.0f} keV; centres (▼): the shoulder at "
+                f"{m1:,.0f} ± {math.hypot(a1, b1):.0f} keV and the peak at {m2:,.0f} ± {math.hypot(a2, b2):.0f} "
+                "keV on this axis"
+                + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) and
+                   E.kind != "lu176" else "")
+                + ". Each Gaussian starts where the smoothed spectrum bends down most (the top, and the shoulder) "
+                "and its centre stays within half their distance of that place, so the two cannot swap roles; "
+                "± statistical and how far the centres move when the fit range or the smoothing changes. "
+                f"χ²/ndf = {hf['chi2']:,.0f}/{hf['ndf']}: the humps are not Gaussians, so their centres are "
+                "approximate. "
+                "They overlap, so the shoulder you see lies between the two centres.")
     else:
-        ax.set_xlim(edges[0], edges[-1])
-        mc.headroom(ax, 1.6)
-        hf, why_h = humps
-        if hf is not None:
-            xs, p = np.linspace(*hf["range"], 400), hf["p"]
-            ax.plot(xs, two_gauss(xs, *p), color=CATEGORICAL[0], lw=1.3, label="two Gaussians, fitted")
-            for j, m in enumerate(hf["mu"]):
-                a, sg = p[3 * j], p[3 * j + 2]
-                ax.plot(xs, a * np.exp(-0.5 * ((xs - m) / sg) ** 2), color=CATEGORICAL[0], lw=0.9, ls="--",
-                        label="each Gaussian, ▼ its centre" if j == 0 else None)
-                ax.plot([m], [a], "v", ms=5, color=CATEGORICAL[0], mec=mc.SURFACE, mew=0.6, zorder=5)
-                ax.annotate(f"{m:,.0f} keV", (m, a), xytext=(0, 6), textcoords="offset points", ha="center",
-                            va="bottom", fontsize=7, color=INK, zorder=6,
-                            path_effects=[patheffects.withStroke(linewidth=2.5, foreground=mc.SURFACE)])
-        r = E.k / lu["k"] if lu is not None else float("nan")
-        if np.isfinite(r):
-            inb = (edges[:-1] >= r * LU_ONSETS[0][0]) & (edges[1:] <= r * LU_ONSETS[-1][0])
-            yb = 1.12 * float(counts[inb].max()) / ax.get_ylim()[1] if inb.any() else 0.6
-            mark_lu176(ax, r, min(0.8, max(0.3, yb)), label="Lu-176 onsets, Lu-176 scale")
-        mc.title(ax, "LYSO panel spectrum in keV: every complete event",
-                 f"E = k × (P + Q + R + S), {L.en_min * E.k:,.0f}–{L.en_max * E.k:,.0f} keV: {L.n_en:,} events, "
-                 f"{runs}")
-        cap = ("Every LYSO event with all four corners recorded (mostly the crystals' own Lu-176), all crystals "
-               "together: pqrs_area.py's sum spectrum (LYSO/pqrs/sum_spectrum.png, in ADC × ns), here in keV. "
-               "With one k for every crystal (no crystal gains) each crystal's Lu-176 hump lands at its own place, "
-               "so the panel's hump is broader than a crystal's.")
-        if hf is not None:
-            (m1, m2), (a1, a2), (b1, b2) = hf["mu"], hf["mu_stat"], hf["mu_syst"]
-            cap += (" Blue: two Gaussians fitted together (solid: their sum, dashed: each) from "
-                    f"{hf['range'][0]:,.0f} to {hf['range'][1]:,.0f} keV; centres (▼): the shoulder at "
-                    f"{m1:,.0f} ± {math.hypot(a1, b1):.0f} keV and the peak at {m2:,.0f} ± {math.hypot(a2, b2):.0f} "
-                    "keV on this axis"
-                    + (f", {m1 / r:,.0f} and {m2 / r:,.0f} keV on the Lu-176 scale" if np.isfinite(r) and
-                       E.kind != "lu176" else "")
-                    + ". Each Gaussian starts where the smoothed spectrum bends down most (the top, and the shoulder) "
-                    "and its centre stays within half their distance of that place, so the two cannot swap roles; "
-                    "± statistical and how far the centres move when the fit range or the smoothing changes. "
-                    f"χ²/ndf = {hf['chi2']:,.0f}/{hf['ndf']}: the humps are not Gaussians, so their centres are "
-                    "approximate. "
-                    "They overlap, so the shoulder you see lies between the two centres.")
-        else:
-            cap += f" No hump fit: {why_h}."
-        if np.isfinite(r):
-            cap += (" Dotted orange: where a Lu-176 decay's sum starts"
-                    + (f", placed with the Lu-176 scale ({lu['runs']}: a Lu-176 energy E shows at {r:.2f} E here)"
-                       if E.kind != "lu176" else "") + ": 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), "
-                    "395 keV (the 202 keV γ escaped, 88 + 307 kept) and 597 keV (all three kept). The decay's "
-                    "electron (0–596 keV) adds on top, so each is a step up, not a peak, and no γ shows as a peak "
-                    "of its own: the four corners add up every crystal. Bracket: 597 − 290 = 307 keV, the 307 keV "
-                    "γ.")
+        cap += f" No hump fit: {why_h}."
+    if np.isfinite(r):
+        cap += (" Dotted orange: where a Lu-176 decay's sum starts"
+                + (f", placed with the Lu-176 scale ({lu['runs']}: a Lu-176 energy E shows at {r:.2f} E here)"
+                   if E.kind != "lu176" else "") + ": 290 keV (the 307 keV γ escaped, 88 + 202 keV kept), "
+                "395 keV (the 202 keV γ escaped, 88 + 307 kept) and 597 keV (all three kept). The decay's "
+                "electron (0–596 keV) adds on top, so each is a step up, not a peak, and no γ shows as a peak "
+                "of its own: the four corners add up every crystal. Bracket: 597 − 290 = 307 keV, the 307 keV "
+                "γ.")
     ax.set_xlabel("LYSO energy E = k × s (keV)")
     ax.set_ylabel(f"events per {width * E.k:.3g} keV ({width:,.0f} ADC × ns)")
-    ax.legend(loc="upper right", fontsize=7, frameon=full, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
+    ax.legend(loc="upper right", fontsize=7, frameon=False)
     if E.kind == "lu176":
         cap += (f" Scale: the Lu-176 one of L3 lyso_energy ({lu['runs']}), k = {ktext(E.k, E.k_err)} through 0"
                 + (f"; with the muon peak's (k = {1000 * E.k_mip:.3f} × 10⁻³) every energy would be "
@@ -826,7 +793,7 @@ def plot_sum(ctx, L, E, lu, full=False, humps=(None, "")):
             + (f" Older than their lyso_events.root (rerun step 5): {', '.join(L.stale[:6])}"
                f"{', ...' if len(L.stale) > 6 else ''}." if L.stale else ""))
     mc.caption(ax, cap)
-    ctx.save(fig, "lyso_sum_spectrum_full" if full else "lyso_sum_spectrum")
+    ctx.save(fig, "lyso_sum_spectrum")
     return True
 
 
@@ -868,78 +835,47 @@ def plot_logx(ctx, q_all, q4, E, cap):
     return True
 
 
-def plot_crystals(ctx, T, S, names, spots):
-    """Where the prompt LYSO events hit the panel: each at X, Y of its corners' charges (the flood map's axes, turned
-    as pqrs_area.py's crystal maps: X down, Y across), a marker for each kind, on the crystal spots of the ID map."""
-    rows = np.where(S.kind != "")[0]
-    if not len(rows):
+def plot_crystals(ctx, T, S, spots):
+    """stop_crystals: the candidates' four-corner prompt LYSO events per crystal on the 20 x 20 panel (rows down,
+    columns across, as pqrs_area.py's crystal_counts); blank: no spot in the ID map (0.10.0: counts; before, every
+    prompt event at X, Y of its corners' charges)."""
+    inc = S.four & (T["lyso_row"] > 0) & (T["lyso_col"] > 0)
+    if not inc.any():
         return False
-    fig, ax = mc.figure(6.0, 6.0)
-    ax.plot([-1, 1, 1, -1, -1], [-1, -1, 1, 1, -1], color=GRID, lw=0.8, zorder=1)     # all positions: |X|, |Y| <= 1
+    counts = np.zeros((NPIX, NPIX))
+    np.add.at(counts, (T["lyso_row"][inc].astype(int) - 1, T["lyso_col"][inc].astype(int) - 1), 1)
+    has = np.ones((NPIX, NPIX), dtype=bool)
     if spots is not None:
-        ax.plot(spots["Y"], spots["X"], "o", ms=2.6, mew=0, color=MUTED, alpha=0.5, zorder=2,
-                label=f"crystal spots of the ID map: {len(spots['X'])}")
-        y0, x0 = float(np.min(spots["Y"])) - 0.05, float(np.min(spots["X"])) - 0.05     # like axis labels: rows in
-        for v in np.unique(spots["row"]):                     # one strip left of all the spots, columns in one strip
-            ax.text(y0, float(np.median(spots["X"][spots["row"] == v])), str(v), ha="right", va="center",  # above them
-                    fontsize=5.5, color=MUTED)                # (along the round edge they would mix)
-        for v in np.unique(spots["col"]):
-            ax.text(float(np.median(spots["Y"][spots["col"] == v])), x0, str(v), ha="center", va="bottom",
-                    fontsize=5.5, color=MUTED)
-    many = len(rows) > LABEL_EVENTS     # many: labels would hide each other (the list is in the summary)
-    for key, text, marker, color, filled in KINDS:
-        k = rows[S.kind[rows] == key]
-        if not len(k):
-            continue
-        style = {"color": color, "mec": INK, "mew": 0.6} if filled else {"color": color, "mfc": "none", "mew": 1.2}
-        ax.plot(S.Y[k], S.X[k], marker, ls="none", ms=6 if marker == "D" else 7, zorder=4 if filled else 3,
-                label=f"{text}: {len(k)}", **style)
-    where = {}
-    for r in rows:
-        where.setdefault((round(float(S.X[r]), 3), round(float(S.Y[r]), 3)), []).append(r)
-    for (x, y), same in where.items():
-        if len(same) > 1:
-            right = y > 0.9
-            ax.annotate(f"×{len(same)}", (y, x), xytext=(-6 if right else 6, 3), textcoords="offset points",
-                        ha="right" if right else "left", fontsize=7.5, color=INK, zorder=5)
-    if not many:
-        for r in rows:
-            ax.annotate(f"{names.get(int(T['run'][r]), '?')} ev {int(T['event'][r])}\n{T['lyso_q'][r]:,.0f}",
-                        (S.Y[r], S.X[r]), xytext=(6, -10), textcoords="offset points", fontsize=6.5, color=INK2,
-                        zorder=5)
-    for (x, y), letter in (((-1, -1), "R"), ((-1, 1), "S"), ((1, -1), "Q"), ((1, 1), "P")):
-        ax.text(1.07 * y, 1.07 * x, letter, ha="center", va="center", fontsize=8, color=MUTED)
-    lim = max(1.13, 1.05 * float(np.nanmax(np.abs(np.concatenate([S.X[rows], S.Y[rows]])))))
-    ax.set_xlim(-lim, lim)
-    ax.set_ylim(lim, -lim)
-    ax.set_aspect("equal")
-    ticks = [-1, -0.5, 0, 0.5, 1]
+        has[:] = False
+        has[spots["row"] - 1, spots["col"] - 1] = True
+        has |= counts > 0
+    fig, ax = mc.figure(6.6, 6.0)
+    im = ax.imshow(np.ma.masked_where(~has, counts), cmap=mc.SEQUENTIAL, origin="upper",
+                   extent=(0.5, NPIX + 0.5, NPIX + 0.5, 0.5), vmin=0, vmax=max(1.0, float(counts.max())),
+                   interpolation="nearest")
+    cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+    cb.set_label("events")
+    cb.ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    for i, j in zip(*np.nonzero(counts > 0)):
+        ax.text(j + 1, i + 1, f"{counts[i, j]:.0f}", ha="center", va="center", fontsize=6.5,
+                color=mc.SURFACE if im.norm(counts[i, j]) > 0.62 else INK)
+    ticks = [1, 5, 10, 15, 20]
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
-    ax.set_xlabel("Y = (P + S − Q − R) / s   (across, towards the P–S edge)")
-    ax.set_ylabel("X = (P + Q − R − S) / s   (down, towards the P–Q edge)")
+    ax.set_xlabel("crystal column (along yy)")
+    ax.set_ylabel("crystal row (along xx)")
     ax.grid(False)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.03, 1.0), borderaxespad=0.0, fontsize=7, frameon=False)
-    n_noq = int((S.prompt & (S.kind == "")).sum())
+    n_in, n_edge, n_part = int(inc.sum()), int((S.four & ~inc).sum()), int(S.part.sum())
     mc.title(ax, "Where the candidates' LYSO events hit the panel",
-             f"all {len(rows)} prompt event{'s' if len(rows) != 1 else ''} with a charge, at X, Y of the corners' "
-             "charges")
-    mc.caption(ax, "X, Y: pqrs_area.py's position (the flood map's axes) from the corners' charges, here for every "
-                   "event: a corner without a charge (no pulse recorded, or its record too short) counts as 0, which "
-                   "pulls the event towards the corners that have one (one corner: on it; two: on their edge). Blue: "
-                   "four clean corners, as on the flood map; a diamond lies outside every crystal cell of the ID map "
-                   "(the outer rings have no spots: there the far corner mostly stays below its threshold), so it "
-                   "has no crystal. Orange: rough, from fewer corners or with a bad one (a saturated or clipped "
-                   "corner's charge is too low). "
-                   + (f"Grey: the crystal spots of {os.path.basename(spots['path'])}, with their rows (left) and "
-                      "columns (top). " if spots is not None else
-                      "No crystal ID map for this setup (setups/<setup>" + ID_MAP_SUFFIX + "): no crystal spots. ")
-                   + ("×n: n events at the same place. " if any(len(v) > 1 for v in where.values()) else "")
-                   + ("" if many else "Label: run, event and s (ADC × ns). ")
-                   + (f"{n_noq} prompt event{'s' if n_noq != 1 else ''} without any charge "
-                      f"{'are' if n_noq != 1 else 'is'} not drawn. " if n_noq else "")
-                   + "Run, event, s, corners and X, Y of each are in the summary and stop_lyso_events.csv. How the "
-                   "panel is turned in the setup's x, y is not known, so the tracks are not drawn here.")
+             f"prompt events with four clean corners: {n_in} in {int((counts > 0).sum())} crystals")
+    mc.caption(ax, "Each crystal's count of the candidates' prompt LYSO events with all four corners clean (the "
+                   "crystal from L2 muonic: the setup's ID map on pqrs_area.py's flood map, positions from the corner "
+                   f"heights). Not counted: {n_edge} with four clean corners outside every crystal cell, and {n_part} "
+                   "without four clean corners (a corner missing or bad: no position). "
+                   + (f"Blank: no spot in {os.path.basename(spots['path'])} ({int((~has).sum())} crystals). "
+                      if spots is not None else "No crystal ID map for this setup: every crystal drawn. ")
+                   + "Rows down and columns across as on the flood map; how the panel is turned in the setup's x, y "
+                   "is not known. Each event's run, event, s and crystal: the summary and stop_lyso_events.csv.")
     ctx.save(fig, "stop_crystals")
     return True
 
@@ -966,15 +902,20 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
             ("      with a prompt LYSO event", int(S.prompt.sum())),
             (f"        of them no hit at all in the {bot} layer", int((S.prompt & S.no_bottom).sum())),
             ("        all four corners: plot stop_spectrum", int(S.four.sum())),
-            ("        corners missing or bad: plot stop_spectrum_missing_corners", int(S.part.sum()))]
+            ("        corners missing or bad (the black lines of stop_spectrum_xray, _logx)", int(S.part.sum()))]
     for text, n in flow:
         say(f"  {text:78s} {n:7d}")
+    kinds = {}
+    for r in np.where(S.part)[0]:
+        kinds[why_partial(T, r)] = kinds.get(why_partial(T, r), 0) + 1
+    if kinds:
+        say("          why: " + "; ".join(f"{v} {k}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])))
     n_noq = int((S.part & ~S.part_q).sum())
     if n_noq:
         say(f"  {'          of them without any charge (not in the plots)':78s} {n_noq:7d}")
-    drawn = {key: int((S.kind == key).sum()) for key, *_ in KINDS}
-    say(f"  plot stop_crystals, every prompt event with a charge at X, Y of its corners: {sum(drawn.values())} ("
-        + "; ".join(f"{text}: {drawn[key]}" for key, text, *_ in KINDS if drawn[key]) + ")")
+    n_in, n_edge = int((S.four & (T["lyso_row"] > 0)).sum()), int((S.four & (T["lyso_row"] <= 0)).sum())
+    say(f"  plot stop_crystals, the four-corner prompt events per crystal: {n_in} in a crystal (not counted: {n_edge} "
+        f"outside every crystal cell, {int(S.part.sum())} without four clean corners)")
     say("")
     say("LYSO (from L2 muonic):")
     if S.window:
@@ -1025,7 +966,7 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
     if not E.ok:
         say(f"  no keV scale: {E.why}")
     if L is not None:
-        say(f"  LYSO panel spectrum (plots lyso_sum_spectrum, lyso_sum_spectrum_full"
+        say(f"  LYSO panel spectrum (plot lyso_sum_spectrum"
             f"{'' if E.ok else ', not drawn without the keV scale'}): {int(L.s_full.sum()):,} complete events with "
             f"s > 0 of {len(L.runs)} runs, from their LYSO/pqrs/partial_events.npz"
             + (f"; without that file: {', '.join(L.missing)}" if L.missing else "")
@@ -1090,18 +1031,18 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
         "frame; cross: inside the panel; dt: t_LYSO - t_middle; corners: the corners with a pulse; s: the sum of "
         "their charges; E: k x s, keV (preliminary; too low, like s, without four clean corners); X/Y: the "
         "position from the corners' charges (pqrs_area.py's formula, a corner without a "
-        "charge counted as 0: rough without four clean corners; plot stop_crystals); xp/yp: the crystal's centre in "
+        "charge counted as 0: rough without four clean corners; the crystal comes from the corner heights); xp/yp: "
+        "the crystal's centre in "
         "the panel's own frame; map: where the crystal comes from "
         "(pqrs_area.py): the setup's ID map, the run's own crystal map or that of all the runs; flags: OR of the corners' pulse flags, pqrs_area.py's bits 1 short, "
         "2 no edge, 4 saturated, 8 clipped, 16 long record)")
     say("")
     say("Files: muonic_xray_summary.txt, stop_lyso_events.csv, " + ", ".join(f"plots/{m}.png" for m in made)
-        + ("" if "stop_crystals" in made else " (no prompt event with a charge: no stop_crystals.png)")
+        + ("" if "stop_crystals" in made else " (no four-corner prompt event in a crystal: no stop_crystals.png)")
         + ("" if "lyso_mip_fit" in made else " (no muon peak fit, see the energy scale above: no lyso_mip_fit.png)")
         + ("" if "energy_calibration" in made else " (no calibration point: no energy_calibration.png)")
         + ("" if "lu176_humps" in made else " (no Lu-176 hump points, see above: no lu176_humps.png)")
-        + ("" if E.ok else " (no keV scale: no lyso_sum_spectrum.png, lyso_sum_spectrum_full.png, "
-                           "stop_spectrum_xray.png)")
+        + ("" if E.ok else " (no keV scale: no lyso_sum_spectrum.png, stop_spectrum_xray.png)")
         + ("" if not E.ok or "lyso_sum_spectrum" in made else " (no LYSO panel spectrum, see above)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
@@ -1172,6 +1113,10 @@ def main():
     label = mc.combined_name(info.get("runs") or [])
     foot = f"{label}  ·  L3 muonic_xray.py {VERSION}  ·  {datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
+    for name in RETIRED_PLOTS:          # dropped in 0.10.0 (the user, 2026-12-16): no stale copies left
+        old = os.path.join(ctx.plots, f"{name}.png")
+        if os.path.isfile(old):
+            os.remove(old)
     plot_mip(ctx, T, E, info)
     print("Calibration points: the muon peak, the Lu-176 humps (Geant4 made to look like the data), the sources")
     C = ep.calibrate(E, lus[0], info.get("setup"))
@@ -1184,8 +1129,7 @@ def main():
     humps = (fit_humps(sums[0].s_edges * E.k, sums[0].s_plot) if E.ok and sums[0] is not None else
              (None, "no keV scale or no LYSO panel spectrum"))
     if E.ok and sums[0] is not None:
-        for full in (False, True):
-            plot_sum(ctx, sums[0], E, lus[0], full, humps)
+        plot_sum(ctx, sums[0], E, lus[0], humps)
     n_stop, n_prompt = int(S.stop.sum()), int(S.prompt.sum())
     q4, qp = T["lyso_q"][S.four], T["lyso_q"][S.part_q]
     bins, step = bins_for(np.concatenate([q4, qp]), E)
@@ -1202,28 +1146,6 @@ def main():
     spectrum(ctx, q4, bins, step, E, "stop_spectrum", "LYSO spectrum of the candidates (tracks into the Al block)",
              f"prompt LYSO events with all four corners: {'E = k × (P + Q + R + S)' if E.ok else 's = P + Q + R + S'}",
              f"four-corner events: {len(q4)}", base + scale)
-    kinds = {}
-    for r in np.where(S.part)[0]:
-        kinds[why_partial(T, r)] = kinds.get(why_partial(T, r), 0) + 1
-    spectrum(ctx, qp, bins, step, E, "stop_spectrum_missing_corners",
-             f"LYSO {word} of the candidates, events without four clean corners",
-             f"prompt events, a corner missing or bad: {times}the sum of the corners with a charge",
-             f"events: {len(qp)}",
-             base + f" {int(S.part.sum())} prompt events lack a clean four-corner set ("
-             + "; ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + "); "
-             + (f"{int((S.part & ~S.part_q).sum())} have no charge at all and are not shown. " if
-                (S.part & ~S.part_q).any() else "")
-             + "Their sum is too low when a corner is missing, and they have no crystal (no flood-map position)."
-             + scale)
-    spectrum(ctx, np.concatenate([q4, qp]), bins, step, E, "stop_spectrum_all",
-             f"LYSO {word} of the candidates, every prompt event",
-             "four corners or not: " + ("k × (P + Q + R + S), or k × the sum" if E.ok else
-                                        "s = P + Q + R + S, or the sum") + " of the corners with a charge",
-             f"all prompt events with a charge: {len(q4) + len(qp)}",
-             base + f" Black line: all {len(q4) + len(qp)} prompt events with a charge; blue line: the {len(q4)} "
-             f"with all four corners (stop_spectrum). The other {len(qp)} lack a corner or have a bad one, so their "
-             "sum is too low (stop_spectrum_missing_corners)." + scale,
-             part=(q4, f"of them four corners: {len(q4)}"), line=True)
     if E.ok:                                    # the muonic X-ray range, as the simulation's spectra
         lo, hi, width = XRAY_VIEW
         e4, e_all = q4 * E.k, np.concatenate([q4, qp]) * E.k
@@ -1235,7 +1157,8 @@ def main():
                  f"prompt events with a charge: {n_in}",
                  base + f" This view: {lo:.0f}–{hi:.0f} keV in bins of {width:g} keV, the range of the simulation's "
                  f"spectra: {n_in} prompt events, {n4_in} of them with four corners; {int((e_all < lo).sum())} below "
-                 f"and {int((e_all > hi).sum())} above are outside it (stop_spectrum_all). Without four clean corners "
+                 f"and {int((e_all > hi).sum())} above are outside it (stop_spectrum_logx shows them). Without four "
+                 "clean corners "
                  "the sum is too low, so those events' true energy is higher. Dotted: the measured energies of muonic "
                  f"Al, Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV (Geant4's cascade model in the simulation: "
                  f"{AL_MODEL})."
@@ -1246,8 +1169,8 @@ def main():
     plot_logx(ctx, np.concatenate([q4, qp]), q4, E,
               base + f" Black line: all {len(q4) + len(qp)} prompt events with a charge; blue line: the {len(q4)} "
               f"with all four corners. The other {len(qp)} lack a corner or have a bad one, so their sum is too low "
-              "(stop_spectrum_missing_corners)." + scale)
-    plot_crystals(ctx, T, S, names, read_spots(info))
+              "(why, event by event: the summary)." + scale)
+    plot_crystals(ctx, T, S, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
     report(out, path, T, info, S, E, names, made, sums, lus, humps, C)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")

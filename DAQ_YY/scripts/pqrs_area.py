@@ -31,14 +31,19 @@ Steps (for each run, and for all the given runs together when there are several)
      An event is complete when each of the four channels is in it exactly once with a clean record. Only complete
      events have a PQRS position.
   3. PQRS_area.m on the complete events, its steps in its order:
-     s = P + Q + R + S,  X = (P + Q - R - S) / s,  Y = (P + S - Q - R) / s;
+     s = P + Q + R + S (the corner charges: the energy);
+     the position from the corner pulse heights hP..hS (since 1.6.0; before, from the charges):
+       X = (hP + hQ - hR - hS) / h,  Y = (hP + hS - hQ - hR) / h,  h = hP + hQ + hR + hS.
+       The heights do not depend on the charge gate, which ends at a different place for every corner and blurs a
+       charge map: run 186 had spots 6.5 times denser than the gaps between them with heights, 3.8 with charges,
+       and 387 crystals with a spot instead of 232;
      xx = floor((X + 1) x 256), yy = floor((Y + 1) x 256): the 512 x 512 flood map (rows xx, columns yy) of
        the events with s > en_min;
      crystal IDs: from the reference ID map of the run's setup (setups/<setup>_lyso_id_map.csv, made once from
-       many runs by lyso_id_map.py, editable by hand): a map bin belongs to the nearest crystal spot closer than
-       0.75 x that spot's distance to its neighbours, else to no crystal. The corner crystals and the outer rings
-       have no spot (their far corner stays below the trigger threshold, so they are not complete events) and get
-       no events. Without such a file, or with --own-map, the crystals come from this map itself (PQRS_area.m):
+       many runs by --build-id-map below, editable by hand): a map bin belongs to the nearest crystal spot closer
+       than 0.75 x that spot's distance to its neighbours, else to no crystal. Crystals without a spot (a few in
+       the outer ring) get no events. Without such a file, or with --own-map, the crystals come from this map
+       itself (PQRS_area.m):
      crystal spots: the map divided by itself smoothed with sigma 160 bins (a flat field), then smoothed with
        sigma 1 (15 x 15, then 5 x 5). 400 times: take the highest bin, then zero a 17 x 17 box around it;
      order: the spot coordinates are scaled to 1..20 and matched one to one to the 20 x 20 grid, with the least
@@ -62,18 +67,47 @@ Differences from PQRS_area.m (bugs there; the intended behaviour here):
     stop with an index error. How many there are is in the summary.
   * Where two boundary lines are parallel (MATLAB: an error), their crossing point is replaced by the mean of the
     four midpoints.
-  * The 16 crystals of pixel_fits.png are drawn with a fixed seed, so the page is the same every time.
+  * The MATLAB's crystal plots of the peaks, resolutions, window counts and 16 fits were dropped in 1.6.0 (rough:
+    the highest bin jumps between the Lu-176 humps; L3 lyso_energy fits each crystal properly). The peaks and fits
+    are still in crystals.csv and the summary.
+
+The reference crystal ID map (--build-id-map; was lyso_id_map.py until 1.6.0, extended by the run-186 study):
+  1. Flood map: the complete events with s > en_min of the given runs (their LYSO/pqrs/lyso_events.root, positions
+     from the corner heights hP..hS of the file, whatever pqrs_area.py version made it), summed.
+  2. Spots: places at least 1.3 x denser than their surroundings (the map smoothed over 1 bin / the map smoothed
+     over 8 bins), the densest within 9 x 9 bins, with at least 25 events within 4 bins; centre = the count-weighted
+     mean of those bins. A spot with fewer events than 0.30 x the median of its 4 nearest spots is dropped (faint
+     extra spots between two rows in the corners).
+  3. Seeds: the crystals of the map being replaced (its 'positions: heights' header line), each moved to the
+     nearest spot within 0.35 x its spacing, so every crystal keeps its number; spots placed by hand (source hand)
+     stay where they are. Without such a map (or with --own-map): a lattice grown from the spot nearest the map
+     centre (each empty site predicted from its neighbours, the best match first), fitted with a smooth polynomial
+     (degree 4 in row and col) and matched one to one to the spots; numbered so that the map centre lies between
+     rows and columns 10 and 11; only its inner 12 x 12 sites are kept as seeds (further out the squeezed rings
+     fool the polynomial; run 186 from scratch: 379 of its 383 crystals numbered as the map below).
+  4. Walks, repeated until nothing changes: every row and column with at least 3 crystals is followed outwards
+     along its curve (a parabola through its crystals, a straight line with 3): the next spot is the nearest free
+     one close to the line (0.35 x the spacing between lines), 0.45 .. 1.5 x the expected step away (the step of
+     the parallel lines next to it, else its own last step). The numbers come from the order along the line, so the
+     squeezed outer rings and the bent corners are followed.
+  5. Checks (in the summary): along every row yy grows with the column, along every column xx with the row; each
+     crystal against its neighbours' parallelogram (listed when off by more than 0.45 spacings).
+  The file is never replaced without --force (the old one is kept as <name>.<date>.bak). Edit it by hand (move xx,
+  yy, add or delete a line, source hand), then rerun pqrs_area.py on the runs: the runs are analysed again with the
+  new map, and the combined folder's flood_spots, flood_grid and crystal_counts show it.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 pqrs_area.py 107
     python3 pqrs_area.py 102-107                  # each run, then all six together
     python3 pqrs_area.py 102-107 --combined-only
     python3 pqrs_area.py 107 --own-map            # the run's own 400 spots (PQRS_area.m), not the ID map
+    python3 pqrs_area.py 186 --build-id-map --force   # the setup's ID map again from run 186 (old file kept)
 Runs are given as numbers, ranges (102-107), comma lists or run folders (as --multi of the levels).
 
 Output: one plot per file. For a run it goes to its LYSO/pqrs folder (runNNNNN/LYSO/pqrs, or
 runNNNNN_analysis/LYSO/pqrs beside a run folder that cannot be written); for several runs together to
-<data>/combined/runAAAAA-BBBBB/LYSO/pqrs (or --out).
+<data>/combined/runAAAAA-BBBBB/LYSO/pqrs (or --out). The crystal plots (flood_spots, flood_grid, crystal_counts)
+are made only for the runs together (since 1.6.0; a run's own folder keeps the first four plots).
     summary.txt            the numbers
     lyso_events.root       tree 'events': every event of the run, complete or not (for the muon analysis); per run only.
                            Every complete event in a crystal's cell of the 512 x 512 map has a crystal (also below
@@ -88,10 +122,12 @@ runNNNNN_analysis/LYSO/pqrs beside a run folder that cannot be written); for sev
     sum_spectrum.png       s of the complete events, en_min..en_max (the MATLAB histogram(en, 1000))
     sum_spectrum_full.png  s of the complete events, whole range (log scale)
     flood_map.png          the flood map
+  the runs together only:
     flood_spots.png        the map with the crystal spots (ID map: its lattice, rows and columns numbered)
     flood_grid.png         the map with the crystal boundaries (ID map: each crystal's cell)
-    crystal_counts.png, crystal_counts_window.png, crystal_peak.png, crystal_resolution.png   20 x 20 maps
-    crystal_fits.png       16 random crystals with their fits (the MATLAB's 4 x 4 figure)
+    crystal_counts.png     20 x 20 panel: events per crystal
+  --build-id-map: setups/<setup>_lyso_id_map.csv (or --id-map), and in <data>/combined/<runs>/LYSO/pqrs (or --out)
+    id_map_summary.txt and the three crystal plots above for the new map.
 """
 
 import os
@@ -124,7 +160,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -149,16 +185,29 @@ ENWIN = 0.15                           # enwin
 N_EN_BINS = 1000                       # enmax2 / enbin
 EN_PERCENTILE = 99.5
 MIN_MAP_EVENTS = 16000                 # fewer complete events in the map: no crystal analysis (40 per crystal)
-FIT_SEED = 20261210
 CLOSE_BINS = 15                        # two spots closer than this (resolved spots lie ~26 bins apart): one spot twice
-ID_MAP_SUFFIX = "_lyso_id_map.csv"     # setups/<setup>_lyso_id_map.csv: the reference crystal ID map (lyso_id_map.py)
+ID_MAP_SUFFIX = "_lyso_id_map.csv"     # setups/<setup>_lyso_id_map.csv: the reference crystal ID map (--build-id-map)
 ID_CELL = 0.75                         # a map bin belongs to its nearest spot closer than this x the spot's spacing
+ID_POSITIONS = "positions: heights"    # the ID map's header line: its xx, yy come from the corner heights (1.6.0)
+# --build-id-map (lyso_id_map.py 1.0.0 + the run-186 study, 2026-12-16)
+SPOT_SMOOTH, SPOT_BACKGROUND, SPOT_BOX, SPOT_CONTRAST = 1.0, 8.0, 9, 1.3   # step 2: smoothed 1 / smoothed 8 > 1.3
+SPOT_MIN_EVENTS, SPOT_R = 25, 4        # step 2: at least 25 events within 4 bins (also the centre's bins)
+SPOT_WEAK = 0.30                       # step 2: fewer events than this x the median of the 4 nearest spots: dropped
+SNAP = 0.35                            # step 3: a seed moves to the nearest spot within this x its spacing
+GROW_TOL, GROW_DEGREE, GROW_INNER, GROW_ITER, GROW_SPAN = 0.45, 4, 6, 4, 12   # step 3 without a map (lyso_id_map)
+GROW_KEEP = 6                          # step 3 without a map: seeds = the sites within 6 of the centre (rows 5-16;
+                                       # run 186: 8, rows 3-18, numbered the squeezed outer columns wrong)
+LINE_TOL, STEP_LO, STEP_HI, WALK_PASSES = 0.35, 0.45, 1.5, 10   # step 4
+ODD_LIMIT = 0.45                       # step 5: off the neighbours' parallelogram by more than this x the spacing
 # several runs one after the other (with an ID map): each run's sums in two small files beside its lyso_events.root
 FROZEN_DIR = "frozen"                  # setups/frozen/<setup>.toml: [lyso] en_min, en_max, en_bin of every run (--freeze);
                                        # a subfolder: every *.toml in setups/ itself is taken for a setup file
 PARTIAL_RECORDS = "partial_records.npz"   # the run's summary lines and channel charges (needs the raw records)
 PARTIAL_EVENTS = "partial_events.npz"     # flood map, crystal spectra, sum spectra (from lyso_events.root, quick)
-PARTIAL_VERSION = 2                    # 2: event time = earliest trigger stamp (1.5.0); older lyso_events.root made again
+PARTIAL_VERSION = 3                    # 3: positions from the corner heights (1.6.0); 2: event time = earliest trigger
+                                       # stamp (1.5.0); older lyso_events.root made again
+RETIRED_PLOTS = ("crystal_counts_window.png", "crystal_peak.png", "crystal_resolution.png", "crystal_fits.png")
+CRYSTAL_FILES = ("flood_spots.png", "flood_grid.png", "crystal_counts.png", "crystals.csv")   # removed when not made
 Q_BIN = 10.0                           # channel charges of the partials: bins of 10 ADC x ns from 0
 FREEZE_LOG_BIN = 1e-4                  # percentile of s over many runs: log bins of 0.01 %
 DRIFT_LIMITS_PCT = (0.1, 1.5)          # % of the complete events above a frozen en_max outside this: drifted?
@@ -468,23 +517,27 @@ def build_events(run, window):
     return ev
 
 
-def pqrs_position(ev):
-    """s, X, Y, xx, yy of the complete events (NaN / -1 for the others)."""
-    n = len(ev["complete"])
-    P, Q, R, S = (ev["charge"][:, j] for j in range(4))
+def flood_bins(hP, hQ, hR, hS, ok):
+    """X, Y (NaN where not ok) and the flood-map bins xx, yy (-1) from the four corner heights (since 1.6.0):
+    X = (hP + hQ - hR - hS) / h, Y = (hP + hS - hQ - hR) / h, h = hP + hQ + hR + hS."""
     with np.errstate(invalid="ignore", divide="ignore"):
-        s = P + Q + R + S
-        X = (P + Q - R - S) / s
-        Y = (P + S - Q - R) / s
+        h = hP + hQ + hR + hS
+        X = np.where(ok, (hP + hQ - hR - hS) / h, np.nan)
+        Y = np.where(ok, (hP + hS - hQ - hR) / h, np.nan)
+    xx = np.full(len(X), -1, np.int64)
+    yy = np.full(len(X), -1, np.int64)
+    good = np.isfinite(X) & np.isfinite(Y)
+    xx[good] = np.floor((X[good] + 1) * 256).astype(np.int64)
+    yy[good] = np.floor((Y[good] + 1) * 256).astype(np.int64)
+    return X, Y, xx, yy
+
+
+def pqrs_position(ev):
+    """s (the corner charges), X, Y, xx, yy (the corner heights) of the complete events (NaN / -1 for the others)."""
     c = ev["complete"]
-    s = np.where(c, s, np.nan)
-    X = np.where(c, X, np.nan)
-    Y = np.where(c, Y, np.nan)
-    xx = np.full(n, -1, np.int64)
-    yy = np.full(n, -1, np.int64)
-    ok = c & np.isfinite(X) & np.isfinite(Y)
-    xx[ok] = np.floor((X[ok] + 1) * 256).astype(np.int64)
-    yy[ok] = np.floor((Y[ok] + 1) * 256).astype(np.int64)
+    with np.errstate(invalid="ignore"):
+        s = np.where(c, ev["charge"].sum(axis=1), np.nan)
+    X, Y, xx, yy = flood_bins(*(ev["height"][:, j].astype(np.float64) for j in range(4)), c)
     return s, X, Y, xx, yy
 
 
@@ -714,15 +767,22 @@ def id_lookup(row, col, xx, yy):
     return lut, sp
 
 
-def read_id_map(path):
-    """A crystal ID map file (lyso_id_map.py; '#' lines are comments; columns by name: row, col, xx, yy, and
+def read_id_map(path, heights_only=True):
+    """A crystal ID map file (--build-id-map; '#' lines are comments; columns by name: row, col, xx, yy, and
     events, source if there). Returns a namespace: row, col, xx, yy, crystal, source (arrays), built (its 'built'
-    comment line), path, lut (the crystal of every map bin) and spacing."""
+    comment line), heights (its '# positions: heights' line), path, lut (the crystal of every map bin) and spacing.
+    A map without that line has charge positions (made before 1.6.0): an error unless heights_only is False."""
     import csv
     with open(path, "rb") as f:
         raw = f.read()
     lines = raw.decode("utf-8").splitlines()
     head = [ln[1:].strip() for ln in lines if ln.startswith("#")]
+    heights = any(h.lower().startswith(ID_POSITIONS) for h in head)
+    if heights_only and not heights:
+        sys.exit(f"ERROR: {path} has no '# {ID_POSITIONS}' line: its spots are in the flood map of the corner "
+                 "charges (made before pqrs_area.py 1.6.0), but the positions now come from the corner heights, so "
+                 "its crystals would be wrong. Make the map again: pqrs_area.py <runs> --build-id-map --force (the old "
+                 "file is kept as a dated copy)")
     body = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
     rows = list(csv.DictReader(body))
     if not rows or not {"row", "col", "xx", "yy"} <= set(rows[0]):
@@ -747,7 +807,7 @@ def read_id_map(path):
     lut, sp = id_lookup(row, col, xx, yy)
     return argparse.Namespace(path=path, row=row, col=col, xx=xx, yy=yy, crystal=(row - 1) * NPIX + col,
                               source=np.array([(r.get("source") or "auto").strip() for r in rows]),
-                              built=next((h for h in head if h.lower().startswith("built")), ""),
+                              built=next((h for h in head if h.lower().startswith("built")), ""), heights=heights,
                               lut=lut, spacing=sp, sha1=hashlib.sha1(raw).hexdigest())
 
 
@@ -878,16 +938,17 @@ def pqrs_area(s, xx, yy, en, idm=None):
 def crystal_warning(res):
     """The warning every per-crystal result carries: the flood map resolves fewer spots than the panel has crystals."""
     if res.idm is not None:
-        return (f"Crystal IDs from the reference map {os.path.basename(res.idm.path)}: {int(res.has.sum())} of the "
-                f"{NPIX * NPIX} crystals have a spot. The others (the corners and the outer rings) are missing from "
-                "the flood map: their far corner stays below the trigger threshold, so their events are not complete.")
+        n = int(res.has.sum())
+        return (f"Crystal IDs from the reference map {os.path.basename(res.idm.path)}: {n} of the {NPIX * NPIX} "
+                "crystals have a spot" + (". The others are not resolved in the flood map (outer ring), so they get "
+                                          "no events." if n < NPIX * NPIX else "."))
     d = np.hypot(res.px[:, None] - res.px[None, :], res.py[:, None] - res.py[None, :])
     np.fill_diagonal(d, np.inf)
     close = int((d.min(axis=1) < CLOSE_BINS).sum())
-    return (f"Rough: the flood map resolves about 16 x 16 spots for the {NPIX} x {NPIX} crystals (the corners and "
-            "outer rings are missing: their far corner stays below the trigger threshold; lyso_id_map.py makes a "
-            f"reference map of the crystals seen); {close} of the {len(res.px)} spots have another one closer than {CLOSE_BINS} bins "
-            "(resolved spots lie about 26 bins apart), so crystals are mixed up, mostly near the edge.")
+    return (f"Rough: the map's own {len(res.px)} spots (PQRS_area.m always takes {NPIX * NPIX}, also where the map "
+            f"resolves fewer; pqrs_area.py --build-id-map makes a reference map of the crystals seen); {close} of them "
+            f"have another one closer than {CLOSE_BINS} bins (resolved spots lie about 20-26 bins apart), so crystals "
+            "are mixed up, mostly near the edge.")
 
 
 def finish(fig, ax, path, note, foot):
@@ -973,8 +1034,8 @@ def flood_axes(res, title_text, sub, vmax_frac=1.0):
                    extent=(-0.5, MAP - 0.5, MAP - 0.5, -0.5), vmin=float(m.min()), vmax=vmax, interpolation="nearest")
     cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
     cb.set_label("events per bin")
-    ax.set_xlabel("yy = (Y + 1) × 256,   Y = (P + S − Q − R) / s")
-    ax.set_ylabel("xx = (X + 1) × 256,   X = (P + Q − R − S) / s")
+    ax.set_xlabel("yy = (Y + 1) × 256,   Y = (hP + hS − hQ − hR) / h")
+    ax.set_ylabel("xx = (X + 1) × 256,   X = (hP + hQ − hR − hS) / h")
     ax.grid(False)
     mc.title(ax, title_text, sub)
     return fig, ax
@@ -982,7 +1043,9 @@ def flood_axes(res, title_text, sub, vmax_frac=1.0):
 
 def plot_flood(res, path, foot):
     fig, ax = flood_axes(res, "LYSO flood map (PQRS)", f"{res.n_map:,} complete events with s > {res.en_min:.0f}")
-    finish(fig, ax, path, "Rows xx (top down), columns yy, as in PQRS_area.m. Empty bins are left blank.", foot)
+    finish(fig, ax, path, "Position from the corner pulse heights hP … hS, h = hP + hQ + hR + hS (since pqrs_area.py "
+           "1.6.0; the charges give blurred spots); s from the charges. Rows xx (top down), columns yy, as in "
+           "PQRS_area.m. Empty bins are left blank.", foot)
 
 
 def lattice_lines(ax, idm, color, lw=0.6):
@@ -1094,40 +1157,6 @@ def plot_crystal_map(values, path, title_text, sub, label, fmt, note, foot, mask
     ax.grid(False)
     mc.title(ax, title_text, sub)
     finish(fig, ax, path, note, foot)
-
-
-def plot_fits(res, path, foot):
-    valid = np.nonzero(res.fit_ok & res.has.ravel())[0]
-    rng = np.random.default_rng(FIT_SEED)
-    pick = np.sort(rng.choice(valid, size=16, replace=False)) if len(valid) >= 16 else valid
-    fig, axes = plt.subplots(4, 4, figsize=(9.6, 8.0), sharex=True)
-    nb = res.spec.shape[1]
-    x_en = np.arange(1, nb + 1) * res.en_bin / 1000.0
-    for ax, c in zip(axes.ravel(), pick):
-        s0, e0, r = res.fits[c]
-        y = res.spec[c]
-        ax.plot(x_en, y, color=mc.CATEGORICAL[0], lw=0.6, marker=".", ms=1.5)
-        xl = np.arange(1, e0 - s0 + 2, dtype=np.float64)
-        yfit = r[0] * np.exp(-((xl - r[1]) / r[2]) ** 2)
-        ax.plot((s0 - 1 + xl) * res.en_bin / 1000.0, yfit, color=mc.CATEGORICAL[1], lw=1.4)
-        ax.axvline((s0 - 1 + r[1]) * res.en_bin / 1000.0, color=INK2, lw=0.7, ls=":")
-        ax.set_ylim(0, max(float(y.max()), float(yfit.max())) * 1.05 + 0.5)
-        i, j = divmod(int(c), NPIX)
-        ax.set_title(f"crystal {c + 1} (row {i + 1}, col {j + 1}): FWHM/peak {res.en_res[c] * 100:.0f} %",
-                     fontsize=6.5, loc="left")
-        ax.tick_params(labelsize=6)
-    for ax in axes.ravel()[len(pick):]:
-        ax.axis("off")
-    for ax in axes[-1]:
-        ax.set_xlabel("s (1000 ADC × ns)", fontsize=7)
-    for ax in axes[:, 0]:
-        ax.set_ylabel("events per bin", fontsize=7)
-    fig.suptitle(f"16 crystals (random, seed {FIT_SEED}) with the Gaussian fit over ±{FIT_HALF} bins around their "
-                 "highest bin" + ("" if res.idm is not None else " (rough: crystals near the edge are mixed up)"),
-                 x=0.06, ha="left", fontsize=9)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
-    mc.footer(fig, foot)
-    mc.save_figure(fig, path)
 
 
 # =====================================================================
@@ -1423,10 +1452,11 @@ def file_id(path):
     return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
 
 
-def records_key(folder, chans, args, file_ids=None):
-    """file_ids: the raw files as read_run found them (a file converted meanwhile makes the partial out of date)."""
+def records_key(folder, chans, args, idm, file_ids=None):
+    """file_ids: the raw files as read_run found them (a file converted meanwhile makes the partial out of date).
+    The ID map is in the key since 1.6.0: an edited map gives every run's events their new crystals."""
     return {"version": PARTIAL_VERSION, "gate": args.gate, "window": float(args.window), "channels": list(chans),
-            "max_records": args.max_records,
+            "max_records": args.max_records, "id_map": idm.sha1,
             "files": file_ids if file_ids is not None else [file_id(p) for p in mc.run_files(folder).files]}
 
 
@@ -1565,9 +1595,21 @@ def make_plots(jobs):
         sys.exit(f"ERROR: {failed} of the {len(pids)} plot processes failed (see above)")
 
 
-def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
+def plot_counts(res, path, foot, warn):
+    """The 20 x 20 panel: events per crystal (the flood-map bins of each crystal's cell, s > en_min)."""
+    v = np.where(res.has, np.asarray(res.sc1, dtype=np.float64).reshape(NPIX, NPIX), np.nan)
+    idm = res.idm is not None
+    plot_crystal_map(v, path, "Events per crystal" + ("" if idm else " (rough)"),
+                     f"complete events with s > {res.en_min / 1000.0:.0f} × 1000 ADC × ns", "events",
+                     lambda x: f"{x / 1000:.1f}k" if x >= 1000 else f"{x:.0f}",
+                     "The flood-map bins of each crystal's cell, added up" + ("; blank: no spot in the ID map"
+                                                                              if idm else "") + ".\n" + warn, foot)
+
+
+def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=(), combined=False):
     """Plots, crystals.csv and summary.txt of one run or of several. blocks: per run (summary lines, events,
-    complete events); qh: per channel the charge histogram of charge_hists; extra: lines after the energy range."""
+    complete events); qh: per channel the charge histogram of charge_hists; extra: lines after the energy range;
+    combined: the runs together, the only place of the crystal plots (since 1.6.0, the user 2026-12-16)."""
     os.makedirs(out, exist_ok=True)
     made = []
 
@@ -1585,40 +1627,15 @@ def outputs(out, label, foot, blocks, res, qh, chans, args, en_how, extra=()):
     plot(0.9, plot_sum_spectrum, res, p("sum_spectrum_full.png"), foot, full=True)
     plot(0.7, plot_flood, res, p("flood_map.png"), foot)
     if res.crystals:
-        warn = crystal_warning(res)
-        plot(1.7, plot_spots, res, p("flood_spots.png"), foot, warn)
-        plot(0.9, plot_grid, res, p("flood_grid.png"), foot, warn)
-
-        def seen(v):                                # crystals without a spot (ID map): blank
-            return np.where(res.has, np.asarray(v, dtype=np.float64).reshape(NPIX, NPIX), np.nan)
-        plot(1.6, plot_crystal_map, seen(res.sc1), p("crystal_counts.png"), "Events per crystal (rough)",
-                         f"all complete events with s > {res.en_min / 1000.0:.0f} × 1000 ADC × ns", "events",
-                         lambda v: f"{v:.0f}", "Counts of the flood-map bins of each crystal.\n" + warn, foot)
-        plot(1.6, plot_crystal_map, seen(res.sc2), p("crystal_counts_window.png"), "Events per crystal within ±15 % of its peak (rough)",
-                         "", "events", lambda v: f"{v:.0f}",
-                         "The window uses each crystal's own peak (PQRS_area.m takes the transposed crystal's)"
-                         + ("; counted from the spectrum, the bins at the window's edges pro rata" if res.idm is not None
-                            else "") + ".\n" + warn, foot)
-        plot(1.6, plot_crystal_map, seen(res.peak * res.en_bin / 1000.0), p("crystal_peak.png"),
-                         "Highest bin of each crystal's spectrum (rough)",
-                         f"in 1000 ADC × ns; bins of {res.en_bin / 1000.0:.2f} × 1000", "peak (1000 ADC × ns)",
-                         lambda v: f"{v:.0f}",
-                         "The highest bin of the spectrum in en_min..en_max; no energy calibration here.\n" + warn,
-                         foot)
-        wide = res.en_res > 1.0                          # FWHM above the peak itself: the fit found no peak
-        good = (res.en_res > 0) & ~wide
-        med_res = float(np.median(res.en_res[good])) if good.any() else float("nan")
-        plot(1.6, plot_crystal_map, np.where(wide, 0.0, res.en_res).reshape(NPIX, NPIX) * 100,
-             p("crystal_resolution.png"),
-                         "Resolution of each crystal's peak, FWHM / peak (rough)",
-                         f"median {med_res * 100:.1f} % over the {int(good.sum())} fits narrower than their peak",
-                         "FWHM / peak (%)", lambda v: f"{v:.0f}",
-                         f"Gaussian A exp(-((x - b)/c)²) over ±{FIT_HALF} bins around the highest bin; FWHM = "
-                         f"1.665 c. Empty: no fit" + (f", or a fit wider than its peak (FWHM / peak > 100 %: "
-                         f"{int(wide.sum())} crystals, no peak found)" if wide.any()
-                         else "") + ".\n" + warn, foot, mask_zero=True)
-        plot(6.1, plot_fits, res, p("crystal_fits.png"), foot)
+        if combined:
+            warn = crystal_warning(res)
+            plot(1.7, plot_spots, res, p("flood_spots.png"), foot, warn)
+            plot(0.9, plot_grid, res, p("flood_grid.png"), foot, warn)
+            plot(1.6, plot_counts, res, p("crystal_counts.png"), foot, warn)
         write_crystal_csv(res, p("crystals.csv"))
+    for name in RETIRED_PLOTS + CRYSTAL_FILES:      # dropped plots, and crystal files not made now: no stale copies
+        if name not in made and os.path.isfile(os.path.join(out, name)):
+            os.remove(os.path.join(out, name))
     make_plots(jobs)
     head = [f"pqrs_area.py {VERSION} (port of PQRS_area.m), {mc.now_text() if hasattr(mc, 'now_text') else ''}",
             f"{label}", ""]
@@ -1651,6 +1668,8 @@ def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
             "time": "time_ns = the earliest trigger stamp (ttt x 2 ns) of the event's corners, absolute "
                     "(subtract L0's ttt_origin x 2 ns for L0 times); time_t50_ns = the mean over its clean corners "
                     "of ttt x 2 ns + (t50 - trigger sample) x 2 ns (the event time before 1.5.0)",
+            "positions": "heights: X = (hP + hQ - hR - hS) / h, Y = (hP + hS - hQ - hR) / h, h = hP + hQ + hR + hS; "
+                         "s from the charges (pqrs_area.py 1.6.0; before: X, Y from the charges)",
             "span_s": run.span_s, "busy_fraction": {str(c): run.busy[c] for c in run.chans},
             "energy_range": list(en), "crystal_analysis": bool(crystal_analysis),
             "crystal_map": map_text, "crystal_pitch_cm": pitch}
@@ -1685,18 +1704,18 @@ def analyse_run(folder, args, en_fixed, en_how, idm):
     mc.write_tree(tmp, "events", lyso_tree(run, ev, s, X, Y, xx, yy, pix, 3, pitch))
     mc.write_info(tmp, events_info(run, args, en, res.crystals, 3, f"reference ID map {idm.path}", pitch))
     os.replace(tmp, path)
-    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args, run.file_ids),
+    save_partial(os.path.join(out, PARTIAL_RECORDS), records_key(run.folder, run.chans, args, idm, run.file_ids),
                  records_arrays(block[0], block[1], block[2], qh, path))
     save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, path), S)
 
 
-def records_state(folder, args, chans):
+def records_state(folder, args, chans, idm):
     """The run's partial_records if it fits the raw files and the settings, and its lyso_events.root is the one
     written with it; else None."""
     out = run_pqrs_dir(folder)
     R = load_partial(os.path.join(out, PARTIAL_RECORDS))
     ev_path = os.path.join(out, "lyso_events.root")
-    if R is None or R["key"] != records_key(folder, chans, args) or not os.path.isfile(ev_path):
+    if R is None or R["key"] != records_key(folder, chans, args, idm) or not os.path.isfile(ev_path):
         return None
     if json.loads(str(R["events_file"])) != file_id(ev_path):
         return None
@@ -1705,8 +1724,8 @@ def records_state(folder, args, chans):
 
 def ensure_runs(runs, args, en_fixed, en_how, idm, chans):
     """Pass 1: every run gets its per-run analysis (analyse_run) where its partial_records is missing or out of
-    date (made by an older pqrs_area.py, other raw files, gate or window). Returns the runs redone."""
-    redo = [f for f in runs if records_state(f, args, chans) is None]
+    date (made by an older pqrs_area.py, other raw files, gate, window or ID map). Returns the runs redone."""
+    redo = [f for f in runs if records_state(f, args, chans, idm) is None]
     for i, folder in enumerate(redo):
         print(f"---- {os.path.basename(folder)}: per-run LYSO analysis first ({i + 1} of {len(redo)}; "
               "no partial_records.npz for these settings) ----")
@@ -1756,7 +1775,7 @@ def combined_sequential(runs, args, setup, idm, chans):
     S, qh, blocks, remade = None, [{"hist": np.zeros(0, np.int64), "neg": 0} for _ in chans], [], 0
     bar = Progress(f"Summing {len(runs)} runs", len(runs))
     for folder in runs:
-        R = records_state(folder, args, chans)
+        R = records_state(folder, args, chans, idm)
         if R is None:                                    # changed since pass 1 (another analysis?)
             sys.exit(f"ERROR: {folder}: its LYSO results changed while the runs were summed; start again")
         blocks.append((json.loads(str(R["lines"])), int(R["n_events"]), int(R["n_complete"])))
@@ -1791,7 +1810,443 @@ def combined_sequential(runs, args, setup, idm, chans):
         print(extra[-1])
     out = mc.combined_out(runs, "LYSO/pqrs", args.out)
     print(f"{name}: outputs -> {out}")
-    outputs(out, f"Runs {name}", foot_of(name), blocks, res, qh, chans, args, en_how, extra)
+    outputs(out, f"Runs {name}", foot_of(name), blocks, res, qh, chans, args, en_how, extra, combined=True)
+
+
+# =====================================================================
+# --build-id-map: the setup's reference crystal ID map (was lyso_id_map.py 1.0.0, + the run-186 study)
+# =====================================================================
+
+def height_flood(runs, en_min):
+    """Step 1: the flood map (MAP x MAP) of the runs' complete events with s > en_min, positions from the corner
+    heights hP..hS of each lyso_events.root (whatever pqrs_area.py version made it). Also the number of complete
+    events and of those in the map."""
+    M = np.zeros((MAP, MAP), np.int64)
+    n_complete = n_map = 0
+    bar = Progress(f"Flood map of {len(runs)} run(s)", len(runs))
+    for folder in runs:
+        path = os.path.join(run_pqrs_dir(folder), "lyso_events.root")
+        if not os.path.isfile(path):
+            sys.exit(f"ERROR: no {path}: run pqrs_area.py on {os.path.basename(os.path.normpath(folder))} first")
+        L = mc.read_tree(path, "events", ["complete", "s"] + [f"h{r}" for r in READOUTS])
+        c = L["complete"] == 1
+        s = L["s"][c].astype(np.float64)
+        _, _, xx, yy = flood_bins(*(L[f"h{r}"][c].astype(np.float64) for r in READOUTS), np.ones(len(s), bool))
+        ok = np.isfinite(s) & (s > en_min) & (xx >= 0) & (yy >= 0) & (xx < MAP) & (yy < MAP)
+        M += np.bincount(xx[ok] * MAP + yy[ok], minlength=MAP * MAP).reshape(MAP, MAP)
+        n_complete += int(c.sum())
+        n_map += int(ok.sum())
+        bar.update(1, os.path.basename(folder))
+    bar.close()
+    return M, n_complete, n_map
+
+
+def disk_events(M, a, b, r=SPOT_R):
+    """The events of M within r bins of (a, b) and their count-weighted centre."""
+    a, b = int(round(a)), int(round(b))
+    a0, a1, b0, b1 = max(a - r, 0), min(a + r + 1, MAP), max(b - r, 0), min(b + r + 1, MAP)
+    dy, dx = np.mgrid[a0 - a:a1 - a, b0 - b:b1 - b]
+    w = M[a0:a1, b0:b1].astype(np.float64) * (dx ** 2 + dy ** 2 <= r * r)
+    if w.sum() <= 0:
+        return 0.0, float(a), float(b)
+    ra, cb = np.mgrid[a0:a1, b0:b1]
+    return float(w.sum()), float((w * ra).sum() / w.sum()), float((w * cb).sum() / w.sum())
+
+
+def contrast_spots(M):
+    """Step 2: the spots of M, (xx, yy, events within SPOT_R bins) each, and how many weak ones were dropped."""
+    from scipy import ndimage as ndi
+    from scipy.spatial import cKDTree
+    Mf = M.astype(np.float64)
+    g = ndi.gaussian_filter(Mf, SPOT_SMOOTH, mode="nearest")
+    c = g / np.maximum(ndi.gaussian_filter(Mf, SPOT_BACKGROUND, mode="nearest"), 1e-6)
+    peak = (c == ndi.maximum_filter(c, size=SPOT_BOX, mode="nearest")) & (c > SPOT_CONTRAST)
+    out = []
+    for a, b in zip(*np.nonzero(peak)):
+        n, ca, cb = disk_events(M, a, b)
+        if n >= SPOT_MIN_EVENTS:
+            out.append((ca, cb, n))
+    spots = np.array(out).reshape(-1, 3)
+    if len(spots) <= 5:
+        return spots, 0
+    _, near = cKDTree(spots[:, :2]).query(spots[:, :2], k=5)
+    weak = spots[:, 2] / np.median(spots[near[:, 1:], 2], axis=1) < SPOT_WEAK
+    return spots[~weak], int(weak.sum())
+
+
+def nb_spacing(site, P):
+    """The median distance from a site to its lattice neighbours (row +-1, col +-1) in P {site: (xx, yy)}."""
+    r, c = site
+    d = [math.hypot(*(P[site] - P[n])) for n in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)) if n in P]
+    return float(np.median(d)) if d else 25.0
+
+
+def seeds_from_map(ref, spots, M):
+    """Step 3 with a map (heights): its crystals, each on the nearest free spot within SNAP x its spacing; those
+    placed by hand stay where they are (added to the spots). Returns {(row, col): spot}, the spot positions and
+    events, the hand-placed sites and the summary lines."""
+    seed = {(int(r), int(c)): np.array([a, b], np.float64) for r, c, a, b in zip(ref.row, ref.col, ref.xx, ref.yy)}
+    hand = sorted((int(r), int(c)) for r, c, s in zip(ref.row, ref.col, ref.source) if s == "hand")
+    pos, events = list(spots[:, :2]), list(spots[:, 2])
+    node = {}
+    for st in hand:
+        node[st] = len(pos)
+        pos.append(seed[st])
+        events.append(disk_events(M, *seed[st])[0])
+    pos, events = np.array(pos).reshape(-1, 2), np.array(events)
+    free = np.ones(len(pos), dtype=bool)
+    free[list(node.values())] = False
+    lost = []
+    for st, p in seed.items():
+        if st in node:
+            continue
+        d = np.hypot(pos[:, 0] - p[0], pos[:, 1] - p[1])
+        d[~free] = np.inf
+        k = int(np.argmin(d))
+        if d[k] < SNAP * nb_spacing(st, seed):
+            node[st] = k
+            free[k] = False
+        else:
+            lost.append(st)
+    lines = [f"3. Seeds: the {len(seed)} crystals of {os.path.basename(ref.path)}" + (f" ({ref.built})" if ref.built else "")
+             + f"; {len(node) - len(hand)} on a spot within {SNAP:g} x their spacing, {len(hand)} placed by hand (kept)"]
+    if lost:
+        lines.append(f"   {len(lost)} without a spot near them (left to the walks): " + " ".join(f"{r},{c}" for r, c in lost))
+    return node, pos, events, set(hand), lines
+
+
+def grow_lattice(pos):
+    """Lattice sites (i, j) relative to the spot nearest the map centre -> spot index, the best match first: each
+    empty site predicted from its neighbours (row neighbour + column neighbour - their diagonal; else straight on)."""
+    seed = int(np.argmin(np.hypot(pos[:, 0] - MAP / 2 + 0.5, pos[:, 1] - MAP / 2 + 0.5)))
+    d = pos - pos[seed]
+    dist = np.hypot(d[:, 0], d[:, 1])
+    dist[seed] = np.inf
+    near = np.argsort(dist)[:8]
+    er = d[near][np.argmax(np.abs(d[near, 0]) - np.abs(d[near, 1]))]
+    er = er if er[0] > 0 else -er                                   # +row: +xx
+    ec = d[near][np.argmax(np.abs(d[near, 1]) - np.abs(d[near, 0]))]
+    ec = ec if ec[1] > 0 else -ec                                   # +col: +yy
+    node = {(0, 0): seed}
+    free = np.ones(len(pos), dtype=bool)
+    free[seed] = False
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+    def step(n, di, dj):
+        back = (n[0] - di, n[1] - dj)
+        if back in node:
+            return pos[node[n]] - pos[node[back]]
+        acc = [pos[node[(a + di, c + dj)]] - pos[k] for (a, c), k in node.items()
+               if (a + di, c + dj) in node and abs(a - n[0]) + abs(c - n[1]) <= 2]
+        if acc:
+            return np.mean(acc, axis=0)
+        base = er if di else ec
+        return base if di + dj > 0 else -base
+
+    while True:
+        best = None
+        for t in {(a + di, c + dj) for (a, c) in node for di, dj in dirs} - set(node):
+            preds, scales = [], []
+            for di in (1, -1):
+                for dj in (1, -1):
+                    n1, n2, dg = (t[0] - di, t[1]), (t[0], t[1] - dj), (t[0] - di, t[1] - dj)
+                    if n1 in node and n2 in node and dg in node:
+                        preds.append(pos[node[n1]] + pos[node[n2]] - pos[node[dg]])
+                        scales.append(0.5 * (np.hypot(*(pos[node[n1]] - pos[node[dg]])) +
+                                             np.hypot(*(pos[node[n2]] - pos[node[dg]]))))
+            quality = 1.0
+            if not preds:
+                for di, dj in dirs:
+                    n = (t[0] - di, t[1] - dj)
+                    if n in node:
+                        st = step(n, di, dj)
+                        preds.append(pos[node[n]] + st)
+                        scales.append(float(np.hypot(*st)))
+                quality = 1.3 if len(preds) >= 2 else 1.6
+            pr, sc = np.mean(preds, axis=0), float(np.mean(scales))
+            dd = np.hypot(pos[:, 0] - pr[0], pos[:, 1] - pr[1])
+            dd[~free] = np.inf
+            k = int(np.argmin(dd))
+            if dd[k] / sc < GROW_TOL and (best is None or dd[k] / sc * quality < best[0]):
+                best = (dd[k] / sc * quality, t, k)
+        if best is None:
+            return node
+        node[best[1]] = best[2]
+        free[best[2]] = False
+
+
+def lattice_design(i, j):
+    u, v = np.asarray(i, np.float64) / 10.0, np.asarray(j, np.float64) / 10.0
+    return np.column_stack([u ** a * v ** b for a in range(GROW_DEGREE + 1) for b in range(GROW_DEGREE + 1 - a)])
+
+
+def fit_lattice(node, pos):
+    ij = np.array(list(node.keys()))
+    k = np.array(list(node.values()))
+    A = lattice_design(ij[:, 0], ij[:, 1])
+    cx = np.linalg.lstsq(A, pos[k, 0], rcond=None)[0]
+    cy = np.linalg.lstsq(A, pos[k, 1], rcond=None)[0]
+    return cx, cy, np.hypot(A @ cx - pos[k, 0], A @ cy - pos[k, 1])
+
+
+def match_lattice(node, pos):
+    """The smooth polynomial of the inner sites, predicted for every site (-GROW_SPAN .. GROW_SPAN - 1 around the
+    first spot) and matched one to one to the spots (least total squared distance, none farther than GROW_TOL
+    spacings); fit and match repeated with all the matched sites. Returns the sites, the last fit and log lines."""
+    from scipy.optimize import linear_sum_assignment
+    n_side = 2 * GROW_SPAN
+    I, J = np.meshgrid(np.arange(-GROW_SPAN, GROW_SPAN), np.arange(-GROW_SPAN, GROW_SPAN), indexing="ij")
+    I, J = I.ravel(), J.ravel()
+    cur = {k: v for k, v in node.items() if max(abs(k[0] + 0.5), abs(k[1] + 0.5)) <= GROW_INNER}
+    log = []
+    for it in range(GROW_ITER):
+        cx, cy, res = fit_lattice(cur, pos)
+        A = lattice_design(I, J)
+        G = np.stack([A @ cx, A @ cy], axis=1).reshape(n_side, n_side, 2)
+        sp = np.full((n_side, n_side), np.nan)
+        for a in range(n_side):
+            for b in range(n_side):
+                nb = [G[a + da, b + db] for da, db in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                      if 0 <= a + da < n_side and 0 <= b + db < n_side]
+                sp[a, b] = np.mean([np.hypot(*(G[a, b] - q)) for q in nb])
+        cut = (GROW_TOL * sp.ravel()) ** 2
+        px, py = G[..., 0].ravel(), G[..., 1].ravel()
+        d2 = (px[:, None] - pos[None, :, 0]) ** 2 + (py[:, None] - pos[None, :, 1]) ** 2
+        big = 1e12
+        C = np.where(d2 < cut[:, None], d2, big)
+        dummy = np.full((len(I), len(I)), big)
+        np.fill_diagonal(dummy, cut)
+        r, c = linear_sum_assignment(np.hstack([C, dummy]))
+        cur = {(int(I[a]), int(J[a])): int(b) for a, b in zip(r, c) if b < len(pos) and C[a, b] < big}
+        log.append(f"   fit and match {it + 1}: fit residual median {np.median(res):.1f}, max {res.max():.1f} bins; "
+                   f"{len(cur)} sites matched")
+    cx, cy, res = fit_lattice(cur, pos)
+    return cur, (cx, cy), log
+
+
+def centre_on_lattice(coef):
+    """The lattice coordinates (i, j) of the map centre: Newton on the fitted polynomial."""
+    cx, cy = coef
+    target = np.array([MAP / 2 - 0.5, MAP / 2 - 0.5])
+    ij = np.zeros(2)
+    for _ in range(30):
+        A = lattice_design([ij[0]], [ij[1]])
+        f = np.array([(A @ cx)[0], (A @ cy)[0]]) - target
+        h = 1e-4
+        Ai, Aj = lattice_design([ij[0] + h], [ij[1]]), lattice_design([ij[0]], [ij[1] + h])
+        Jm = np.array([[((Ai @ cx)[0] - (A @ cx)[0]) / h, ((Aj @ cx)[0] - (A @ cx)[0]) / h],
+                       [((Ai @ cy)[0] - (A @ cy)[0]) / h, ((Aj @ cy)[0] - (A @ cy)[0]) / h]])
+        stepv = np.linalg.solve(Jm, f)
+        ij -= stepv
+        if np.abs(stepv).max() < 1e-6:
+            break
+    return ij
+
+
+def seeds_grown(spots):
+    """Step 3 without a map: the lattice grown from the centre, fitted and matched, numbered so that the map centre
+    lies between rows and columns 10 and 11; its sites within GROW_KEEP of the centre are the seeds."""
+    pos = spots[:, :2]
+    grown = grow_lattice(pos)
+    sites, coef, log = match_lattice(grown, pos)
+    ci, cj = centre_on_lattice(coef)
+    oi, oj = int(round(10.5 - ci)), int(round(10.5 - cj))
+    off = (10.5 - ci - oi, 10.5 - cj - oj)
+    node = {(i + oi, j + oj): k for (i, j), k in sites.items()
+            if abs(i + oi - 10.5) < GROW_KEEP and abs(j + oj - 10.5) < GROW_KEEP}
+    lines = [f"3. Seeds (no ID map with height positions to start from): a lattice grown from the spot nearest the "
+             f"map centre, {len(grown)} sites"] + log + [
+             f"   numbering: the map centre at row {ci + oi:.2f}, col {cj + oj:.2f} (10.5 = between crystals 10 and 11; "
+             f"off by {off[0]:+.2f}, {off[1]:+.2f} spacings); seeds = the {len(node)} sites in rows and columns "
+             f"{11 - GROW_KEEP}-{10 + GROW_KEEP}"]
+    if max(abs(off[0]), abs(off[1])) > 0.3:
+        lines.append("   WARNING: the map centre is not between four crystals: the numbering may be one off; "
+                     "check flood_spots.png and edit the file")
+    return node, pos, spots[:, 2], set(), lines
+
+
+def walk(node, pos, free, axis):
+    """Step 4 once along every line: axis 0 along the columns (the row number changes; the line is yy(xx)), axis 1
+    along the rows. Adds sites to node; returns how many."""
+    added = 0
+    other = 1 - axis
+    for line in range(1, NPIX + 1):
+        sites = sorted((st for st in node if st[other] == line), key=lambda st: st[axis])
+        if len(sites) < 3:
+            continue
+        p = np.array([pos[node[st]] for st in sites])
+        coef = np.polyfit(p[:, axis], p[:, other], 2 if len(sites) >= 4 else 1)
+        across = []                                   # the spacing to the neighbouring lines, for the tolerance
+        for st in sites:
+            for dl in (-1, 1):
+                n = (st[0] + dl, st[1]) if other == 0 else (st[0], st[1] + dl)
+                if n in node:
+                    across.append(abs(pos[node[n]][other] - pos[node[st]][other]))
+        tol = LINE_TOL * (np.median(across) if across else 20.0)
+        for direction in (-1, 1):
+            cur, prev = (sites[0], sites[1]) if direction < 0 else (sites[-1], sites[-2])
+            while True:
+                idx = cur[axis] + direction
+                if not 1 <= idx <= NPIX:
+                    break
+                nxt = (idx, cur[1]) if axis == 0 else (cur[0], idx)
+                if nxt in node:
+                    prev, cur = cur, nxt
+                    continue
+                pc, pp = pos[node[cur]], pos[node[prev]]
+                last = abs(pc[axis] - pp[axis]) / max(abs(cur[axis] - prev[axis]), 1)
+                par = []                              # the same step on the parallel lines next to it, if known
+                for side in (-1, 1):
+                    a_ = (cur[0], cur[1] + side) if axis == 0 else (cur[0] + side, cur[1])
+                    b_ = (nxt[0], nxt[1] + side) if axis == 0 else (nxt[0] + side, nxt[1])
+                    if a_ in node and b_ in node:
+                        par.append(abs(pos[node[b_]][axis] - pos[node[a_]][axis]))
+                if par:
+                    last = float(np.mean(par))
+                gap = (pos[:, axis] - pc[axis]) * direction
+                off = np.abs(pos[:, other] - np.polyval(coef, pos[:, axis]))
+                ok = free & (gap > STEP_LO * last) & (gap < STEP_HI * last) & (off < tol)
+                if not ok.any():
+                    break
+                k = int(np.argmin(np.where(ok, gap, np.inf)))
+                node[nxt] = k
+                free[k] = False
+                added += 1
+                prev, cur = cur, nxt
+    return added
+
+
+def lattice_checks(node, pos):
+    """Step 5: order violations along the rows and columns, and the crystals off their neighbours' parallelogram."""
+    P = {st: pos[k] for st, k in node.items()}
+    bad = []
+    for r in range(1, NPIX + 1):
+        cs = sorted(c for (rr, c) in P if rr == r)
+        bad += [f"row {r}: col {a} / {b}" for a, b in zip(cs, cs[1:]) if not P[(r, b)][1] > P[(r, a)][1]]
+    for c in range(1, NPIX + 1):
+        rs = sorted(r for (r, cc) in P if cc == c)
+        bad += [f"col {c}: row {a} / {b}" for a, b in zip(rs, rs[1:]) if not P[(b, c)][0] > P[(a, c)][0]]
+    odd = []
+    for (r, c), p in P.items():
+        preds = [P[(r + dr, c)] + P[(r, c + dc)] - P[(r + dr, c + dc)]
+                 for dr in (1, -1) for dc in (1, -1) if (r + dr, c) in P and (r, c + dc) in P and (r + dr, c + dc) in P]
+        if len(preds) >= 2:
+            e = math.hypot(*(p - np.median(preds, axis=0))) / nb_spacing((r, c), P)
+            if e > ODD_LIMIT:
+                odd.append(f"{r},{c} ({e:.2f})")
+    return bad, odd
+
+
+def write_id_map(path, rows, head):
+    """rows: (row, col, xx, yy, events, source); written under another name first, then renamed."""
+    tmp = f"{path}.{os.getpid()}.writing"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for h in head:
+            f.write(f"# {h}\n")
+        f.write("crystal,row,col,xx,yy,events,source\n")
+        for r in sorted(rows, key=lambda t: (t[0], t[1])):
+            f.write(f"{(r[0] - 1) * NPIX + r[1]},{r[0]},{r[1]},{r[2]:.2f},{r[3]:.2f},{r[4]:.0f},{r[5]}\n")
+    os.replace(tmp, path)
+
+
+def build_id_map(runs, args, setup):
+    """--build-id-map: steps 1-5 of the docstring -> the setup's ID map file (or --id-map), and in the runs'
+    combined LYSO/pqrs folder (or --out) id_map_summary.txt with flood_spots, flood_grid and crystal_counts."""
+    import shutil
+    path = os.path.abspath(os.path.expanduser(args.id_map)) if args.id_map else \
+        os.path.splitext(setup.path)[0] + ID_MAP_SUFFIX
+    if os.path.exists(path) and not args.force:
+        sys.exit(f"ERROR: {path} exists (maybe edited by hand); --force builds it again (the old file is kept as a "
+                 "dated copy)")
+    name = mc.combined_name(runs)
+    ranges = mc.run_ranges(runs, None)
+    en, en_how = fixed_energy(args, setup)
+    if en is None:
+        en, _ = energy_of_runs(runs, args)
+        en_how = f"en_max = {EN_PERCENTILE} percentile of s of these runs, rounded up"
+    en_min = en[0]
+    print(f"ID map from {name}: complete events with s > {en_min:.0f} ADC x ns ({en_how})")
+    M, n_complete, n_map = height_flood(runs, en_min)
+    spots, n_weak = contrast_spots(M)
+    lines = [f"pqrs_area.py {VERSION} --build-id-map, {datetime.datetime.now():%Y-%m-%d %H:%M:%S}",
+             f"Setup {os.path.basename(setup.path)}; ID map {path}", "",
+             f"1. Flood map: runs {ranges} ({len(runs)}), {n_complete:,} complete events, {n_map:,} with s > "
+             f"{en_min:.0f} ADC x ns ({en_how}); positions from the corner heights",
+             f"2. Spots: {len(spots) + n_weak} (smoothed over {SPOT_SMOOTH:g} bin / over {SPOT_BACKGROUND:g} bins > "
+             f"{SPOT_CONTRAST:g}, at least {SPOT_MIN_EVENTS} events within {SPOT_R} bins); {n_weak} weak ones dropped "
+             f"(fewer than {SPOT_WEAK:g} x the events of their 4 nearest): {len(spots)} left"]
+    if len(spots) < 9:
+        sys.exit(f"ERROR: only {len(spots)} spots in the flood map of {name} ({n_map:,} events): too few for a map")
+    ref = None
+    if os.path.exists(path) and not args.own_map:
+        ref = read_id_map(path, heights_only=False)
+        if not ref.heights:
+            lines.append(f"   {os.path.basename(path)} has charge positions (no '# {ID_POSITIONS}' line): its crystals "
+                         "cannot seed the new map")
+            ref = None
+    if ref is not None:
+        node, pos, events, hand, more = seeds_from_map(ref, spots, M)
+    else:
+        node, pos, events, hand, more = seeds_grown(spots)
+    lines += more
+    free = np.ones(len(pos), dtype=bool)
+    free[list(node.values())] = False
+    lines.append("4. Walks along the rows and columns:")
+    for it in range(WALK_PASSES):
+        a0, a1 = walk(node, pos, free, 0), walk(node, pos, free, 1)
+        lines.append(f"   pass {it + 1}: +{a0} along the columns, +{a1} along the rows -> {len(node)} crystals")
+        if a0 + a1 == 0:
+            break
+    bad, odd = lattice_checks(node, pos)
+    missing = sorted({(r, c) for r in range(1, NPIX + 1) for c in range(1, NPIX + 1)} - set(node))
+    lines += [f"5. Checks: {len(bad)} order violation(s)" + (": " + "; ".join(bad) if bad else ""),
+              f"   off their neighbours' parallelogram by more than {ODD_LIMIT:g} spacings: {len(odd)}"
+              + (": " + " ".join(odd) if odd else ""),
+              f"   spots not used: {int(free.sum())}",
+              f"   crystals without a spot ({len(missing)}): " + (" ".join(f"{r},{c}" for r, c in missing) or "none")]
+    if bad:
+        lines.append("   WARNING: crystals out of order: check flood_spots.png and edit the file")
+    if os.path.exists(path):
+        keep = f"{path}.{datetime.datetime.now():%Y%m%d_%H%M%S}.bak"
+        shutil.copy2(path, keep)
+        lines.append(f"Old file kept as {keep}")
+    head = [f"LYSO crystal ID map of setup {os.path.basename(setup.path)} (pqrs_area.py reads it for every run of "
+            "this setup)",
+            f"{ID_POSITIONS} (pqrs_area.py 1.6.0): X = (hP + hQ - hR - hS) / h, Y = (hP + hS - hQ - hR) / h, "
+            "h = hP + hQ + hR + hS (the corner pulse heights); xx = floor((X + 1) x 256), yy = floor((Y + 1) x 256)",
+            f"built {datetime.date.today():%Y-%m-%d} by pqrs_area.py {VERSION} --build-id-map from runs {ranges}: "
+            f"{n_map:,} complete events with s > {en_min:.0f} ADC x ns",
+            "xx, yy: the spot's centre in the 512 x 512 flood map (bins, 0-based; xx down the rows, yy across)",
+            "row, col: the crystal on the 20 x 20 panel, crystal = (row - 1) x 20 + col",
+            f"events: complete events within {SPOT_R} bins of the spot; source: auto (found) or hand (placed by hand: "
+            "--build-id-map keeps it)",
+            "Crystals without a line have no spot (not resolved in the flood map) and get no events.",
+            "To edit: move (xx, yy), add or delete a line, set source to hand; then rerun pqrs_area.py on the runs "
+            "(their events get the new crystals; the combined folder's flood_spots.png shows the map)"]
+    write_id_map(path, [(r, c, pos[k][0], pos[k][1], events[k], "hand" if (r, c) in hand else "auto")
+                        for (r, c), k in node.items()], head)
+    idm = read_id_map(path)
+    counts = np.bincount(idm.lut.ravel(), weights=M.ravel(), minlength=NPIX * NPIX + 1)
+    res = argparse.Namespace(countmap=M, idm=idm, lut=idm.lut, n_map=n_map, n_none=int(counts[0]), en_min=en_min,
+                             has=np.zeros((NPIX, NPIX), dtype=bool), sc1=np.rint(counts[1:]).astype(np.int64))
+    res.has[idm.row - 1, idm.col - 1] = True
+    per = counts[idm.crystal]
+    lines += ["", f"ID map: {len(idm.row)} crystals with a spot ({len(hand)} by hand) -> {path}",
+              f"  events per crystal (cells, as the runs get them): min {per.min():,.0f}, median {np.median(per):,.0f}, "
+              f"max {per.max():,.0f}",
+              f"  events in the map without a crystal: {counts[0]:,.0f} ({100 * counts[0] / max(n_map, 1):.1f} %)",
+              "  crystals per row: " + ", ".join(f"{r}: {int((idm.row == r).sum())}" for r in range(1, NPIX + 1)),
+              "", "Next: rerun pqrs_area.py on the runs of this setup (each run's events get the new crystals), then "
+              "the LYSO steps after it."]
+    out = mc.combined_out(runs, "LYSO/pqrs", args.out)
+    foot, warn = foot_of(name), crystal_warning(res)
+    make_plots([(1.7, plot_spots, (res, os.path.join(out, "flood_spots.png"), foot, warn), {}),
+                (0.9, plot_grid, (res, os.path.join(out, "flood_grid.png"), foot, warn), {}),
+                (1.6, plot_counts, (res, os.path.join(out, "crystal_counts.png"), foot, warn), {})])
+    with open(os.path.join(out, "id_map_summary.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print(f"Summary and plots (flood_spots, flood_grid, crystal_counts): {out}")
 
 
 # =====================================================================
@@ -1866,7 +2321,7 @@ def main_in_memory(runs, args):
                       "flags": np.concatenate([r.chan[c]["flags"] for r in data])} for c in chans]
         outputs(out, f"Runs {name}", foot_of(name),
                 [(run_lines(r, e), len(e["complete"]), int(e["complete"].sum())) for r, e in zip(data, evs)],
-                res_all, charge_hists(chan_data), chans, args, en_how)
+                res_all, charge_hists(chan_data), chans, args, en_how, combined=True)
 
 
 def main():
@@ -1883,12 +2338,17 @@ def main():
     ap.add_argument("--freeze", action="store_true",
                     help="write the energy range of the given runs as the setup's frozen range\n"
                          "(setups/frozen/<setup>.toml) and stop")
-    ap.add_argument("--force", action="store_true", help="with --freeze: replace the file (a dated copy is kept)")
+    ap.add_argument("--build-id-map", action="store_true",
+                    help="build the setup's crystal ID map (setups/<setup>_lyso_id_map.csv, or --id-map) from the\n"
+                         "given runs' lyso_events.root and stop; seeds: the map it replaces (--own-map: grown anew)")
+    ap.add_argument("--force", action="store_true",
+                    help="with --freeze or --build-id-map: replace the file (a dated copy is kept)")
     ap.add_argument("--out", help="output folder of the combined analysis (default <data>/combined/<runs>/LYSO/pqrs)")
     ap.add_argument("--max-records", type=int, help="read at most this many records per channel and file (tests)")
     ap.add_argument("--id-map", help="crystal ID map file (default: setups/<setup>_lyso_id_map.csv of the run's setup)")
     ap.add_argument("--own-map", action="store_true",
-                    help="find the crystals in each run's own map (PQRS_area.m), even when an ID map exists")
+                    help="find the crystals in each run's own map (PQRS_area.m), even when an ID map exists;\n"
+                         "with --build-id-map: grow the lattice anew instead of starting from the old map")
     ap.add_argument("--gate", choices=("return", "t50"), default="return",
                     help="charge gate: return = trigger - 20 .. back at the baseline + 20 samples (default);\n"
                          "t50 = t50 - 20 .. t50 + 95 samples (before 2026-12-12)")
@@ -1901,11 +2361,18 @@ def main():
     firsts = [mc.run_files(f).first for f in runs]
     setups = [mc.choose_setup(args.setup, p) for p in firsts]
     setup = setups[0]
+    if args.build_id_map:
+        if len({s.path for s in setups}) > 1:
+            sys.exit("ERROR: the runs belong to different setups (" + ", ".join(sorted({s.name for s in setups})) +
+                     "): one ID map per setup")
+        build_id_map(runs, args, setup)
+        print("done")
+        return
     path = id_map_path(args, argparse.Namespace(files=[firsts[0]]))
     if path is None:
         if args.freeze:
             sys.exit(f"ERROR: --freeze needs the setup's crystal ID map (setups/{setup.name}{ID_MAP_SUFFIX}); "
-                     "make it first with lyso_id_map.py")
+                     "make it first with pqrs_area.py <runs> --build-id-map")
         if len(runs) > 1 or args.combined_only:
             print(f"No crystal ID map for {setup.name} (or --own-map): every run's records are kept in memory "
                   "together (~0.25 GiB per million)")

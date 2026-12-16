@@ -30,6 +30,8 @@ Steps
   5 stop candidates  L2 muonic's stop candidates with a prompt LYSO event, selected as in L3 muonic_xray (imported from
                  ../muonic_xray): four-corner events E = k x f x s; events with a corner missing: k x (the sum of the
                  corners present), a lower limit (no crystal, f = 1).
+                 Numbers only (summary, stop_candidates_kev.csv): their spectra are L3 muonic_xray's stop_spectrum*
+                 plots, which the combine keeps up to date.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 lyso_energy.py --multi 109-114
@@ -44,15 +46,14 @@ Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/lyso_energy; one run: ru
     crystals.csv              per crystal: ring, events, weakest-corner share, window, k_c, factor
     stop_candidates_kev.csv   the stop candidates' prompt LYSO events in keV
     plots/ (one plot per file):
-        lyso_spectrum_raw                  s of every four-corner LYSO event as measured (no selection)
         crystal_window                     where each crystal's window starts (keV)
         crystal_factors                    the crystal factors f
         lu176_fit                          the events in the windows against the fitted simulation, and their ratio;
                                            Lu-176's onsets 290, 395, 597 keV dotted, with a 307 keV bracket
-        lyso_spectrum_kev                  every four-corner LYSO event in keV
-        stop_spectrum_kev                  the stop candidates' four-corner prompt LYSO events in keV
-        stop_spectrum_missing_corners_kev  their other prompt LYSO events (sum of the corners present: lower limits)
-        stop_spectrum_all_kev              every prompt LYSO event of the stop candidates, four corners or not
+    0.2.1 (the user, 2026-12-16): lyso_spectrum_raw, lyso_spectrum_kev and stop_spectrum_kev / _missing_corners_kev /
+    _all_kev are no longer made (old files deleted): the same spectra are LYSO/pqrs/sum_spectrum_full and
+    sum_spectrum (s), L3 muonic_xray's lyso_sum_spectrum and stop_spectrum, stop_spectrum_xray, stop_spectrum_logx
+    (keV).
 """
 
 import os
@@ -83,9 +84,8 @@ from muon_common import INK, MUTED, CATEGORICAL, SURFACE, SEQUENTIAL  # noqa: E4
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 NPIX = 20                       # crystals per side of the LYSO panel
 NCRYS = NPIX * NPIX
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")      # in the run's LYSO folder (pqrs_area.py)
@@ -108,9 +108,8 @@ OBS_EDGES = np.arange(0.0, 3002.0, 2.0)         # smeared energy (keV)
 OBS_MID = 0.5 * (OBS_EDGES[1:] + OBS_EDGES[:-1])
 FIT_BIN_KEV = 10.0
 AL_LINES = ((r"Al K$\alpha$", 346.8), (r"Al K$\beta$", 412.9))   # muonic Al (keV, measured)
-STEPS_KEV = (10, 20, 25, 50, 100, 200, 250, 500)                  # stop spectra: bin widths, <= MAX_BINS bins
-MAX_BINS = 80
-FINE_KEV = 20.0                                                    # stop spectra: the narrowest bin width
+RETIRED_PLOTS = ("lyso_spectrum_raw", "lyso_spectrum_kev", "stop_spectrum_kev", "stop_spectrum_missing_corners_kev",
+                 "stop_spectrum_all_kev")    # 0.2.1: the same as pqrs_area's / L3 muonic_xray's; old files deleted
 
 
 def ring_of(c0):
@@ -615,37 +614,6 @@ def stop_candidates(l2, cal, runs):
 
 # ---- plots (one per file) ----
 
-def nice_top(v, steps=(1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)):
-    e = 10 ** math.floor(math.log10(v))
-    return next(s * e for s in steps if s * e >= v)
-
-
-def plot_raw(ctx, R, D, runs_text):
-    n_all = sum(r.n_all for r in R)
-    top = nice_top(max(1.0e6, min(1.02 * float(D.s.max()), 10 * float(np.percentile(D.s, 99.9))))) / 1000
-    step = 10.0 if top <= 3000 else 20.0
-    bins = np.arange(0.0, top + 0.5 * step, step)
-    fig, ax = mc.figure(6.4, 4.2)
-    mc.stairs(ax, np.minimum(D.s / 1000, top - 1e-9), bins, CATEGORICAL[0],
-              label=f"four-corner LYSO events: {len(D.s):,}")
-    ax.set_yscale("log")
-    ax.set_xlim(0, top)
-    ax.set_xlabel("LYSO signal s = P + Q + R + S (1000 ADC × ns)")
-    ax.set_ylabel(f"events per {step * 1000:,.0f} ADC × ns")
-    ax.legend(loc="upper right", fontsize=7, frameon=False)
-    mc.title(ax, "LYSO spectrum, no selection", f"every event with all four corners, {runs_text}")
-    over = int((D.s / 1000 >= top).sum())
-    th = [txt for _, txt in sorted({(r.T, r.T_text) for r in R})]
-    mc.caption(ax, f"Every LYSO event with each corner once and clean (pqrs_area.py's complete events), nothing else "
-                   f"selected: {len(D.s):,} of {n_all:,} LYSO events ({100 * len(D.s) / max(n_all, 1):.1f} %). "
-                   "s as measured: no crystal factor, no keV. The hump is Lu-176 in the crystals; its low side is cut "
-                   "by the four-corner requirement (an event is lost when its weakest corner stays under its "
-                   f"threshold: {', '.join(th)}), most in the outer crystals. The tail above ~1,000,000 ADC × ns is "
-                   "cosmic muons crossing the panel." + (f" {over} events above the plot's range are in its last bin."
-                                                          if over else ""))
-    ctx.save(fig, "lyso_spectrum_raw")
-
-
 def crystal_map(ctx, name, values, title, sub, label, fmt, cap, cmap, vmin, vmax, marked=None):
     fig, ax = plt.subplots(figsize=(6.6, 6.2))
     v = np.asarray(values, np.float64).reshape(NPIX, NPIX)
@@ -766,64 +734,6 @@ def plot_fit(ctx, cal, sim, syst):
                     "not a peak, and no γ shows as a peak of its own, as the four corners add up every crystal. "
                     "Bracket: 597 − 290 = 307 keV, the 307 keV γ.")
     ctx.save(fig, "lu176_fit")
-
-
-def plot_kev(ctx, D, cal, runs_text):
-    E = cal.k * cal.f[D.crystal] * D.s
-    top = nice_top(max(2000.0, min(1.02 * float(E.max()), 10 * float(np.percentile(E, 99.9)))))
-    step = 10.0 if top <= 3000 else 20.0
-    bins = np.arange(0.0, top + 0.5 * step, step)
-    fig, ax = mc.figure(6.4, 4.2)
-    mc.stairs(ax, np.minimum(E, top - 1e-9), bins, CATEGORICAL[0], label=f"four-corner LYSO events: {len(E):,}")
-    ax.set_yscale("log")
-    ax.set_xlim(0, top)
-    ax.set_xlabel("E = k × f × s (keV)")
-    ax.set_ylabel(f"events per {step:.0f} keV")
-    ax.legend(loc="upper right", fontsize=7, frameon=False)
-    mc.title(ax, "LYSO spectrum in keV, no selection", f"every event with all four corners, {runs_text}")
-    nocr = int((D.crystal == 0).sum())
-    mc.caption(ax, f"The events of lyso_spectrum_raw with the energy scale: k = {cal.k:.4e} keV per ADC × ns and "
-                   "each crystal's factor f." + (f" {nocr} events without a crystal: f = 1." if nocr else "")
-                   + " Below each crystal's window the four-corner requirement loses events, so the low side is not "
-                   "the Lu-176 spectrum; the scale is checked from about "
-                   f"{cal.fit_from:.0f} to {cal.edges[-1]:.0f} keV (lu176_fit, 95 % of its events above "
-                   f"{cal.fit_from:.0f} keV). Above, E assumes the panel stays linear.")
-    ctx.save(fig, "lyso_spectrum_kev")
-
-
-def bins_kev(values, ref):
-    """Bins of one round width (at least FINE_KEV, at most MAX_BINS bins) from 0 to above every value and the
-    reference; returns (edges, that width)."""
-    top = max([1000.0] + [1.15 * v for v in values if np.isfinite(v)] + ([1.6 * ref] if np.isfinite(ref) else []))
-    step = float(next((s for s in STEPS_KEV if s >= FINE_KEV and top / s <= MAX_BINS), STEPS_KEV[-1]))
-    return np.arange(0.0, (np.floor(top / step) + 1) * step + 0.5 * step, step), step
-
-
-def plot_stop(ctx, values, bins, step, S, cal, name, title, sub, label, cap, part=None):
-    fig, ax = mc.figure(6.4, 4.2)
-    counts, _ = np.histogram(values, bins)
-    down, up = mc.poisson_band(counts)
-    g = counts > 0
-    cen, half = 0.5 * (bins[1:] + bins[:-1]), 0.5 * np.diff(bins)
-    ax.errorbar(cen[g], counts[g], xerr=half[g], yerr=[down[g], up[g]], fmt="o", ms=4, color=INK, mec="white",
-                mew=0.8, elinewidth=0.9, capsize=0, label=label, zorder=4)
-    if part is not None:
-        mc.stairs(ax, part[0], bins, CATEGORICAL[0], label=part[1])
-    for i, (text, e) in enumerate(AL_LINES):
-        ax.axvline(e, color=MUTED, lw=0.8, ls="--", label="muonic " + " and ".join(
-            f"{t} {v:.1f} keV" for t, v in AL_LINES) if i == 0 else None)
-    if np.isfinite(S.through_kev):
-        ax.axvline(S.through_kev, color=MUTED, lw=0.9, ls=":",
-                   label=f"muons that went through the panel: median of {S.n_through} (measured)")
-    ax.set_xlim(bins[0], bins[-1])
-    ax.set_ylim(0, max(3.0, 1.45 * (counts.max() + up[counts.argmax()] if len(counts) else 0)))
-    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.set_xlabel("E (keV)")
-    ax.set_ylabel(f"events per {step:g} keV")
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
-    mc.title(ax, title, sub)
-    mc.caption(ax, cap)
-    ctx.save(fig, name)
 
 
 # ---- summary, tables ----
@@ -1079,47 +989,13 @@ def main():
     S = stop_candidates(l2, cal, runs)
     label = mc.combined_name([r.folder for r in R])
     ctx = mc.PlotContext(out, f"{label}  ·  L3 lyso_energy.py {VERSION}  ·  {datetime.date.today():%Y-%m-%d}")
-    runs_text = label
-    plot_raw(ctx, R, D, runs_text)
+    for name in RETIRED_PLOTS:          # duplicates dropped in 0.2.1 (the user, 2026-12-16): no stale copies left
+        old = os.path.join(ctx.plots, f"{name}.png")
+        if os.path.isfile(old):
+            os.remove(old)
     plot_window(ctx, R, D, cal, args)
     plot_factors(ctx, cal, args)
     plot_fit(ctx, cal, sim, cal.k_syst_rel)
-    plot_kev(ctx, D, cal, runs_text)
-    if S is not None:
-        E4, Ep = S.E[S.four], S.E[S.part_q]
-        bins, step = bins_kev(np.concatenate([E4, Ep]), S.through_kev)
-        live = f"{100 * S.live:.1f} %" if np.isfinite(S.live) else "?"
-        lo, hi, sig = al_window(cal)
-        base = (f"{int(S.stop.sum())} stop candidates (L2 muonic, as in L3 muonic_xray), {int(S.prompt.sum())} with a "
-                f"prompt LYSO event (board 8 live for {live} of the muons crossing the panel). E = k × f × s with "
-                f"k = {cal.k:.4e} keV per ADC × ns (± {100 * math.hypot(cal.k_stat, cal.k_syst) / cal.k:.1f} %) "
-                "from the panel's own Lu-176 (lu176_fit).")
-        plot_stop(ctx, E4, bins, step, S, cal, "stop_spectrum_kev",
-                  "LYSO energy of the stop candidates (muons that may stop in the Al block)",
-                  "prompt LYSO events with all four corners, E = k × f × s",
-                  f"four-corner events: {len(E4)}",
-                  base + f" Each event's crystal factor f from crystal_factors. An Al K-alpha line would be a peak "
-                  f"of sigma ≈ {sig:.0f} keV at 346.8 keV (the resolution of lu176_fit).")
-        kinds = {}
-        for r in np.where(S.part)[0]:
-            w = mx.why_partial(S.T, r)
-            kinds[w] = kinds.get(w, 0) + 1
-        plot_stop(ctx, Ep, bins, step, S, cal, "stop_spectrum_missing_corners_kev",
-                  "LYSO energy of the stop candidates, events without four clean corners",
-                  "prompt events, a corner missing or bad: k × (sum of the corners with a charge)",
-                  f"events: {len(Ep)}",
-                  base + f" {int(S.part.sum())} prompt event{' lacks' if int(S.part.sum()) == 1 else 's lack'} "
-                  "a clean four-corner set ("
-                  + "; ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + "): no crystal, so f = 1, and the "
-                  "energy is a lower limit when a corner is missing.")
-        plot_stop(ctx, np.concatenate([E4, Ep]), bins, step, S, cal, "stop_spectrum_all_kev",
-                  "LYSO energy of the stop candidates, every prompt event",
-                  "four corners (E = k × f × s) or not (k × the sum of the corners with a charge)",
-                  f"all prompt events with a charge: {len(E4) + len(Ep)}",
-                  base + f" Points: all {len(E4) + len(Ep)}; line: the {len(E4)} with all four corners "
-                  f"(stop_spectrum_kev). The other {len(Ep)} have no crystal (f = 1) and their energy is a lower "
-                  "limit when a corner is missing (stop_spectrum_missing_corners_kev).",
-                  part=(E4, f"of them four corners: {len(E4)}"))
     write_tables(out, R, D, sim, cal, runs_k, S, args)
     report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, ctx.made)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")

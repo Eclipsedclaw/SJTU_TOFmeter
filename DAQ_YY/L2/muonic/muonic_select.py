@@ -99,7 +99,8 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
         delayed_hits          when the first later hit in the middle or bottom layer came: tracks into the block
                               without a bottom hit, tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
-        lyso_muon_signal      LYSO charge of the prompt LYSO events of the tracks crossing the panel
+    (lyso_muon_signal was dropped in 0.4.4, the user 2026-12-16: the muons' LYSO signal is L3 muonic_xray's
+    lyso_mip_fit; the old file is deleted)
     and in each run's L2/muonic: partial.npz (see 'in turn'; used again by the next combination of runs)
 """
 
@@ -130,7 +131,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -991,8 +992,9 @@ def plot_veto_share(ctx, sums, runs, top, mid, bot, args):
     ax.set_ylim(0, None)
     mc.headroom(ax, 1.35)
     ax.legend(loc="upper right", fontsize=7, frameon=False)
-    mc.title(ax, f"Tracks without a hit in the {bot} layer", f"runs {', '.join(R['name'] for R in members)} "
-             f"(thresholds {gname} ADC)")
+    part = f"{len(members)} of {len(runs)} runs" if len(members) < len(runs) else f"{len(members)} runs"
+    mc.title(ax, f"Tracks without a hit in the {bot} layer",       # ranges, not every name (the user, 2026-12-16)
+             f"runs {mc.run_ranges([R['name'] for R in members])} ({part}; thresholds {gname} ADC)")
     mc.caption(ax, f"Near the edge (left) many lines simply miss the {bot} layer; well inside, the share falls to "
                    f"the layer's own inefficiency (gaps between the paddles, thresholds; dashed: the {mid} layer's, measured with the {top} + {bot} tracks that cross it). Muons that stop in the block "
                    f"would raise the orange squares above the black dots, but not the green squares above the blue "
@@ -1181,36 +1183,6 @@ def plot_offset(ctx, off):
     ctx.save(fig, "lyso_time_offset")
 
 
-def plot_lyso_signal(ctx, A):
-    sel = (A["clean"] == 1) & (A["crosses_lyso"] == 1) & (A["lyso_n"] > 0) & np.isfinite(A["lyso_q"]) & \
-        (A["lyso_q"] > 0)
-    if sel.sum() < 3:
-        return
-    q = A["lyso_q"][sel]
-    comp = A["lyso_complete"][sel] == 1
-    fig, ax = mc.figure(6.4, 4.2)
-    bins = np.logspace(np.log10(max(q.min() * 0.8, 1e3)), np.log10(q.max() * 1.25), 40)
-    cb = np.sqrt(bins[1:] * bins[:-1])
-    for m_, col, mk, lab in ((comp, CATEGORICAL[0], "o", f"all four corners: {int(comp.sum())}"),
-                             (~comp, CATEGORICAL[1], "s", f"fewer corners (partial sum): {int((~comp).sum())}")):
-        k = np.histogram(q[m_], bins)[0]
-        down, up = mc.poisson_band(k)
-        g = k > 0
-        ax.errorbar(cb[g], k[g], yerr=[down[g], up[g]], fmt=mk, ms=4, color=col, mec="white", mew=0.7,
-                    elinewidth=0.9, capsize=0, label=lab, zorder=4)
-    ax.set_xscale("log")
-    ax.set_xlabel("LYSO signal: sum of the corners' charges (ADC × ns)")
-    ax.set_ylabel("events per bin")
-    mc.headroom(ax, 1.35)
-    ax.legend(loc="upper left", fontsize=7, frameon=False)
-    mc.title(ax, "LYSO signal of the muons that cross the panel", "prompt LYSO events of the tracks crossing it")
-    med = float(np.median(q[comp])) if comp.any() else float("nan")
-    mc.caption(ax, f"Median of the four-corner events: {med:,.0f} ADC × ns. Bins of equal width on the log scale. 'Partial sum': the event lacks a corner "
-                   "(busy or below its threshold), so its sum is too low. As measured, not scaled for the path "
-                   "length in the crystal.")
-    ctx.save(fig, "lyso_muon_signal")
-
-
 # ---- the summary ----
 
 def fmt(v, spec="{:.2f}"):
@@ -1227,7 +1199,7 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
     span = sum(R["span_s"] for R in runs if np.isfinite(R["span_s"]))
     lo, hi = box(block)
     say(f"muonic_select.py {VERSION}  ·  {datetime.datetime.now():%Y-%m-%d %H:%M}")
-    say(f"Runs      : {', '.join(R['name'] for R in runs)} ({len(runs)} run{'s' if len(runs) > 1 else ''}, "
+    say(f"Runs      : {mc.run_ranges([R['name'] for R in runs], None)} ({len(runs)} run{'s' if len(runs) > 1 else ''}, "
         f"{span / 60:.1f} min)")
     say(f"Setup     : {setup.name}; layers {top} / {mid} / {bot}")
     say(f"Block     : {block['name']} {block['size'][0]:g} x {block['size'][1]:g} x {block['size'][2]:g} cm, "
@@ -1286,7 +1258,8 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
     results = {}
     for gname, members in threshold_groups(runs, top, mid, bot):
         G = sums.groups[gname]
-        say(f"  runs {', '.join(R['name'] for R in members)} (thresholds {top}/{mid}/{bot} {gname} ADC):")
+        say(f"  runs {mc.run_ranges([R['name'] for R in members], None)} ({len(members)}; thresholds {top}/{mid}/{bot} "
+            f"{gname} ADC):")
         say(f"    {'sample':38s} {'tracks':>7s} {'vetoed':>7s} {'share':>7s} {'expected':>14s} {'excess':>14s} "
             f"{'signif.':>8s}")
         per = {}
@@ -1341,7 +1314,7 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
                 f"16-84 % {np.percentile(q, 16):,.0f} .. {np.percentile(q, 84):,.0f}")
         cx = clean & (A["crosses_lyso"] == 1) & (A["lyso_n"] > 0) & np.isfinite(A["lyso_q"]) & (A["lyso_q"] > 0)
         qa = A["lyso_q"][cx & (A["lyso_complete"] == 1)]
-        say(f"  all kept tracks whose line crosses the panel (plot lyso_muon_signal): {int(cx.sum())} with a prompt "
+        say(f"  all kept tracks whose line crosses the panel: {int(cx.sum())} with a prompt "
             f"LYSO event and a charge, {len(qa)} of them with all four corners"
             + (f", median {np.median(qa):,.0f} ADC x ns" if len(qa) else ""))
         rate = sum(R["lyso"]["n"] for R in runs if R["lyso"] is not None) / max(
@@ -1574,6 +1547,9 @@ def run(runs_paths, out, args):
     foot = f"{mc.combined_name(runs_paths)}  ·  {first.name}  ·  muonic_select.py {VERSION}  ·  " \
            f"{datetime.date.today():%Y-%m-%d}"
     ctx = mc.PlotContext(out, foot)
+    old = os.path.join(ctx.plots, "lyso_muon_signal.png")      # dropped in 0.4.4 (the user, 2026-12-16)
+    if os.path.isfile(old):
+        os.remove(old)
     plot_veto_share(ctx, sums, runs, top, mid, bot, args)
     plot_shapes(ctx, sums, args, f"hmip_{mid}", MIDDLE_BINS, "middle-layer signal (× the paddle's muon peak)",
                 "middle_signal", "Signal in the middle layer: tracks without a bottom hit against those with one",
@@ -1593,7 +1569,6 @@ def run(runs_paths, out, args):
     plot_top_view(ctx, sums, block, lyso_obj, first)
     plot_delayed(ctx, A, sums, runs, mid, bot, args)
     plot_offset(ctx, off)
-    plot_lyso_signal(ctx, A)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
     return results

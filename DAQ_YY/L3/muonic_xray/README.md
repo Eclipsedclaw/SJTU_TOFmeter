@@ -102,18 +102,18 @@ spectrum of every complete event, mostly Lu-176, in keV: pqrs_area.py's `sum_spe
 each run's `LYSO/pqrs/partial_events.npz`, only its sum spectra read; since 0.7.0 with two Gaussians fitted together
 to its two Lu-176 humps, the shoulder and the peak, their centres marked and in the summary, ± statistical and the
 effect of the fit range and the smoothing; and Lu-176's onsets 290, 395 and 597 keV dotted, placed with the Lu-176 scale, with a 307 keV
-bracket — see below) and `lyso_sum_spectrum_full` (the same from 0
-up, log scale) — these three only with the keV scale — and the spectra in keV `stop_spectrum` (four corners), `stop_spectrum_missing_corners`, `stop_spectrum_all`
-(every prompt event with a charge, four corners or not, as a black line; the four-corner ones as a blue line),
-`stop_spectrum_xray` (the same at 20–500 keV in 5 keV bins, the range of the simulation's spectra, with the muonic Al
+bracket — see below) — these only with the keV scale — and the spectra in keV `stop_spectrum` (four corners),
+`stop_spectrum_xray` (every prompt event with a charge, four corners or not, as a black line, the four-corner ones as
+a blue line, at 20–500 keV in 5 keV bins, the range of the simulation's spectra, with the muonic Al
 lines marked at their measured energies Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV; only with the keV scale),
 `stop_spectrum_logx` (the same on a log energy axis from 10 keV, 20 bins of equal width in log E a decade: the X-ray
 range and the muon peak in one view),
-`stop_crystals` (where
-every prompt event with a charge hit the panel: X, Y of its corners' charges on the flood map's axes, X down and Y
-across as in the crystal maps, a marker for each kind (four clean corners in a crystal, four clean corners outside
-every crystal cell, a bad corner, three, two, one corner), on the crystal spots of the setup's ID map with their rows
-and columns; each event labelled with run, event and s up to 6 events, beyond that `×n` where several coincide).
+`stop_crystals` (since 0.10.0: the 20 × 20 panel with the number of the candidates' four-corner prompt events in
+each crystal, rows down and columns across as on the flood map; blank: no spot in the setup's ID map; the events
+outside every crystal cell or without four clean corners are counted in the note).
+Dropped in 0.10.0 (the user, 2026-12-16; old files are deleted when the script runs): `lyso_sum_spectrum_full`
+(= `LYSO/pqrs/sum_spectrum_full` in keV), `stop_spectrum_missing_corners` and `stop_spectrum_all` (the black lines
+of `stop_spectrum_xray` and `stop_spectrum_logx`; why events lack corners is listed in the summary).
 
 First result (runs 102–107, 42 min, 2026-12-11): 487 stop candidates, 7 with a prompt LYSO event (0.012 expected
 by chance), 1 with all four corners: run 105 event 18338, s = 1,287,853 ADC × ns in crystal 400 (the P corner). The

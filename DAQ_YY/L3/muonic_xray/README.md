@@ -67,10 +67,13 @@ itself) draws `plots/energy_calibration`: each point is a measured s and the ene
   with another fit window, the turn-on × 0.8 or × 1.25, the resolution × 0.9 or × 1.1, or the central 6 × 6 crystals.
 - Sources: the lines of `setups/<setup>_lyso_sources.csv` when it exists (columns
   `source,line_kev,line_err_kev,s,s_err,runs,note`; `energy_points.SOURCES_FORMAT`), e.g. Am-241 or Na-22 runs.
+  three_layer_2026-12-10 (2026-12-15): Am-241, 59.54 keV at s = 35,200 ± 1,300 (runs 187 − 186; how it was
+  measured is in the file's comments).
 
 A straight line E = a + b × s is fitted through all points with the errors of both axes (each point weighted with
 1/(σ_E² + b² σ_s²), repeated until b settles); the plot and the summary give a, b, χ²/ndf and R² (weighted), and the
-lower panel each point minus the line in % of the line. R² is close to 1 for nearly any line over 0.4–2.6 MeV, so
+lower panel each point minus the line in % of the line. The plot shows this one line only (the user, 2026-12-16; the
+scale the spectra use is named in its note). R² is close to 1 for nearly any line over 0.06–2.4 MeV, so
 χ²/ndf and the residuals say more. The spectra keep the Lu-176 scale; `stop_lyso_events.csv` has `energy_kev_line`
 (E from the line) beside `energy_kev`. The method was checked on synthetic runs with known lines (E = 1.8913e-3 × s,
 −45 + 2.03e-3 × s, −130 + 2.27e-3 × s): all three recovered within 0.6 σ, and the line fit's pulls were unit

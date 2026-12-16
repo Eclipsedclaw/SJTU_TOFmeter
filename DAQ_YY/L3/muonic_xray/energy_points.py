@@ -569,8 +569,8 @@ def kilo(ax):
 
 
 def plot_calibration(ctx, C, E, lu, lines=()):
-    """energy_calibration: the points (E against s) with their error bars, the line through them with its +-1 sigma
-    band, the Lu-176 and the muon-peak scales through 0 for comparison; below, each point minus the line. lines:
+    """energy_calibration: the points (E against s) with their error bars and the one line fitted through them with
+    its +-1 sigma band (no other lines: the user, 2026-12-16); below, each point minus the line. lines:
     (name, keV) of X-ray lines, named in the caption when they lie below the lowest point (the line extrapolated)."""
     if not C.points:
         return False
@@ -592,15 +592,11 @@ def plot_calibration(ctx, C, E, lu, lines=()):
         band = (x >= 0.5 * min(p["s"] for p in P)) & (y > 0)      # in % only where the line is well above 0
         ax2.fill_between(x[band], -100 * sy[band] / y[band], 100 * sy[band] / y[band], color=CATEGORICAL[0],
                          alpha=0.18, lw=0)
-    used = ", used for the spectra"
-    if lu is not None:
-        ax.plot(x, lu["k"] * x, color=CATEGORICAL[1], lw=1.1, ls="--",
-                label="Lu-176 scale through 0 (L3 lyso_energy)" + (used if E.kind == "lu176" else ""))
-    if E.mip_ok:
-        ax.plot(x, E.k_mip * x, color=MUTED, lw=1.1, ls=":",
-                label="muon-peak scale through 0" + (used if E.kind == "muon" else ""))
     if L is not None:
         ax2.axhline(0.0, color=CATEGORICAL[0], lw=1.0)
+    tops = [p["e"] + p["e_err"] for p in P] + ([float(L.a + L.b * x[-1])] if L is not None else [])
+    lo = min(0.0, (L.a - 2 * L.a_err) * 1.1) if L is not None else 0.0
+    hi = 1.12 * max(tops)
     stroke = [patheffects.withStroke(linewidth=2.5, foreground=SURFACE)]
     for kind, (marker, color, ms, text) in KINDS.items():
         pts = [p for p in P if p["kind"] == kind]
@@ -610,17 +606,16 @@ def plot_calibration(ctx, C, E, lu, lines=()):
         ss, se = np.array([p["s_err"] for p in pts]), np.array([p["e_err"] for p in pts])
         ax.errorbar(s, e, xerr=ss, yerr=se, fmt=marker, ms=ms, color=color, mec=SURFACE, mew=0.8, elinewidth=1.0,
                     capsize=2, zorder=5, label=text)
-        for p in pts:
-            ax.annotate(p["name"], (p["s"], p["e"]), xytext=(7, -3), textcoords="offset points", ha="left",
-                        va="top", fontsize=7, color=INK, zorder=6, path_effects=stroke)
+        for p in pts:                                   # near the bottom: beside the point, not on the axis
+            low = p["e"] - lo < 0.06 * (hi - lo)
+            ax.annotate(p["name"], (p["s"], p["e"]), xytext=(8, 0) if low else (7, -3), textcoords="offset points",
+                        ha="left", va="center" if low else "top", fontsize=7, color=INK, zorder=6, path_effects=stroke)
         if L is not None:
             at = L.a + L.b * s
             at = np.where(at > 0, at, np.nan)
             ax2.errorbar(s, 100 * (e - at) / at, yerr=100 * np.sqrt(se ** 2 + (L.b * ss) ** 2) / at, fmt=marker,
                          ms=ms - 1, color=color, mec=SURFACE, mew=0.8, elinewidth=1.0, capsize=2, zorder=5)
-    tops = [p["e"] + p["e_err"] for p in P]
-    lo = min(0.0, (L.a - 2 * L.a_err) * 1.1) if L is not None else 0.0
-    ax.set_ylim(lo, 1.12 * max(tops + [float(lu["k"] * x[-1]) if lu is not None else 0.0]))
+    ax.set_ylim(lo, hi)
     ax.set_xlim(0.0, x[-1])
     ax.set_ylabel("energy E (keV)")
     ax.legend(loc="upper left", fontsize=7, frameon=False)
@@ -661,7 +656,9 @@ def plot_calibration(ctx, C, E, lu, lines=()):
                      "look like the data, have the same humps (plot lu176_humps; E's error: Geant4's statistics, the "
                      "fit window, the turn-on of the four corners, the resolution and the crystals used)")
     if names["source"]:
-        parts.append(f"sources from {short(C.sources_path)}")
+        parts.append("; ".join(f"{p['name']}: {p['e']:g} keV at s = {p['s']:,.0f} ± {p['s_err']:,.0f}"
+                               + (f" ({p['note']})" if p["note"] else "") for p in names["source"])
+                     + f" (from {short(C.sources_path)})")
     cap += "; ".join(parts) + "."
     if not names["lu176"]:
         cap += f" No Lu-176 humps: {C.why_humps}."
@@ -670,7 +667,8 @@ def plot_calibration(ctx, C, E, lu, lines=()):
     if L is not None:
         cap += (" Blue: the straight line fitted to all points with the errors of both axes, each point weighted "
                 "with 1/(σ_E² + b² σ_s²); band ± 1 σ. R² (weighted) is the part of the points' spread in E that the "
-                "line explains: with points from a few hundred keV to 2.6 MeV nearly any line gives R² close to 1, so "
+                f"line explains: with points from {min(p['e'] for p in P):,.0f} to {max(p['e'] for p in P):,.0f} keV "
+                "nearly any line gives R² close to 1, so "
                 "χ²/ndf and the lower panel tell more. Lower panel: each point minus the line in % of the line's "
                 "energy there, error bar √(σ_E² + b² σ_s²) likewise (the error in s carried into keV by the slope "
                 "b); band: the line's ± 1 σ.")
@@ -691,18 +689,12 @@ def plot_calibration(ctx, C, E, lu, lines=()):
         if below:
             cap += (f" Below the lowest point ({low:,.0f} keV) the line is an extrapolation; the muonic Al lines "
                     f"{', '.join(n for n, _ in below)} ({below[0][1]:g}–{below[-1][1]:g} keV) lie there.")
-    scales = []
-    if lu is not None:
-        lo_e, hi_e = lu["e_range"]
-        scales.append(f"dashed orange: the Lu-176 scale of L3 lyso_energy, k = {1000 * lu['k']:.3f} × 10⁻³ keV per "
-                      f"ADC × ns through 0 (the whole Lu-176 spectrum from {lo_e:.0f} to {hi_e:.0f} keV)"
-                      + (", which the spectra use" if E.kind == "lu176" else ""))
-    if E.mip_ok:
-        scales.append(f"dotted: the muon-peak scale, k = {1000 * E.k_mip:.3f} × 10⁻³, through 0 and the muon peak"
-                      + (", which the spectra use" if E.kind == "muon" else ""))
-    if scales:
-        text = "; ".join(scales)
-        cap += " " + text[0].upper() + text[1:] + "."
+    if E.kind == "lu176" and lu is not None:            # said, not drawn: one line in the plot (the user, 2026-12-16)
+        cap += (f" The spectra still use the Lu-176 scale of L3 lyso_energy, E = k × s with k = {1000 * lu['k']:.3f} "
+                "× 10⁻³ keV per ADC × ns (not drawn).")
+    elif E.kind == "muon" and E.mip_ok:
+        cap += (f" The spectra still use the muon-peak scale, E = k × s with k = {1000 * E.k_mip:.3f} × 10⁻³ keV per "
+                "ADC × ns (not drawn).")
     mc.caption(bottom, cap)
     ctx.save(fig, "energy_calibration")
     return True

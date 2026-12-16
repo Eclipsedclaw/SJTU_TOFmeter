@@ -122,7 +122,7 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (../../scripts/lyso_id_map.py)
 MIP_DIR = "simulation"          # setups/simulation/<setup>_lyso_mip.toml: the simulated muon peak, MeV (by

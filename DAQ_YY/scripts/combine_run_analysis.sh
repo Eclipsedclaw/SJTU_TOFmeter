@@ -20,7 +20,8 @@
 # L2/muons/partial_tracks.npz; made once and used again while what they are made from is unchanged: their key holds
 # the input files and the script's PARTIAL_VERSION, so a code change that alters them needs PARTIAL_VERSION raised,
 # or the partial files deleted; --force does not make them again), so their memory does not grow with the runs: step 5 needs ~0.5 GiB per million LYSO
-# records of the biggest file (pqrs_area.py 1.7.0 reads a run file by file; without the setup's crystal ID map: 0.25
+# records of the biggest file (pqrs_area.py 1.7.0 reads a run file by file; the biggest file is taken as a run's
+# records / (its files - 1), as every file but the last is full; without the setup's crystal ID map: 0.25
 # GiB per million records of all the runs together; the script estimates it
 # first). Step 5 sums the runs in the setup's frozen energy range (setups/frozen/<setup>.toml): if there is none
 # yet, the script freezes it first from the runs of this combination (pqrs_area.py --freeze; logged).
@@ -360,13 +361,13 @@ combined_state() {              # done | missing | unfinished | older N (N input
 }
 step5_gib() {                   # step 5's memory, counted in the runs' LYSO summaries (records, files): with the setup's
     local r f nomap=1           # crystal ID map pqrs_area.py (1.7.0) reads a run file by file, ~0.5 GiB per million
-    [ -n "$(idmap_of)" ] && nomap=0   # records of the biggest file (run 199: 3.8 million a file, 2.5 GiB peak; every
+    [ -n "$(idmap_of)" ] && nomap=0   # records of the biggest file (run 204: 4.0 million a file, 2.4 GiB peak; every
     for r in "${RUNS[@]}"; do   # run then uses the map, whatever older summaries say); without one, 0.25 GiB per million
         f=$(res "$r" LYSO/pqrs/summary.txt) || continue           # records of every run together (all in memory)
         awk '/^Run run[0-9]+.*: [0-9]+ file\(s\)/ { nf = $3 }
              /ch[0-9]+: +[0-9,]+ records/ { split($0, a, "records"); n = split(a[1], w, " "); gsub(",", "", w[n]); s += w[n] }
              END { printf "run %d %d\n", s, (nf > 0 ? nf : 1) }' "$f"
-    done | awk -v nomap="$nomap" '$1 == "run" { s += $2; if ($2 / $3 > m) m = $2 / $3 }
+    done | awk -v nomap="$nomap" '$1 == "run" { s += $2; b = $2 / ($3 > 1 ? $3 - 1 : 1); if (b > m) m = b }
                 END { printf "%.1f", 1.0 + (nomap ? s * 0.25 : m * 0.5) / 1e6 }'   # 1.0: Python + ROOT (fake runs: 0.98 GiB peak)
 }
 idmap_of() {                    # the setup's crystal ID map, as the runs' LYSO summaries name it; nothing without one

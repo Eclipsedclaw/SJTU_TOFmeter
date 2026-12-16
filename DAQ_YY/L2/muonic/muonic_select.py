@@ -131,7 +131,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -264,6 +264,8 @@ _PICK = False
 def read_entries(path, cols, entries):
     """{column: array} of the tree 'events' at the given entry numbers (sorted), read in one pass (RDataFrame)."""
     global _PICK
+    if mc.ROOT.IsImplicitMTEnabled():      # rdfentry_ is the tree's entry number only in a one-thread event loop
+        sys.exit("ERROR: read_entries needs ROOT's implicit multi-threading off (EnableImplicitMT changes rdfentry_)")
     if not _PICK:
         mc.ROOT.gInterpreter.Declare("""
 #include <algorithm>

@@ -29,7 +29,8 @@ Steps (for each run, and for all the given runs together when there are several)
      run: 18 files, ~66 million LYSO records, ~30 GB; before 1.7.0 all its records were in memory at once and the
      step was killed for want of memory). The events that a record of the next file could still join (those ending
      less than the window before the earliest time that file can bring) wait for it; every number, plot and event
-     is the same as when the whole run is read at once.
+     is the same as when the whole run is read at once. 1.7.1: a corner without records in some files no longer
+     holds the other corners' events back; the temporary tree of a killed run is removed at the next run.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
      The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
      corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
@@ -145,6 +146,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import argparse
 import datetime
+import glob
 import hashlib
 import json
 import math
@@ -167,7 +169,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -432,8 +434,8 @@ def lyso_channels(args, path):
             chans = [int(c) for c in args.channels.split(",")]
         except ValueError:
             sys.exit(f"ERROR: --channels takes four channel IDs separated by commas, not {args.channels!r}")
-        if len(chans) != 4:
-            sys.exit("ERROR: --channels needs four channel IDs: P, Q, R, S")
+        if len(chans) != 4 or len(set(chans)) != 4:
+            sys.exit("ERROR: --channels needs four different channel IDs: P, Q, R, S")
         return chans, "--channels"
     setup = mc.choose_setup(args.setup, path)
     det = getattr(setup, "detectors", {}).get("LYSO", {})
@@ -1855,14 +1857,15 @@ class TreeWriter:
 def stream_bound(meta, fi, edge):
     """The earliest time (ns) a record of the files after file fi can have: a channel's records come in time order,
     from file to file too (analyse_run checks it), and a record's time is at least its ttt x 2 ns minus the trigger
-    sample x 2 ns (t50 >= 0); less STREAM_MARGIN_NS. +inf after the last file."""
+    sample x 2 ns (t50 >= 0); less STREAM_MARGIN_NS. +inf after the last file. A channel without records in file fi
+    counts from its first record in its next file with records (1.7.1), so that it holds nothing back."""
     lo = math.inf
     later = range(fi + 1, len(meta.files))
     for c in meta.chans:
         nxt = [g for g in later if meta.counts[g][c]]
         if not nxt:                                   # no record of this channel any more
             continue
-        tt = edge[c]["ttt_last"] if edge[c] is not None else meta.first_ttt[nxt[0]][c]
+        tt = edge[c]["ttt_last"] if edge[c] is not None and meta.counts[fi][c] else meta.first_ttt[nxt[0]][c]
         lo = min(lo, tt * mc.NS_PER_TICK - meta.ref * mc.NS_PER_SAMPLE)
     return lo - STREAM_MARGIN_NS
 
@@ -1891,6 +1894,13 @@ def split_final(pool, chans, bound, window):
     return final, carry
 
 
+class Reader(ThreadPoolExecutor):
+    """analyse_run's reading threads: on an error or Ctrl-C the queued reads are dropped, not waited for."""
+    def __exit__(self, et, ev, tb):
+        self.shutdown(wait=et is None, cancel_futures=et is not None)
+        return False
+
+
 def analyse_run(folder, args, en_fixed, en_how, idm):
     """One run with the reference ID map: its plots, summary, lyso_events.root and the two partial files. The files
     are read one after the other (1.7.0): each file's records are measured (the next file is read meanwhile) and
@@ -1903,6 +1913,11 @@ def analyse_run(folder, args, en_fixed, en_how, idm):
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, "lyso_events.root")
     tmp = f"{path}.{os.getpid()}.writing"          # tree and info first, then the name: never half a file
+    for old in glob.glob(glob.escape(path) + ".*.writing"):    # left by a run that was killed (out of memory, ...)
+        pid = old[len(path) + 1:-len(".writing")]
+        if pid.isdigit() and not os.path.exists(f"/proc/{pid}"):
+            os.remove(old)
+            print(f"  removed {os.path.basename(old)}, left by an earlier run that was killed")
     pitch = crystal_pitch(args, meta)
     bar = Progress(f"Reading {meta.name}", sum(sum(n.values()) for n in meta.counts))
     lock = threading.Lock()
@@ -1916,7 +1931,7 @@ def analyse_run(folder, args, en_fixed, en_how, idm):
     writer = TreeWriter(tmp)
     futs = {}
     try:
-        with ThreadPoolExecutor(max_workers=READ_THREADS) as ex:
+        with Reader(max_workers=READ_THREADS) as ex:
             def submit(fi):
                 if fi < len(meta.files) and fi not in futs:
                     futs[fi] = [(c, ex.submit(measure_job, meta, args, (fi, meta.files[fi], c, sign, meta.counts[fi][c]),

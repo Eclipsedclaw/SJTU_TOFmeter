@@ -45,7 +45,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its record-by-record check of a .dat file against its ROOT file)
 
 ROOT = mc.ROOT
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 KEEP = {108, 133, 144, 182, 183, 186, 187}  # source and special runs: ROOT files kept (the user, 2026-12-17)
 RECORD = mc.FULL_ROOT_FILE                  # runNNNNN/full_root_removal.json
 RECENT_S = 600                              # a file changed less long ago is left (still written?)
@@ -121,6 +121,8 @@ def check_file(job):
             bad.append(f"channels differ: .dat only {sorted(dat_ch - set(trees))}, ROOT only "
                        f"{sorted(set(trees) - dat_ch)}")
         u16 = np.memmap(dat, dtype=np.uint16, mode="r") if records else None
+        dat_h = rr.dat_hashes(u16, H.offset, H.nsamps) if records else np.zeros(0, np.uint64)   # in file order: the
+                                                                                    # file read once, not per channel
         for chid in sorted(trees):
             if bad:
                 break
@@ -131,7 +133,7 @@ def check_file(job):
             elif not (np.array_equal(H.ttt[m], T["ttt"]) and np.array_equal(H.tbusy[m], T["tbusy"])
                       and np.array_equal(H.nsamps[m], T["nsamps"])):
                 bad.append(f"ch{chid}: time stamps, busy counters or lengths differ")
-            elif not np.array_equal(rr.dat_hashes(u16, H.offset[m], H.nsamps[m]), T["h"]):
+            elif not np.array_equal(dat_h[m], T["h"]):
                 bad.append(f"ch{chid}: samples differ")
         del u16
     except Exception as e:                          # noqa: BLE001  (reported; the ROOT file stays)

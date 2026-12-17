@@ -71,7 +71,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -421,6 +421,8 @@ def reduce_one(run, keep_full):
             H = index_dat(dat)
             u16 = np.memmap(dat, dtype=np.uint16, mode="r")
             dat_ch = set(np.unique(H.chid).tolist())
+            dat_h = dat_hashes(u16, H.offset, H.nsamps)  # every record's checksum in file order: the file read once
+                                                          # (per channel, it was read again for each: 1.1.1)
             if dat_ch != set(trees):
                 bad.append(f"channels differ: .dat {sorted(dat_ch - set(trees))} ROOT {sorted(set(trees) - dat_ch)}")
         out = os.path.join(R.reduced, os.path.basename(root))
@@ -437,7 +439,7 @@ def reduce_one(run, keep_full):
                 elif not (np.array_equal(H.ttt[m], T["ttt"]) and np.array_equal(H.tbusy[m], T["tbusy"])
                           and np.array_equal(H.nsamps[m], T["nsamps"])):
                     bad.append(f"ch{chid}: time stamps, busy counters or lengths differ")
-                elif not np.array_equal(dat_hashes(u16, H.offset[m], H.nsamps[m]), T["h"]):
+                elif not np.array_equal(dat_h[m], T["h"]):
                     bad.append(f"ch{chid}: samples differ")
             st = stats.setdefault(chid, {"records": 0, "kept": 0, "ttt_first": None})
             if n:

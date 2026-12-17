@@ -25,6 +25,10 @@ Selection, with L2 muonic's flags:
     crystal           the four-corner events' crystal (L2 muonic: the setup's ID map on pqrs_area.py's flood map,
                       positions from the corner heights since pqrs_area.py 1.6.0), counted per crystal
 Expected by chance: L2's LYSO event rate x the prompt window x the candidates (Lu-176 in the crystals).
+Bottom TOF veto (0.12.0, the user 2026-12-17): the final LYSO spectra (stop_spectrum, stop_spectrum_xray,
+stop_spectrum_logx) show only the candidates without any hit in the bottom layer (L2's 'vetoed' = 1: a muon that
+stops in the block does not reach it; in the al_60d simulation 0.4 % of the Al X-ray events have a bottom hit), and
+their chance expectation counts those candidates only. The summary, stop_crystals and stop_lyso_events.csv keep all.
 
 Energy (since 0.9.0, the user's choice 2026-12-15): the spectra use the Lu-176 scale of L3 lyso_energy, E = k x s
 through 0 with k from the panel's own Lu-176 spectrum fitted with Geant4's Lu-176 decays at 150-1000 keV, nearest the
@@ -77,7 +81,8 @@ folder given: the L3/muonic_xray beside its L2; or --out):
                                          fitted to its Lu-176 humps (shoulder and peak), and Lu-176's onsets 290,
                                          395, 597 keV (307 keV gamma escaped, 202 keV escaped, all three kept)
                                          placed with the Lu-176 scale, with a 307 keV bracket
-        stop_spectrum                    the four-corner prompt LYSO events of the candidates
+        stop_spectrum                    the four-corner prompt LYSO events of the candidates (this and the next
+                                         two: only candidates without a bottom hit, the bottom TOF veto, 0.12.0)
         stop_spectrum_xray               every prompt LYSO event of the candidates with a charge, four corners or
                                          not, as a line (the four-corner ones also on their own), at 20-500 keV in
                                          5 keV bins (the simulation's spectra's range), the muonic Al lines marked
@@ -124,7 +129,7 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (pqrs_area.py --build-id-map)
 NPIX = 20                       # crystals per side of the LYSO panel
@@ -294,7 +299,8 @@ def read_sums(info):
     """The panel's sum spectra (s = P + Q + R + S of every complete event) of the runs, added run after run from
     each run's LYSO/pqrs/partial_events.npz (pqrs_area.py; only the sum spectra read: flat memory): (Namespace, "")
     or (None, why). Runs without the file are left out (L.missing); a file older than its run's lyso_events.root is
-    used but named (L.stale: step 5 makes it again)."""
+    used but named (L.stale: step 5 makes it again), except in a reduced run (../../scripts/reduce_run.py: its
+    lyso_events.root is shrunk, its partial stays the one of the full data)."""
     L, missing, stale = None, [], []
     for run in info.get("runs") or []:
         folder = mc.current_path(run)
@@ -310,7 +316,7 @@ def read_sums(info):
         except (OSError, ValueError, KeyError, TypeError) as err:
             return None, f"{path} cannot be read ({err})"
         events = os.path.join(os.path.dirname(path), "lyso_events.root")
-        if os.path.isfile(events):
+        if os.path.isfile(events) and mc.reduction_of(folder) is None:   # reduced run: shrunk file, partial of the full
             st = os.stat(events)
             if key.get("events_file") != [os.path.basename(events), int(st.st_size), int(st.st_mtime_ns)]:
                 stale.append(name)
@@ -441,6 +447,8 @@ def numbers(T, info):
     S.rate = float(rate) if rate is not None else float("nan")
     width = (S.window[1] - S.window[0]) if S.window else float("nan")
     S.chance = int(S.stop.sum()) * S.rate * width * 1e-9
+    S.veto = S.stop & S.no_bottom               # the final spectra's candidates: the bottom TOF veto (0.12.0)
+    S.chance_veto = int(S.veto.sum()) * S.rate * width * 1e-9
     return S
 
 
@@ -825,7 +833,7 @@ def plot_logx(ctx, q_all, q4, E, cap):
     ax.set_ylabel(f"events per bin ({LOGX_PER_DECADE} bins per decade)")
     ax.legend(loc="upper right", fontsize=7, frameon=True, facecolor=mc.SURFACE, edgecolor="none", framealpha=1.0)
     mc.title(ax, f"LYSO {'energy' if E.ok else 'signal'} of the candidates, log scale: X-ray range and muon peak",
-             "prompt events with a charge (black), with four corners (blue)"
+             "prompt events with a charge (black), with four corners (blue), no bottom hit"
              + ("; dotted: muonic Al lines" if E.ok else ""))
     n_low = int((vals < lo).sum())
     width = 10.0 ** (1.0 / LOGX_PER_DECADE) - 1.0
@@ -904,9 +912,13 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
             ("    the line has a path in the Al block (into): candidates", S.n_into),
             (f"      of them no hit at all in the {bot} layer (not a cut since 0.8.0)", int(S.no_bottom.sum())),
             ("      with a prompt LYSO event", int(S.prompt.sum())),
-            (f"        of them no hit at all in the {bot} layer", int((S.prompt & S.no_bottom).sum())),
-            ("        all four corners: plot stop_spectrum", int(S.four.sum())),
-            ("        corners missing or bad (the black lines of stop_spectrum_xray, _logx)", int(S.part.sum()))]
+            (f"        of them no hit at all in the {bot} layer (the spectra's bottom TOF veto)",
+             int((S.prompt & S.no_bottom).sum())),
+            ("          all four corners: plot stop_spectrum", int((S.four & S.no_bottom).sum())),
+            ("          corners missing or bad (the black lines of stop_spectrum_xray, _logx)",
+             int((S.part & S.no_bottom).sum())),
+            ("        all four corners, with or without a bottom hit", int(S.four.sum())),
+            ("        corners missing or bad, with or without a bottom hit", int(S.part.sum()))]
     for text, n in flow:
         say(f"  {text:78s} {n:7d}")
     kinds = {}
@@ -930,7 +942,8 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
         f"event: {S.n_core_live} of {S.n_core}" + (f" ({100 * S.live:.1f} %)" if np.isfinite(S.live) else ""))
     if np.isfinite(S.chance):
         say(f"  expected by chance (Lu-176): {S.rate:,.0f} LYSO events/s x {S.window[1] - S.window[0]:.1f} ns x "
-            f"{int(S.stop.sum())} candidates = {S.chance:.3f} events")
+            f"{int(S.stop.sum())} candidates = {S.chance:.3f} events; among the {int(S.veto.sum())} without a bottom "
+            f"hit (the spectra): {S.chance_veto:.3f}")
     say("")
     (L, why_sums), (lu, why_lu) = sums, lus
     say("Energy scale of the spectra: " + {"lu176": "the Lu-176 scale of L3 lyso_energy, E = k x s through 0",
@@ -1135,20 +1148,22 @@ def main():
     if E.ok and sums[0] is not None:
         plot_sum(ctx, sums[0], E, lus[0], humps)
     n_stop, n_prompt = int(S.stop.sum()), int(S.prompt.sum())
-    q4, qp = T["lyso_q"][S.four], T["lyso_q"][S.part_q]
+    n_veto, n_prompt_veto = int(S.veto.sum()), int((S.prompt & S.no_bottom).sum())
+    q4, qp = T["lyso_q"][S.four & S.no_bottom], T["lyso_q"][S.part_q & S.no_bottom]     # the bottom TOF veto
     bins, step = bins_for(np.concatenate([q4, qp]), E)
     live = f"{100 * S.live:.1f} %" if np.isfinite(S.live) else "?"
-    chance = f"{S.chance:.3f}" if np.isfinite(S.chance) else "?"
-    base = (f"{n_stop} candidates (L2 muonic: one particle in the top and the middle layer, the line through them "
-            f"into the Al block and onto the bottom layer; with or without a bottom hit, {int(S.no_bottom.sum())} "
-            f"without), {n_prompt} with a prompt LYSO event, {int((S.prompt & S.no_bottom).sum())} of them without a "
-            "bottom hit "
-            f"(board 8 was live for {live} of the muons crossing the panel). Expected by chance (Lu-176): {chance} "
-            "events.")
+    chance = f"{S.chance_veto:.3f}" if np.isfinite(S.chance_veto) else "?"
+    base = (f"Bottom TOF veto: only candidates without any hit in the bottom layer (a muon that stops in the block "
+            f"does not reach it). {n_stop} candidates (L2 muonic: one particle in the top and the middle layer, the "
+            f"line through them into the Al block and onto the bottom layer), {n_veto} of them without a bottom hit; "
+            f"{n_prompt} with a prompt LYSO event, {n_prompt_veto} of them without a bottom hit: these are shown "
+            f"(board 8 was live for {live} of the muons crossing the panel). Expected by chance (Lu-176) among the "
+            f"{n_veto} candidates without a bottom hit: {chance} events.")
     scale = " " + scale_text(E)
     word, times = ("energy", "k × ") if E.ok else ("signal", "")
     spectrum(ctx, q4, bins, step, E, "stop_spectrum", "LYSO spectrum of the candidates (tracks into the Al block)",
-             f"prompt LYSO events with all four corners: {'E = k × (P + Q + R + S)' if E.ok else 's = P + Q + R + S'}",
+             f"prompt LYSO events with all four corners, no bottom hit: "
+             f"{'E = k × (P + Q + R + S)' if E.ok else 's = P + Q + R + S'}",
              f"four-corner events: {len(q4)}", base + scale)
     if E.ok:                                    # the muonic X-ray range, as the simulation's spectra
         lo, hi, width = XRAY_VIEW
@@ -1157,7 +1172,8 @@ def main():
         lu = lus[0]
         spectrum(ctx, np.concatenate([q4, qp]), np.arange(lo, hi + 0.5 * width, width), width, E, "stop_spectrum_xray",
                  f"LYSO energy of the candidates, {lo:.0f}–{hi:.0f} keV: the muonic X-ray range",
-                 "prompt events with a charge (black), with four corners (blue); dotted: muonic Al lines",
+                 "prompt events with a charge (black), with four corners (blue), no bottom hit; dotted: muonic Al "
+                 "lines",
                  f"prompt events with a charge: {n_in}",
                  base + f" This view: {lo:.0f}–{hi:.0f} keV in bins of {width:g} keV, the range of the simulation's "
                  f"spectra: {n_in} prompt events, {n4_in} of them with four corners; {int((e_all < lo).sum())} below "

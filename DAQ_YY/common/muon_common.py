@@ -733,7 +733,10 @@ def run_files(path, only=None):
         layout = "run folder"
         stems = {os.path.splitext(os.path.basename(f))[0] for sub in ("root", "dat")
                  for f in glob.glob(os.path.join(folder, sub, "run*_file*.*")) if run_key(f)}
-        numbers = {run_key(s)[0] for s in stems}
+        empty = lambda s: (os.path.isfile(os.path.join(folder, "dat", s + ".dat")) and      # noqa: E731
+                           not os.path.getsize(os.path.join(folder, "dat", s + ".dat")))
+        stems = {s for s in stems if os.path.isfile(os.path.join(folder, "root", s + ".root")) or not empty(s)}
+        numbers = {run_key(s)[0] for s in stems}    # (an empty .dat: no record, so no ROOT file, not "missing")
         if not os.path.isdir(p) and run_key(p):           # a file: its own run, should others lie there too
             stems = {s for s in stems if run_key(s)[0] == run_key(p)[0]}
         elif len(numbers) > 1:
@@ -818,6 +821,45 @@ def refuse_reduced(path, what):
         sys.exit(f"ERROR: {os.path.dirname(rec['path'])} is reduced ({REDUCTION_FILE}, {rec.get('created', '?')}): "
                  f"its raw files keep only the TOF events with a two-end hit and the LYSO records near them, so {what} "
                  "would differ from the results made from the full data, which stay as they are")
+
+
+DIRECT_FILE = "direct_run.json"     # in a run folder that ../scripts/direct_run.py analyses from its .dat files
+
+
+def direct_of(path):
+    """The record of the direct pass (runNNNNN/direct_run.json, ../scripts/direct_run.py) of the run that `path`
+    belongs to, or None. Until the run is reduced, its root/ holds only the TOF channels (for L0): the LYSO
+    analysis (pqrs_area.py) reads the LYSO records from the .dat files, and the record holds the records of every
+    channel per file (L0 counts the LYSO ones without measuring them, as in a full ROOT file)."""
+    p = os.path.realpath(os.path.expanduser(path))
+    run = run_folder_of(p if os.path.isdir(p) else os.path.dirname(p))
+    f = os.path.join(run, DIRECT_FILE) if run else ""
+    if not run or not os.path.isfile(f):
+        return None
+    try:
+        with open(f, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        rec = {}
+    rec["path"] = f
+    return rec
+
+
+def direct_skipped(files):
+    """{channel: records} of the channels that the direct pass left out of these ROOT files (the LYSO board's), summed
+    over the files (only channels with records: a full file has a tree only for those); {} for files of a full
+    conversion, None when the record lacks one of the files."""
+    rec = direct_of(files[0]) if files else None
+    if rec is None or not rec.get("skipped_channels"):
+        return {}
+    out = {int(c): 0 for c in rec["skipped_channels"]}
+    for path in files:
+        f = (rec.get("files") or {}).get(os.path.splitext(os.path.basename(path))[0])
+        if f is None:
+            return None
+        for c in out:
+            out[c] += int((f.get("channels") or {}).get(str(c), [0])[0])
+    return {c: n for c, n in out.items() if n}
 
 
 def channel_chains(files):
@@ -1288,7 +1330,8 @@ def setup_of(folder, explicit=None):
     for name in (L0_FILE, L1_FILE, TRACKS_FILE, os.path.join(WORK_DIR, PULSES_FILE), PULSES_FILE):
         if os.path.isfile(os.path.join(folder, name)):
             rec = read_info(os.path.join(folder, name)).get("setup", {})
-            break
+            if rec:                     # (a file of a killed step, written before its info, names none: the next)
+                break
     else:
         if not os.path.isfile(sums):
             sys.exit(f"ERROR: no analysis file in {folder} names its setup; give one with --setup")

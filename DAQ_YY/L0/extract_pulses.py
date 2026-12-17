@@ -520,8 +520,12 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         report(f"              the time is where the fitted edge reaches {frac:.0%} of the fitted height")
     else:
         report(f"Pulse time  : {frac:.0%} crossing between two samples (timing = \"cfd\")")
+    skipped = mc.direct_skipped(files)  # the LYSO board's channels, left out of the files by scripts/direct_run.py
+    if skipped is None:
+        report("WARNING     : direct_run.json lacks some of these files: the LYSO records are not counted")
+        skipped = {}
     missing = sorted(set(setup.channels) - set(trees))
-    unmapped = sorted(set(trees) - set(setup.channels))
+    unmapped = sorted((set(trees) | set(skipped)) - set(setup.channels))
     if missing:
         report(f"WARNING     : in the setup but not in the file: " +
                ", ".join(f"ch{c} ({setup.channel_label(c)})" for c in missing))
@@ -529,6 +533,9 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
     if unmapped:                        # e.g. the LYSO corners (setup [[detectors]]): counted, not measured here
         det = {c: f"{name} {ro}" for name, m in getattr(setup, "detectors", {}).items() for ro, c in m.items()}
         for c in unmapped:
+            if c not in trees:          # counted in the .dat by the direct pass
+                unmapped_records[c] = skipped[c]
+                continue
             t = trees.pop(c)
             unmapped_records[c] = int(t.GetEntries())
             t.Reset()

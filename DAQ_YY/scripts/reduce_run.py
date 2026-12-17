@@ -33,6 +33,8 @@ notes the files done: a run stopped half-way goes on at the next call, without t
 after the last file the entry map and the shrunk lyso_events.root under other names, reduction.json, then root/ <-
 root_reduced/ and the shrunk lyso_events.root in place (its time stamp kept, so the combine does not redo the steps
 that read it: their results of the full data stay); the full .root files go last.
+A run that direct_run.py analyses from its .dat files (direct_run.json; its root/ holds the TOF channels only) is
+reduced by that script, with these rules: this one refuses it.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 reduce_run.py 109                  # one run (numbers, ranges, comma lists or run folders)
@@ -67,7 +69,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -273,10 +275,14 @@ def conditions(R, keep_full):
     bad = []
     if mc.reduction_of(R.run) is not None:
         return ["already reduced (" + mc.REDUCTION_FILE + ")"], [], {}
+    if mc.direct_of(R.run) is not None:          # its root/: the TOF channels only, the LYSO records in the .dat files
+        return [f"a direct pass started ({mc.DIRECT_FILE}; root/ holds the TOF channels only): go on with "
+                "direct_run.py"], [], {}
     prog = read_progress(R)
     done = prog.get("files", {})
     roots = sorted(glob.glob(os.path.join(R.root, "*.root")))
-    dats = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(R.dat, "*.dat"))}
+    dats = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(R.dat, "*.dat"))
+            if os.path.getsize(p)}            # an empty .dat (no record) gets no ROOT file from the DAQ either
     pairs = []
     for r in roots:
         stem = os.path.basename(r)[:-5]
@@ -285,7 +291,8 @@ def conditions(R, keep_full):
             bad.append(f"{os.path.basename(r)} has no .dat file (and was not checked before)")
         pairs.append((d or os.path.join(R.dat, stem + ".dat"), r))
     if dats:
-        bad.append(f"{len(dats)} .dat file(s) without a .root file (still converting?): " + ", ".join(sorted(dats)[:3]))
+        bad.append(f"{len(dats)} .dat file(s) without a .root file (still converting? a run without ROOT files: "
+                   "direct_run.py): " + ", ".join(sorted(dats)[:3]))
     if not roots:
         bad.append("no .root file")
     other = sorted(set(os.listdir(R.root)) - {os.path.basename(r) for r in roots}) if os.path.isdir(R.root) else []
@@ -381,6 +388,10 @@ def reduce_one(run, keep_full):
           f"{l0info['tof_records_kept']:,} of {l0info['tof_pulses']:,} TOF records in them; LYSO board {lyso_board}",
           flush=True)
     os.makedirs(R.reduced, exist_ok=True)
+    if not keep_full:                 # left by a --keep-full test: the swap would move them into root/
+        for p in ("lyso_events.root", mc.REDUCTION_FILE, mc.REDUCTION_ENTRIES):
+            if os.path.isfile(os.path.join(R.reduced, p)):
+                os.remove(os.path.join(R.reduced, p))
     offset, stats, checks, problems = {}, {}, [], []
     kept_entries = {}
     for i, (dat, root) in enumerate(pairs):

@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""
+direct_run.py  -  a run of the LYSO + TOF setup analysed straight from its .dat files and kept reduced, without the
+full ROOT conversion (Web9694DAQ no longer converts by default since 1.0.34)
+
+The DAQ's .dat -> .root conversion (raw2root_new), the per-run steps that read the raw data, and reduce_run.py, done
+from the .dat files with the same results:
+  1 convert  root/<name>.root of each .dat file with the TOF channels only (every board but the LYSO's): all their
+             records, with raw2root_new's branches (computed here as there, record by record: ttt, tbusy, nsamps,
+             x_numb, chdata, t2prev, xmin, xmax, rms, baseline, area) and its bw_vs_time graphs, for L0.
+             direct_run.json keeps per file and channel the records and the first and last ttt and tbusy.
+  2 L0       L0/run_l0.py <run> --keep-work (it counts the LYSO records from direct_run.json, as from full files)
+  3 LYSO     scripts/pqrs_area.py <run> (it reads the LYSO records from the .dat files, with the same code)
+  4 Lu-176   L3/lyso_energy/lyso_energy.py <run> --partials-only (the run's histograms of the full data)
+  5 reduce   reduce_run.py's rules: per .dat file its reduced ROOT file (the TOF records of the L0 events with a
+             two-end hit and the LYSO records within -10 .. +20 us of them; the same trees, branches and values as
+             reduce_run.py takes from a full ROOT file), read back and compared with the records taken from the .dat
+             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted (the user's rule); at
+             the end reduction_entries.npz, the shrunk lyso_events.root, reduction.json and root/ <- root_reduced/.
+Afterwards the run is a reduced run, as if reduce_run.py had reduced it: L1 and the later steps run as usual.
+single_run_analysis.sh and combine_run_analysis.sh call this script for a run with .dat files and no ROOT files (once
+its recording is over), and for a direct pass that stopped. Each step is done once: a stopped run goes on where it
+stopped (a step whose results are there and fit is not done again).
+
+A run to keep whole (a source run, ...): --full converts every channel as raw2root_new does (the .dat files stay, no
+analysis); the run is then analysed like a run the DAQ converted. (Or switch the conversion on in the DAQ first.)
+
+Usage (ROOT's environment, /usr/bin/python3):
+    python3 direct_run.py 208                 # one run (numbers, ranges, comma lists or run folders)
+    python3 direct_run.py 208-210 --check     # what is done and what is not; nothing written
+    python3 direct_run.py 208 --full          # every channel converted as by raw2root_new; the .dat files stay
+    python3 direct_run.py 208 --keep-dat      # a test: every step, but the reduced files, the entry map, the shrunk
+                                              # lyso_events.root and reduction.json go to root_reduced/ and nothing
+                                              # is deleted (root/ keeps the TOF-only files)
+Several runs go one after the other (a run that fails is reported, the next one goes on; exit code 1 if any failed).
+Memory: as the steps (L0 ~1.5 GiB, LYSO ~2.5 GiB); this script ~0.2 GiB. Time: the .dat files are read three times
+(convert, LYSO, reduce), ~20 s per 2 GB file each over the 1 Gbit/s NFS link, plus L0 (~2 min).
+"""
+
+import os
+
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import argparse
+import fcntl
+import glob
+import json
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DAQ = os.path.normpath(os.path.join(HERE, os.pardir))
+sys.path.insert(0, os.path.join(DAQ, "common"))
+sys.path.insert(0, HERE)
+import muon_common as mc  # noqa: E402
+import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
+
+ROOT = mc.ROOT
+VERSION = "1.0.0"
+COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
+MEM_STOP = 85                   # % of the memory in use: no step is started
+RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
+LOCKED_ENV = "DAQYY_RUN_LOCKED"  # set by single_run_analysis.sh / combine_run_analysis.sh, which hold the run's lock
+KEPT_SUFFIX = ".kept.npz"       # root_reduced/.<name>.kept.npz: what a reduced file keeps (a stopped run goes on)
+
+ROOT.gInterpreter.Declare(r"""
+#pragma cling optimize(2)
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+#include <TFile.h>
+#include <TGraph.h>
+#include <TString.h>
+#include <TTree.h>
+namespace direct_run {
+// raw2root_new's helpers as they are there (ad9694daqtrigchain/src/raw2root_new.cpp)
+float get_baseline(uint16_t data[], int num) {
+    double sum{0};
+    float baseline{0};
+    for (int i = 0; i < num; i++) {
+        sum += data[i];
+    }
+    baseline = (sum / num);
+    return baseline;
+}
+int get_min_xnumb(uint16_t data[], int xmin, int xmax, uint32_t &kmax) {
+    uint16_t ymin = 16383;
+    int xmb = xmin;
+    uint16_t ymax = 0;
+    for (int x = xmin; x <= xmax; x++) {
+        if (data[x] < ymin) {
+            ymin = data[x];
+            xmb = x;
+        }
+        if (data[x] > ymax) {
+            ymax = data[x];
+            kmax = x;
+        }
+    }
+    return xmb;
+}
+// TMath::RMS(n, a) of ROOT 6.32 (the mean first, then the squares over n - 1); each product its own statement, so no
+// fused multiply-add changes the last bits (raw2root_new is built without them)
+double rms_of(const uint16_t* a, int n) {
+    double sum = 0, sumw = 0;
+    for (int i = 0; i < n; ++i) { sum += a[i]; sumw += 1; }
+    const double mean = sum / sumw;
+    double tot = 0, m = 0;
+    for (int i = 0; i < n; ++i) {
+        const double x = double(a[i]);
+        const double dx = x - mean;
+        const double sq = dx * dx;
+        tot += sq;
+        m += 1;
+    }
+    return (m > 1) ? std::sqrt(tot / (m - 1)) : 0.0;
+}
+// Which records of a channel go into the ROOT file: 0 none (no tree), 1 every one, 2 the listed entries (0-based per
+// channel in this file), 3 those within [lo, hi] ns after some time of `times` (ttt x 2 ns - t; reduce_run.py's rule).
+struct Rules {
+  int fallback = 1;                                   // a channel without a rule of its own or of its board
+  std::map<int, int> chan, board;
+  std::map<int, std::vector<Long64_t>> entries;
+  std::vector<Long64_t> times;
+  Long64_t lo = 0, hi = 0;
+  void set_chan(int c, int r) { chan[c] = r; }
+  void set_board(int b, int r) { board[b] = r; }
+  void set_entries(int c, const void* p, size_t n) {  // p: numpy int64, sorted
+    auto q = static_cast<const Long64_t*>(p); entries[c].assign(q, q + n); }
+  void set_times(const void* p, size_t n, Long64_t l, Long64_t h) {
+    auto q = static_cast<const Long64_t*>(p); times.assign(q, q + n); lo = l; hi = h; }
+  int rule_of(int id) const {
+    auto c = chan.find(id);
+    if (c != chan.end()) return c->second;
+    auto b = board.find((id - 10000) / 10);
+    return b != board.end() ? b->second : fallback;
+  }
+  bool near(ULong64_t ttt) const {
+    const Long64_t t = (Long64_t)ttt * 2;
+    auto it = std::lower_bound(times.begin(), times.end(), t - hi);
+    return it != times.end() && *it <= t - lo;
+  }
+};
+struct Out {
+  std::string damaged;                                // why the reading stopped before the file's end ("": it did not)
+  ULong64_t records = 0, kept = 0;
+  std::vector<int> chans;                             // in the order they came first
+  std::vector<int> rule;
+  std::vector<ULong64_t> n, nkept, ttt_first, tbusy_first, ttt_last, tbusy_last;
+  std::vector<ULong64_t> s_hash, s_ttt, s_tbusy;      // per channel over EVERY record (wrapping sums): two readings
+  std::vector<int> k_chan;                            // the kept records in file order: channel, entry, ttt, tbusy,
+  std::vector<Long64_t> k_entry;                      // nsamps and reduce_run::read's checksum of the samples
+  std::vector<ULong64_t> k_ttt, k_tbusy, k_hash;
+  std::vector<UInt_t> k_ns;
+};
+// raw2root_new record by record (the same reading, stops and values; every record counts for the graphs, t2prev and
+// the buffer that short records leave stale), but only the records the rules keep are filled into the trees.
+// raw_order: the graphs first and then the trees in the order they came (raw2root_new); else the trees by channel and
+// then the graphs (reduce_run.py's reduced files).
+bool convert(const char* dat, const char* root, int comp, const Rules& rules, bool raw_order, Out& out)
+{
+  FILE* fp = std::fopen(dat, "rb");
+  if (!fp) { out.damaged = "cannot open the .dat file"; return false; }
+  std::vector<char> io(1 << 24);
+  std::setvbuf(fp, io.data(), _IOFBF, io.size());
+  std::fseek(fp, 0, SEEK_END);
+  const uint64_t fsize = std::ftell(fp);
+  std::fseek(fp, 0, SEEK_SET);
+  static std::vector<uint32_t> x_numb;
+  if (x_numb.empty()) { x_numb.resize(10000000); for (uint32_t i = 0; i < x_numb.size(); ++i) x_numb[i] = i; }
+  std::vector<uint16_t> buffer(8388607, 0);          // raw2root_new's buffer, as fresh as in its own process
+  std::unique_ptr<TFile> f(TFile::Open(root, "RECREATE", "", comp));
+  if (!f || f->IsZombie()) { std::fclose(fp); out.damaged = "cannot write the ROOT file"; return false; }
+  unsigned int size = 0, id = 0;
+  ULong64_t ttt = 0, tbusy = 0;
+  uint32_t nsamps = 0, xmin = 0, xmax = 0;
+  float baseline = 0, rms = 0;
+  double t2prev = 0, area = 0;
+  std::map<int, uint64_t> ttt_raw;
+  std::map<int, double> time_bw;
+  std::map<int, double> ch_time_bw[8];
+  std::map<int, TTree*> trees;
+  std::vector<TTree*> made;
+  std::map<int, size_t> slot;
+  uint64_t tot2 = 0;
+  while (true) {
+    uint32_t header = 0;
+    if (std::fread(&header, 4, 1, fp) != 1) break;
+    const int protocol = header >> 24;
+    const uint32_t evtsize = header & 0xFFFFFF;
+    if (protocol != 0xb1 && protocol != 0xb2) { out.damaged = Form("bad protocol 0x%x at byte %llu", protocol,
+                                                                     (unsigned long long)tot2); break; }
+    if (evtsize < 24) { out.damaged = Form("record length %u at byte %llu", evtsize, (unsigned long long)tot2); break; }
+    size = evtsize - 24;
+    tot2 += 24 + (uint64_t)size;
+    if (tot2 > fsize) break;                          // the last record is not complete
+    if (std::fread(&id, 4, 1, fp) != 1 || std::fread(&ttt, 8, 1, fp) != 1 || std::fread(&tbusy, 8, 1, fp) != 1 ||
+        std::fread(buffer.data(), 1, size, fp) != size) { out.damaged = "read error"; break; }
+    const int board = (id - 10000) / 10;
+    const int chn = (id - 10000) - (board * 10);
+    if (!(chn >= 0 && chn <= 7)) { out.damaged = Form("unexpected channel id %u", id); break; }
+    auto sl = slot.find(id);
+    if (sl == slot.end()) {
+      sl = slot.emplace(id, out.chans.size()).first;
+      out.chans.push_back(id);
+      out.rule.push_back(rules.rule_of(id));
+      for (auto v : {&out.n, &out.nkept, &out.ttt_first, &out.tbusy_first, &out.ttt_last, &out.tbusy_last,
+                     &out.s_hash, &out.s_ttt, &out.s_tbusy})
+        v->push_back(0);
+      if (out.rule.back() != 0) {
+        f->cd();
+        TTree* t = new TTree(Form("ch%d", id), "");
+        t->Branch("ttt", &ttt, "ttt/l");
+        t->Branch("tbusy", &tbusy, "tbusy/l");
+        t->Branch("nsamps", &nsamps, "nsamps/i");
+        t->Branch("x_numb", x_numb.data(), "x_numb[nsamps]/i");
+        t->Branch("chdata", buffer.data(), "chdata[nsamps]/s");
+        t->Branch("t2prev", &t2prev, "t2prev/D");
+        t->Branch("xmin", &xmin, "xmin/i");
+        t->Branch("xmax", &xmax, "xmax/i");
+        t->Branch("rms", &rms, "rms/F");
+        t->Branch("baseline", &baseline, "baseline/F");
+        t->Branch("area", &area, "area/D");
+        trees[id] = t;
+        made.push_back(t);
+      }
+    }
+    const size_t s = sl->second;
+    const int nsec = int(ttt * 2E-9);
+    time_bw[nsec] += evtsize * 1.0 / (1024 * 1024);
+    ch_time_bw[chn][nsec] += evtsize * 1.0 / (1024 * 1024);
+    nsamps = size / 2;
+    rms = rms_of(buffer.data(), 20);
+    baseline = get_baseline(buffer.data(), 20);
+    t2prev = (ttt - ttt_raw[id]) * 2E-9;
+    area = 0;
+    for (int x = 35; x <= 100; x++) {
+      area += (baseline - buffer[x]);
+    }
+    ttt_raw[id] = ttt;
+    xmin = get_min_xnumb(buffer.data(), 10, nsamps - 10, xmax);
+    const Long64_t entry = out.n[s];
+    bool keep = false;
+    switch (out.rule[s]) {
+      case 1: keep = true; break;
+      case 2: { auto e = rules.entries.find(id);
+                keep = e != rules.entries.end() && std::binary_search(e->second.begin(), e->second.end(), entry); }
+              break;
+      case 3: keep = rules.near(ttt); break;
+    }
+    ULong64_t h = 0;                                  // reduce_run::read's checksum of the samples
+    for (UInt_t k = 0; k < nsamps; ++k)
+      h += (ULong64_t(buffer[k]) + 1ULL) * ((ULong64_t(k) + 1ULL) * 0x9E3779B97F4A7C15ULL);
+    out.s_hash[s] += h; out.s_ttt[s] += ttt; out.s_tbusy[s] += tbusy;
+    if (out.n[s] == 0) { out.ttt_first[s] = ttt; out.tbusy_first[s] = tbusy; }
+    out.ttt_last[s] = ttt; out.tbusy_last[s] = tbusy;
+    ++out.n[s];
+    ++out.records;
+    if (keep) {
+      trees[id]->Fill();
+      ++out.nkept[s];
+      ++out.kept;
+      out.k_chan.push_back(id); out.k_entry.push_back(entry); out.k_ttt.push_back(ttt);
+      out.k_tbusy.push_back(tbusy); out.k_hash.push_back(h); out.k_ns.push_back(nsamps);
+    }
+    if (tot2 >= fsize) break;
+  }
+  std::fclose(fp);
+  f->cd();
+  auto graph = [](const std::map<int, double>& m, const char* name) {
+    std::vector<double> x, y;
+    for (auto& kv : m) { x.push_back(kv.first); y.push_back(kv.second); }
+    TGraph g(x.size(), x.empty() ? nullptr : x.data(), y.empty() ? nullptr : y.data());
+    g.Write(name);
+  };
+  auto graphs = [&]() {
+    graph(time_bw, "bw_vs_time");
+    for (int j = 0; j < 8; ++j) graph(ch_time_bw[j], Form("bw_vs_time_ch%d", j));
+  };
+  if (raw_order) {
+    graphs();
+    for (TTree* t : made) t->Write();
+  } else {
+    for (auto& kv : trees) kv.second->Write();
+    graphs();
+  }
+  const bool werr = f->TestBit(TFile::kWriteError);
+  f->Close();
+  if (werr) { out.damaged = "error writing the ROOT file (disk full?)"; return false; }
+  return true;
+}
+}
+""")
+
+
+class Stop(Exception):
+    """A step that cannot be done now (its reason): the run stops, the files stay as they are."""
+
+
+# ---- small things ----
+
+def file_id(path):
+    st = os.stat(path)
+    return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
+
+
+def memory():
+    v = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, rest = line.split(":", 1)
+            v[k] = int(rest.split()[0])
+    used = 100.0 * (v["MemTotal"] - v["MemAvailable"]) / v["MemTotal"]
+    return used, (f"mem_used={used:.0f}% avail={v['MemAvailable'] / 2 ** 20:.1f}GiB "
+                  f"swap_used={(v['SwapTotal'] - v['SwapFree']) / 1024:.0f}MiB")
+
+
+def memory_ok(what):
+    used, text = memory()
+    if used >= MEM_STOP:
+        print(f"STOP before {what}: {text} ({MEM_STOP} % or more in use). The 5 biggest memory users:", flush=True)
+        subprocess.run("ps -eo user,pid,rss,etime,comm --sort=-rss | head -n 6", shell=True)
+        return False
+    return True
+
+
+def dat_files(R):
+    """The run's .dat files in file order: {name: path}."""
+    found = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(R.dat, "*.dat"))
+             if mc.run_key(p) and os.path.getsize(p)}         # an empty .dat: no ROOT file, as from the DAQ
+    return dict(sorted(found.items(), key=lambda kv: mc.run_key(kv[0])[1]))
+
+
+def root_files(R):
+    return sorted(glob.glob(os.path.join(R.root, "*.root")))
+
+
+def read_record(R):
+    path = os.path.join(R.run, mc.DIRECT_FILE)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_record(R, rec):
+    rr.write_json(os.path.join(R.run, mc.DIRECT_FILE), rec)
+
+
+def lock_run(R):
+    """The run's lock (its single_run_analysis.log, as the analysis scripts take it), unless they called this script
+    (they hold it themselves)."""
+    if os.environ.get(LOCKED_ENV):
+        return None
+    fh = open(os.path.join(R.run, "single_run_analysis.log"), "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        raise Stop("another analysis works on the run now (single_run_analysis.sh or combine_run_analysis.sh): "
+                   "try again when it is done")
+    return fh
+
+
+def lyso_of(first):
+    """The setup of the run, the board of its LYSO corners (None without a LYSO) and their channels."""
+    setup = mc.choose_setup(None, first)
+    det = getattr(setup, "detectors", {}).get("LYSO", {})
+    chans = [int(det[k]) for k in "PQRS" if k in det]
+    boards = {mc.channel_board(c) for c in chans}
+    if len(chans) != 4 or len(boards) != 1:
+        return setup, None, chans
+    return setup, boards.pop(), chans
+
+
+def run_convert(dat, dest, rules, raw_order):
+    """One .dat file -> dest (written under another name first). Returns the C++ result as numpy arrays."""
+    tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.{os.getpid()}.part")
+    out = ROOT.direct_run.Out()
+    try:
+        if not ROOT.direct_run.convert(dat, tmp, COMPRESSION, rules, raw_order, out):
+            raise Stop(f"{os.path.basename(dat)}: {out.damaged}")
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+    def arr(v, dt):
+        return np.array(np.asarray(v), dtype=dt, copy=True) if v.size() else np.zeros(0, dt)
+    res = argparse.Namespace(damaged=str(out.damaged), records=int(out.records), kept=int(out.kept))
+    for k, dt in (("chans", np.int64), ("rule", np.int64), ("n", np.int64), ("nkept", np.int64),
+                  ("ttt_first", np.uint64), ("tbusy_first", np.uint64), ("ttt_last", np.uint64),
+                  ("tbusy_last", np.uint64), ("s_hash", np.uint64), ("s_ttt", np.uint64), ("s_tbusy", np.uint64),
+                  ("k_chan", np.int64), ("k_entry", np.int64), ("k_ttt", np.uint64),
+                  ("k_tbusy", np.uint64), ("k_hash", np.uint64), ("k_ns", np.int64)):
+        setattr(res, k, arr(getattr(out, k), dt))
+    return res
+
+
+def clean_parts(folder):
+    """Remove the .part / .tmp.npz files of conversions and writes that were killed (their process is gone)."""
+    for p in glob.glob(os.path.join(folder, ".*.part")) + glob.glob(os.path.join(folder, "*.tmp.npz")):
+        pid = p.rsplit(".", 2)[-2] if p.endswith(".part") else p.rsplit(".", 3)[-3]
+        if pid.isdigit() and not os.path.exists(f"/proc/{pid}"):
+            os.remove(p)
+            print(f"  removed {os.path.basename(p)}, left by a conversion that was killed")
+
+
+def drop_kept(R):
+    """The kept-entry files of root_reduced/ (only once reduction.json is written: the swap must not take them)."""
+    for p in glob.glob(os.path.join(R.reduced, f".*{KEPT_SUFFIX}")):
+        os.remove(p)
+    clean_parts(R.reduced)
+
+
+# ---- step 1: the TOF channels into root/ (or every channel with --full) ----
+
+def converted(R, f, dat):
+    if not f or f.get("dat") != file_id(dat):
+        return False
+    root = os.path.join(R.root, os.path.basename(dat)[:-4] + ".root")
+    return os.path.isfile(root) and f.get("root") == file_id(root)
+
+
+def convert_tof(R, rec, setup, lyso_board):
+    dats = dat_files(R)
+    files = rec.setdefault("files", {})
+    for stem in list(files):
+        if stem not in dats:
+            raise Stop(f"{stem}.dat is gone, but its TOF channels were converted: the run is not complete")
+    os.makedirs(R.root, exist_ok=True)
+    clean_parts(R.root)
+    todo = [s for s, d in dats.items() if not converted(R, files.get(s), d)]
+    if not todo:
+        return 0
+    rec["state"] = "converting"
+    write_record(R, rec)
+    for i, stem in enumerate(todo):
+        if not memory_ok(f"converting {stem}"):
+            raise Stop("memory")
+        if shutil.disk_usage(R.run).free < rr.FREE_MIN:
+            raise Stop(f"less than {rr.FREE_MIN / 1e9:.0f} GB free on the run's disk")
+        t0 = time.time()
+        before = file_id(dats[stem])
+        rules = ROOT.direct_run.Rules()
+        rules.fallback = 1
+        rules.set_board(int(lyso_board), 0)
+        for c in setup.channels:                 # a paddle end on the LYSO board (none so far) stays
+            if mc.channel_board(c) == lyso_board:
+                rules.set_chan(int(c), 1)
+        dest = os.path.join(R.root, stem + ".root")
+        out = run_convert(dats[stem], dest, rules, raw_order=False)
+        if file_id(dats[stem]) != before:
+            os.remove(dest)
+            raise Stop(f"{stem}.dat changed while it was converted (still being written?)")
+        fin = ROOT.TFile.Open(dest)                   # read back: every converted channel with all its records
+        bad = [int(c) for c, r, n in zip(out.chans, out.rule, out.n) if r and
+               (not fin or not fin.Get(f"ch{int(c)}") or fin.Get(f"ch{int(c)}").GetEntries() != n)]
+        if fin:
+            fin.Close()
+        if bad:
+            os.remove(dest)
+            raise Stop(f"{stem}: root/ file read back without all records of ch{bad[0]} (disk full?)")
+        files[stem] = {"dat": before, "root": file_id(dest), "records": out.records,
+                       "damaged": out.damaged, "converted": sorted(int(c) for c, r in zip(out.chans, out.rule) if r),
+                       "channels": {str(int(c)): [int(out.n[j]), int(out.ttt_first[j]), int(out.tbusy_first[j]),
+                                                  int(out.ttt_last[j]), int(out.tbusy_last[j])]
+                                    for j, c in enumerate(out.chans)},
+                       "sums": {str(int(c)): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])]
+                                for j, c in enumerate(out.chans)}}
+        rec["files"] = dict(sorted(files.items(), key=lambda kv: mc.run_key(kv[0])[1]))
+        write_record(R, rec)
+        files = rec["files"]
+        n_tof = int(sum(out.n[j] for j, r in enumerate(out.rule) if r))
+        print(f"  [{i + 1}/{len(todo)}] {stem}: {out.records:,} records, {n_tof:,} of them TOF -> root/"
+              f"{'  WARNING: ' + out.damaged if out.damaged else ''}  ({time.time() - t0:.0f} s)", flush=True)
+    return len(todo)
+
+
+def convert_full(R):
+    """--full: every channel of every .dat file without its ROOT file, as raw2root_new (the .dat files stay)."""
+    dats = dat_files(R)
+    os.makedirs(R.root, exist_ok=True)
+    clean_parts(R.root)
+    todo = [s for s in dats if not os.path.isfile(os.path.join(R.root, s + ".root"))]
+    for i, stem in enumerate(todo):
+        if not memory_ok(f"converting {stem}"):
+            raise Stop("memory")
+        t0 = time.time()
+        out = run_convert(dats[stem], os.path.join(R.root, stem + ".root"), ROOT.direct_run.Rules(), raw_order=True)
+        print(f"  [{i + 1}/{len(todo)}] {stem}: {out.records:,} records -> root/"
+              f"{'  WARNING: ' + out.damaged if out.damaged else ''}  ({time.time() - t0:.0f} s)", flush=True)
+    return len(todo)
+
+
+# ---- steps 2-4: L0, LYSO, Lu-176 histograms (their own scripts) ----
+
+def l0_done(R, stems):
+    p, s = os.path.join(R.l0, mc.L0_FILE), os.path.join(R.l0, "l0_summary.txt")
+    work = [os.path.join(R.l0, mc.WORK_DIR, f) for f in ("pulses.root", mc.EVENTS_FILE)]
+    if not all(os.path.isfile(x) for x in [p, s] + work) or os.path.getmtime(s) < os.path.getmtime(p):
+        return False
+    if any(os.path.getmtime(r) > os.path.getmtime(work[0]) for r in root_files(R)):
+        return False                             # a file converted again after L0
+    info = mc.read_info(p)
+    raw = [os.path.basename(x) for x in (info.get("raw_files") or [info.get("raw_file")])]
+    return raw == [st + ".root" for st in stems]
+
+
+def lyso_done(R, rec, stems):
+    rec_p, ev_p = os.path.join(R.pqrs, "partial_records.npz"), os.path.join(R.pqrs, "partial_events.npz")
+    if not all(os.path.isfile(x) for x in (R.lyso, rec_p, ev_p, os.path.join(R.pqrs, "summary.txt"))):
+        return False
+    if rr.npz_key(rec_p, "key").get("files") != [rec["files"][s]["dat"] for s in stems]:
+        return False
+    st = os.stat(R.lyso)
+    return rr.npz_key(rec_p, "events_file") == [os.path.basename(R.lyso), st.st_size, st.st_mtime_ns]
+
+
+def hist_done(R):
+    if not (os.path.isfile(R.hist) and os.path.isfile(R.lyso)):
+        return False
+    st = os.stat(R.lyso)
+    return rr.npz_key(R.hist, "key").get("lyso") == [os.path.realpath(R.lyso), st.st_size, st.st_mtime_ns]
+
+
+def run_step(label, cmd):
+    if not memory_ok(label):
+        raise Stop("memory")
+    env = dict(os.environ, ROOT_HIST="0", PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+               MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
+    print(f"\n---- {label}: {' '.join(cmd)}  ({memory()[1]})", flush=True)
+    t0 = time.time()
+    rc = subprocess.run(cmd, cwd=DAQ, env=env).returncode
+    if rc:
+        raise Stop(f"{label} failed (exit code {rc}; its messages are above)")
+    print(f"---- {label}: done in {mc.clock(time.time() - t0)}", flush=True)
+
+
+# ---- step 5: reduce ----
+
+def reduce_direct(R, rec, keep_dat):
+    """reduce_run.py's reduction, from the .dat files (see the top)."""
+    t0 = time.time()
+    name = os.path.basename(R.run)
+    stems = list(rec["files"])
+    dats = dat_files(R)
+    prog = rr.read_progress(R)
+    done = prog.setdefault("files", {})
+    bad = [f"{s}.dat is gone and was not reduced before" for s in stems if s not in dats and s not in done]
+    bad += [f"{s}.dat changed since its conversion" for s in stems if s in dats and file_id(dats[s]) !=
+            rec["files"][s]["dat"]]
+    bad += [f"{s}.dat was not converted" for s in dats if s not in rec["files"]]
+    if not keep_dat:
+        bad += [f"{p} cannot be written by this account (its owner can allow it: chmod g+w)"
+                for p in (R.run, R.dat, R.root) if not os.access(p, os.W_OK)]
+    if not done and shutil.disk_usage(R.run).free < rr.FREE_MIN:   # (once .dat files are deleted: finish it)
+        bad.append(f"less than {rr.FREE_MIN / 1e9:.0f} GB free on the run's disk")
+    if bad:
+        raise Stop("not reduced: " + "; ".join(bad))
+    lyso_info = mc.read_info(R.lyso)
+    boards = {mc.channel_board(int(c)) for c in (lyso_info.get("channels") or {}).values()}
+    if len(boards) != 1:
+        raise Stop(f"the LYSO corners of lyso_events.root are not on one board ({sorted(boards)})")
+    lyso_board = boards.pop()
+    if lyso_board != rec.get("lyso_board"):
+        raise Stop(f"lyso_events.root's LYSO board {lyso_board} is not the one step 1 left out ({rec.get('lyso_board')})")
+    l0key = file_id(os.path.join(R.l0, mc.WORK_DIR, mc.EVENTS_FILE))
+    if done and prog.get("l0") not in (None, l0key):
+        raise Stop("L0 was made again after the reduction started: the files reduced before used other events")
+    prog["l0"] = l0key
+    kept_tof, t_ev, l0info = rr.load_l0(R.run)
+    print(f"{name}: L0 {l0info['events']:,} events, {l0info['events_kept']:,} with a two-end hit; "
+          f"{l0info['tof_records_kept']:,} of {l0info['tof_pulses']:,} TOF records in them; LYSO board {lyso_board}",
+          flush=True)
+    os.makedirs(R.reduced, exist_ok=True)
+    clean_parts(R.reduced)
+    clean_parts(R.run)
+    if not keep_dat:                  # left by a --keep-dat test: the swap would move them into root/
+        for p in ("lyso_events.root", mc.REDUCTION_FILE, mc.REDUCTION_ENTRIES):
+            if os.path.isfile(os.path.join(R.reduced, p)):
+                os.remove(os.path.join(R.reduced, p))
+    tev = np.ascontiguousarray(t_ev, dtype=np.int64)
+    offset, kept_entries, checks = {}, {}, []
+    for i, s in enumerate(stems):
+        ts = time.time()
+        f = rec["files"][s]
+        counts = {int(c): int(v[0]) for c, v in f["channels"].items()}
+        dest = os.path.join(R.reduced, s + ".root")
+        kept_path = os.path.join(R.reduced, f".{s}{KEPT_SUFFIX}")
+        base = {c: offset.get(c, 0) for c in counts}
+        if s in done and os.path.isfile(dest) and os.path.isfile(kept_path):
+            with np.load(kept_path) as z:                 # reduced before this call
+                local = {int(c): z[f"ch{int(c)}"] for c in z["channels"]}
+            if s in dats and not keep_dat:
+                os.remove(dats[s])
+            checks.append({"file": s, "records": int(f["records"]), "kept": int(sum(len(v) for v in local.values())),
+                           "ok": True, "problems": [], "dat_check": f"before ({done[s].get('checked', '?')})",
+                           "dat_damaged": f.get("damaged", "")})
+            note = "reduced before"
+        else:
+            if s not in dats:
+                raise Stop(f"{s}.dat is gone, but its reduced file is not complete")
+            if not memory_ok(f"reducing {s}"):
+                raise Stop("memory")
+            rules = ROOT.direct_run.Rules()
+            rules.fallback = 2
+            rules.set_board(int(lyso_board), 3)
+            rules.set_times(tev if len(tev) else np.zeros(1, np.int64), len(tev), int(rr.WINDOW_NS[0]),
+                            int(rr.WINDOW_NS[1]))
+            want = {}
+            for c, (ent, ltt) in kept_tof.items():
+                if mc.channel_board(c) == lyso_board or c not in counts:
+                    continue
+                sel = (ent >= base[c]) & (ent < base[c] + counts[c])
+                loc = np.ascontiguousarray(ent[sel] - base[c], dtype=np.int64)
+                want[c] = (loc, ltt[sel])
+                rules.set_entries(int(c), loc if len(loc) else np.zeros(1, np.int64), len(loc))
+            out = run_convert(dats[s], dest, rules, raw_order=False)
+            problems = []
+            got = {int(c): int(n) for c, n in zip(out.chans, out.n)}
+            if got != counts or out.damaged != f.get("damaged", ""):
+                problems.append("the .dat file gives other records than at its conversion")
+            local = {}
+            for c in counts:
+                m = out.k_chan == c
+                local[c] = out.k_entry[m]
+                if c in want and not (np.array_equal(out.k_entry[m], want[c][0])
+                                      and np.array_equal(out.k_ttt[m], want[c][1])):
+                    problems.append(f"ch{c}: L0's entries do not point at the same records")
+                V = rr.read_tree(dest, c)             # the reduced file, read back
+                if not (np.array_equal(V["ttt"], out.k_ttt[m]) and np.array_equal(V["tbusy"], out.k_tbusy[m])
+                        and np.array_equal(V["nsamps"], out.k_ns[m]) and np.array_equal(V["h"], out.k_hash[m])):
+                    problems.append(f"ch{c}: the reduced tree does not hold the kept records")
+            fin = ROOT.TFile.Open(dest)
+            trees = set(rr.trees_of(fin)[0])
+            fin.Close()
+            if trees != set(counts):
+                problems.append(f"the reduced file's trees {sorted(trees ^ set(counts))} differ from the channels")
+            sums = {int(c): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])] for j, c in enumerate(out.chans)}
+            if "sums" in f and sums != {int(c): v for c, v in f["sums"].items()}:
+                problems.append("the samples, ttt or tbusy differ from the reading of step 1 (checksums per channel)")
+            if out.damaged:
+                problems.append(f"the .dat file is damaged ({out.damaged}): the records after the damage would be "
+                                "lost; it is kept for you to decide")
+            checks.append({"file": s, "records": int(out.records), "kept": int(out.kept), "ok": not problems,
+                           "problems": problems, "dat_check": "direct (taken from the .dat file)",
+                           "dat_damaged": out.damaged})
+            if problems:
+                os.remove(dest)
+                rr.write_json(os.path.join(R.run, "reduction_failed.json"),
+                              {"script": f"direct_run.py {VERSION}", "created": mc.now_text(), "check": checks,
+                               "problems": [f"{s}: {p}" for p in problems]})
+                raise Stop(f"{s}: " + "; ".join(problems[:3]) + " (reduction_failed.json; the .dat files stay)")
+            tmp = os.path.join(R.reduced, f".{s}.{os.getpid()}.tmp.npz")
+            np.savez(tmp, channels=np.array(sorted(local), np.int64), **{f"ch{c}": local[c] for c in local})
+            os.replace(tmp, kept_path)
+            if not keep_dat:
+                done[s] = {"checked": mc.now_text(), "dat_bytes": int(f["dat"][1]), "records": int(out.records),
+                           "kept": int(out.kept)}
+                rr.write_json(R.progress, prog)
+                os.remove(dats[s])                        # the user's choice: right after its check
+            note = f"{out.records:,} records, {out.kept:,} kept, OK" + ("" if keep_dat else ", .dat deleted")
+        for c in counts:
+            offset[c] = base[c] + counts[c]
+            kept_entries.setdefault(c, []).append(local.get(c, np.zeros(0, np.int64)).astype(np.int64) + base[c])
+        print(f"  [{i + 1}/{len(stems)}] {s}: {note}  ({time.time() - ts:.0f} s)", flush=True)
+    stats = {}
+    for s in stems:                                   # the full run's numbers, from the conversion's record
+        for c, (n, tf, bf, tl, bl) in rec["files"][s]["channels"].items():
+            st = stats.setdefault(int(c), {"records": 0, "kept": 0, "ttt_first": None})
+            if n:
+                st["records"] += int(n)
+                if st["ttt_first"] is None:
+                    st["ttt_first"], st["tbusy_first"] = int(tf), int(bf)
+                st["ttt_last"], st["tbusy_last"] = int(tl), int(bl)
+    for c, st in stats.items():
+        st["kept"] = int(sum(len(e) for e in kept_entries.get(c, [])))
+        span = (st["ttt_last"] - st["ttt_first"]) * rr.TICK_NS if st["ttt_first"] is not None else 0
+        st["span_s"] = span / 1e9
+        st["rate_hz"] = st["records"] / (span / 1e9) if span else None
+        st["busy_share"] = (st["tbusy_last"] - st["tbusy_first"]) * rr.BUSY_NS / span if span else None
+    w = rr.WINDOW_NS[1] - rr.WINDOW_NS[0]
+    exposure_s = float((np.minimum(np.diff(t_ev), w).sum() + w) / 1e9) if len(t_ev) else 0.0
+    chans = sorted(kept_entries)
+    ent = [np.concatenate(kept_entries[c]) for c in chans]
+    where = R.reduced if keep_dat else R.run
+    tmp = os.path.join(where, f"{mc.REDUCTION_ENTRIES[:-4]}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, channels=np.array(chans, np.int64), full=np.array([offset[c] for c in chans], np.int64),
+                        start=np.concatenate([[0], np.cumsum([len(e) for e in ent])]).astype(np.int64),
+                        entries=np.concatenate(ent) if ent else np.zeros(0, np.int64))
+    os.chmod(tmp, 0o664)
+    lyso_dest = os.path.join(R.reduced, "lyso_events.root") if keep_dat else R.lyso_tmp
+    n_lyso, n_lyso_kept = rr.shrink_lyso(R, t_ev, lyso_dest)
+    size = lambda paths: int(sum(os.path.getsize(p) for p in paths if os.path.isfile(p)))     # noqa: E731
+    record = {"script": f"direct_run.py {VERSION}", "created": mc.now_text(), "run": R.run, "state": "swapping",
+              "rules": {"dat": "deleted after its reduced file was read back and compared with the records taken from "
+                               "it (ttt, tbusy, nsamps, sample checksum); no full ROOT file was made (direct_run.py)",
+                        "tof": "records of the L0 events with at least one two-end hit (whole events)",
+                        "lyso": f"board-{lyso_board} records within the window of a kept TOF event (its earliest "
+                                "record)", "lyso_window_ns": list(rr.WINDOW_NS), "lu176_slice": "none",
+                        "lyso_events": "LYSO/pqrs/lyso_events.root shrunk the same way; info 'reduction' keeps the "
+                                       "full run's count"},
+              "l0": l0info, "lyso_window_exposure_s": exposure_s,
+              "lyso_events": {"events_full": n_lyso, "events_kept": n_lyso_kept},
+              "entries_file": mc.REDUCTION_ENTRIES, "check": checks,
+              "channels": {str(c): stats[c] for c in sorted(stats)},
+              "sizes_bytes": {"dat": int(sum(f["dat"][1] for f in rec["files"].values())), "root_full": None,
+                              "root_tof_only": int(sum(f["root"][1] for f in rec["files"].values())),
+                              "root_reduced": size(glob.glob(os.path.join(R.reduced, "*.root"))) -
+                              (size([lyso_dest]) if keep_dat else 0),
+                              "lyso_events_full": os.path.getsize(R.lyso),
+                              "lyso_events_reduced": os.path.getsize(lyso_dest)}}
+    if keep_dat:
+        os.replace(tmp, os.path.join(R.reduced, mc.REDUCTION_ENTRIES))
+        record["state"] = "test (--keep-dat): nothing deleted, everything in root_reduced/"
+        rr.write_json(os.path.join(R.reduced, mc.REDUCTION_FILE), record)
+        drop_kept(R)
+    else:
+        os.replace(tmp, R.entries)
+        rr.write_json(R.record, record)                  # from here on the run counts as reduced
+        drop_kept(R)
+        rr.finish(R, record)
+    sz = record["sizes_bytes"]
+    print(f"{name}: .dat {sz['dat'] / 1e9:.2f} GB -> reduced .root {sz['root_reduced'] / 1e9:.3f} GB; "
+          f"lyso_events.root {n_lyso:,} -> {n_lyso_kept:,} events; "
+          f"{'nothing deleted (--keep-dat): ' + R.reduced if keep_dat else 'done'} in {time.time() - t0:.0f} s",
+          flush=True)
+
+
+# ---- one run ----
+
+def state_lines(R, rec):
+    """--check: what is done."""
+    dats = dat_files(R)
+    stems = list((rec or {}).get("files") or dats)
+    conv = rec is not None and all(converted(R, rec["files"].get(s), d) for s, d in dats.items()) and \
+        set(rec.get("files", {})) == set(dats)
+    return [f"convert {'done' if conv else 'to do'} ({len(dats)} .dat file(s))",
+            f"L0 {'done' if conv and l0_done(R, stems) else 'to do'}",
+            f"LYSO {'done' if conv and lyso_done(R, rec, stems) else 'to do'}",
+            f"Lu-176 histograms {'done' if hist_done(R) else 'to do'}",
+            "reduce to do" + (f" ({len(rr.read_progress(R).get('files', {}))} file(s) reduced before)"
+                              if os.path.isfile(R.progress) else "")]
+
+
+def direct_one(run, args):
+    R = rr.run_paths(run)
+    lock = None if args.check else lock_run(R)     # first the lock, then the state (another pass may just finish)
+    try:
+        return direct_locked(run, R, args)
+    finally:
+        if lock:
+            lock.close()
+
+
+def direct_locked(run, R, args):
+    name = os.path.basename(run)
+    red = mc.reduction_of(run)
+    rec = read_record(R)
+    if red is not None:
+        if red.get("state") == "swapping" and not args.check:
+            print(f"{name}: reduced but stopped during the swap: finished now", flush=True)
+            drop_kept(R)
+            rr.finish(R, red)
+        if rec is not None and rec.get("state") != "done" and not args.check:
+            rec.update(state="done", finished=mc.now_text())
+            write_record(R, rec)
+        print(f"{name}: reduced ({red.get('finished') or red.get('created', '?')}): nothing to do", flush=True)
+        return True
+    dats = dat_files(R)
+    recent = [s for s, d in dats.items() if time.time() - os.path.getmtime(d) < RECENT_S]
+    if args.full:
+        if rec is not None:
+            raise Stop(f"a direct pass has started ({mc.DIRECT_FILE}: root/ holds the TOF channels only): go on "
+                       "with it (without --full)")
+        if args.check:
+            have = sum(os.path.isfile(os.path.join(R.root, s + ".root")) for s in dats)
+            print(f"{name}: {have} of {len(dats)} .dat file(s) converted", flush=True)
+            return True
+        if recent or glob.glob(os.path.join(R.root, ".*.part")):
+            raise Stop("still being recorded or converted by the DAQ")
+        n = convert_full(R)
+        print(f"{name}: {n} file(s) converted (every channel; the .dat files stay)", flush=True)
+        return True
+    if rec is None:
+        if not dats:
+            raise Stop("no .dat file")
+        if root_files(R):
+            raise Stop("it has ROOT files (converted by the DAQ): analyse it with the usual steps (single_run_"
+                       "analysis.sh), then reduce it with reduce_run.py if wanted")
+        if recent:
+            raise Stop(f"still being recorded ({recent[-1]}.dat changed less than {RECENT_S} s ago)")
+    if args.check:
+        print(f"{name}: " + ("not started" if rec is None else f"{mc.DIRECT_FILE} state {rec.get('state')}") +
+              "\n    " + "\n    ".join(state_lines(R, rec)), flush=True)
+        return True
+    if args.keep_dat and rec is not None and (rec.get("state") == "reducing" or rr.read_progress(R).get("files")):
+        raise Stop("its real reduction has started (.dat files deleted): go on with it without --keep-dat")
+    setup, lyso_board, lyso_chans = lyso_of(next(iter(dats.values()), None) or root_files(R)[0])
+    if lyso_board is None:
+        raise Stop(f"its setup {setup.name} has no LYSO with four corners on one board: the direct pass is for the "
+                   "LYSO + TOF setup (convert it whole with --full)")
+    t0 = time.time()
+    if rec is None:
+        rec = {"script": f"direct_run.py {VERSION}", "created": mc.now_text(), "run": run, "state": "starting",
+               "setup": setup.name, "lyso_board": lyso_board, "lyso_channels": lyso_chans, "files": {}}
+        write_record(R, rec)
+        print(f"{name}: direct pass (setup {setup.name}, LYSO board {lyso_board}; {len(dats)} .dat file(s))",
+              flush=True)
+    print("\n---- 1 convert: the TOF channels of every .dat file into root/", flush=True)
+    reducing = rec.get("state") == "reducing" and any(s not in dats for s in rec["files"])   # stopped in step 5
+                                                 # after some .dat files were deleted: only step 5 goes on
+    n = 0 if reducing else convert_tof(R, rec, setup, lyso_board)
+    if not n:
+        print("  done before", flush=True)
+    stems = list(rec["files"])
+    skipped = sorted({int(c) for f in rec["files"].values() for c in f["channels"]
+                      if mc.channel_board(int(c)) == lyso_board and int(c) not in setup.channels})
+    if not reducing and (rec.get("skipped_channels") != skipped or rec.get("state") == "converting"):
+        rec.update(skipped_channels=skipped, state="converted")
+        write_record(R, rec)
+    if not any(f["converted"] for f in rec["files"].values()):
+        raise Stop("no TOF channel in the .dat files (a LYSO-only run): nothing to reduce it by; "
+                   "convert it whole with --full")
+    if reducing and not (l0_done(R, stems) and lyso_done(R, rec, stems) and hist_done(R)):
+        raise Stop("the run's L0, LYSO or Lu-176 results changed while it was being reduced: they cannot be made "
+                   "again from the .dat files already deleted")
+    if not l0_done(R, stems):
+        run_step("2 L0", [sys.executable, os.path.join(DAQ, "L0", "run_l0.py"), run, "--keep-work"])
+    else:
+        print("\n---- 2 L0: done before", flush=True)
+    if not lyso_done(R, rec, stems):
+        run_step("3 LYSO", [sys.executable, os.path.join(DAQ, "scripts", "pqrs_area.py"), run])
+        if not lyso_done(R, rec, stems):
+            raise Stop("pqrs_area.py did not make the LYSO results of these .dat files")
+    else:
+        print("\n---- 3 LYSO: done before", flush=True)
+    if not hist_done(R):
+        run_step("4 Lu-176 histograms", [sys.executable, os.path.join(DAQ, "L3", "lyso_energy", "lyso_energy.py"),
+                                         run, "--partials-only"])
+        if not hist_done(R):
+            raise Stop("lyso_energy.py did not make the run's histograms of this lyso_events.root")
+    else:
+        print("\n---- 4 Lu-176 histograms: done before", flush=True)
+    rec["state"] = "reducing"
+    write_record(R, rec)
+    print("\n---- 5 reduce (the rules of reduce_run.py)", flush=True)
+    reduce_direct(R, rec, args.keep_dat)
+    if args.keep_dat:
+        rec["state"] = "test (--keep-dat): reduced files in root_reduced/, nothing deleted"
+    else:
+        rec.update(state="done", finished=mc.now_text())
+    write_record(R, rec)
+    print(f"{name}: direct pass done in {mc.clock(time.time() - t0)}", flush=True)
+    return True
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("runs", nargs="+", help="runs: numbers, ranges (208-210), comma lists or run folders")
+    ap.add_argument("--check", action="store_true", help="only show what is done and what is not; write nothing")
+    ap.add_argument("--full", action="store_true",
+                    help="convert every channel of the .dat files without a ROOT file, as raw2root_new (the .dat files "
+                         "stay; no analysis): for a run to keep whole")
+    ap.add_argument("--keep-dat", action="store_true",
+                    help="a test: every step, but the reduced files go to root_reduced/ (with the entry map, the "
+                         "shrunk lyso_events.root and reduction.json) and nothing is deleted")
+    args = ap.parse_args()
+    if args.full and args.keep_dat:
+        sys.exit("ERROR: --full keeps the .dat files anyway (and makes no reduced files)")
+    try:
+        runs = mc.parse_runs(args.runs)
+    except ValueError as err:
+        sys.exit(f"ERROR: {err}")
+    failed = []
+    for run in runs:
+        try:
+            direct_one(run, args)
+        except Stop as err:
+            print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
+            failed.append(os.path.basename(run))
+        except Exception as err:                # noqa: BLE001  (one run's failure never stops the others)
+            traceback.print_exc()
+            print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
+            failed.append(os.path.basename(run))
+    if len(runs) > 1:
+        print(f"{len(runs) - len(failed)} of {len(runs)} run(s) done" + (f"; not: {', '.join(failed)}" if failed else ""))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

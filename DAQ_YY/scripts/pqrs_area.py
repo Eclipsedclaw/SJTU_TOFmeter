@@ -36,6 +36,11 @@ Steps (for each run, and for all the given runs together when there are several)
      is never analysed again: its results and partial files stay as made from the full data, the combined analysis
      adds up its partials as they are (an ID map, gate, window or energy range that differs from theirs stops it),
      and --freeze and --build-id-map refuse it.
+     From the .dat files (1.8.0): while direct_run.py analyses a run straight from its .dat files
+     (runNNNNN/direct_run.json; its root/ then holds only the TOF channels, for L0), the LYSO records are read from
+     the .dat files, each file once for its four corners (pqrs::measure_dat), with the same per-record code as from a
+     ROOT file (pqrs::measure_one), so every number is the same; lyso_events.root keeps the names of the run's ROOT
+     files, its partial_records.npz the .dat files it was made from.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
      The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
      corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
@@ -174,7 +179,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.7.2"
+VERSION = "1.8.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -245,34 +250,24 @@ CPP = r"""
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
 namespace pqrs {
-// Measures the waveforms of entries [first, last) of a raw2root_new channel tree (positive pulses for sign +1).
+// The measured columns of one channel's records.
+struct Cols {
+  std::vector<ULong64_t> ttt, tbusy;
+  std::vector<Int_t> nsamps, gend, flags;
+  std::vector<Float_t> base, noise, height, t50;
+  std::vector<Double_t> charge;
+};
+// One record measured (positive pulses for sign +1); buf holds its n samples, ns = its length as recorded (the body
+// of both readers below, so a record gives the same numbers from its ROOT file and from its .dat file).
 // mode 0: charge gate t50 + g0 .. t50 + g1; mode 1: ref + g0 .. g1 samples after the first sample past the peak whose
 // 3-sample mean is <= 0 (the pulse back at its baseline); if those g1 samples run past the record's end, the sum
 // stops there (not flagged). gend = the gate's planned last sample, maybe past the end (-1 without a charge).
-Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int sign, int p0, int p1, int mode,
-                 int g0, int g1, int longrec, std::vector<ULong64_t>& ttt, std::vector<ULong64_t>& tbusy,
-                 std::vector<Int_t>& nsamps, std::vector<Float_t>& base, std::vector<Float_t>& noise,
-                 std::vector<Float_t>& height, std::vector<Float_t>& t50, std::vector<Double_t>& charge,
-                 std::vector<Int_t>& gend, std::vector<Int_t>& flags)
+inline void measure_one(const UShort_t* buf, int n, ULong64_t tt, ULong64_t tb, UInt_t ns, int ref, int nb, int sign,
+                        int p0, int p1, int mode, int g0, int g1, int longrec, std::vector<double>& d, Cols& o)
 {
-  t->SetBranchStatus("*", 0);
-  const char* names[4] = {"ttt", "tbusy", "nsamps", "chdata"};
-  for (auto nm : names) t->SetBranchStatus(nm, 1);
-  ULong64_t tt = 0, tb = 0; UInt_t ns = 0;
-  Int_t maxn = 0;
-  if (TLeaf* lc = t->GetLeaf("nsamps")) maxn = lc->GetMaximum();
-  if (maxn < 1) maxn = 1 << 16;
-  std::vector<UShort_t> buf(maxn + 8);
-  std::vector<double> d;
-  t->SetBranchAddress("ttt", &tt);
-  t->SetBranchAddress("tbusy", &tb);
-  t->SetBranchAddress("nsamps", &ns);
-  t->SetBranchAddress("chdata", buf.data());
-  if (last > t->GetEntries()) last = t->GetEntries();
-  for (Long64_t i = first; i < last; ++i) {
-    t->GetEntry(i);
-    int n = std::min((int)ns, maxn), f = 0, ge = -1;
+    int f = 0, ge = -1;
     float b = NAN, rms = NAN, h = NAN, x = NAN;
     double q = NAN;
     if (n > longrec) f |= 16;
@@ -323,13 +318,97 @@ Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int s
         }
       }
     }
-    ttt.push_back(tt); tbusy.push_back(tb); nsamps.push_back((Int_t)ns);
-    base.push_back(b); noise.push_back(rms); height.push_back(h); t50.push_back(x);
-    charge.push_back(q); gend.push_back(ge); flags.push_back(f);
+    o.ttt.push_back(tt); o.tbusy.push_back(tb); o.nsamps.push_back((Int_t)ns);
+    o.base.push_back(b); o.noise.push_back(rms); o.height.push_back(h); o.t50.push_back(x);
+    o.charge.push_back(q); o.gend.push_back(ge); o.flags.push_back(f);
+}
+// Measures the waveforms of entries [first, last) of a raw2root_new channel tree.
+Long64_t measure(TTree* t, Long64_t first, Long64_t last, int ref, int nb, int sign, int p0, int p1, int mode,
+                 int g0, int g1, int longrec, Cols& o)
+{
+  t->SetBranchStatus("*", 0);
+  const char* names[4] = {"ttt", "tbusy", "nsamps", "chdata"};
+  for (auto nm : names) t->SetBranchStatus(nm, 1);
+  ULong64_t tt = 0, tb = 0; UInt_t ns = 0;
+  Int_t maxn = 0;
+  if (TLeaf* lc = t->GetLeaf("nsamps")) maxn = lc->GetMaximum();
+  if (maxn < 1) maxn = 1 << 16;
+  std::vector<UShort_t> buf(maxn + 8);
+  std::vector<double> d;
+  t->SetBranchAddress("ttt", &tt);
+  t->SetBranchAddress("tbusy", &tb);
+  t->SetBranchAddress("nsamps", &ns);
+  t->SetBranchAddress("chdata", buf.data());
+  if (last > t->GetEntries()) last = t->GetEntries();
+  for (Long64_t i = first; i < last; ++i) {
+    t->GetEntry(i);
+    measure_one(buf.data(), std::min((int)ns, maxn), tt, tb, ns, ref, nb, sign, p0, p1, mode, g0, g1, longrec, d, o);
   }
   t->ResetBranchAddresses();
   t->SetBranchStatus("*", 1);
   return last - first;
+}
+// The records of a testDAQ .dat file (each: a 4-byte word protocol << 24 | length in bytes, the 4-byte channel ID,
+// ttt and tbusy (8 bytes each), then the samples, 2 bytes each), read as raw2root_new reads them: up to the first
+// bad header, or the end of the last complete record. Calls fn(channel slot, record) for the channels in chans
+// (every record is read whole: over the network the file comes whole anyway, and no seek drops the buffer).
+struct DatRecord { ULong64_t tt, tb; UInt_t ns; const UShort_t* buf; };
+template <typename F>
+Long64_t read_dat(const char* path, const std::vector<int>& chans, F fn)
+{
+  FILE* fp = std::fopen(path, "rb");
+  if (!fp) return -1;
+  std::vector<char> io(1 << 24);
+  std::setvbuf(fp, io.data(), _IOFBF, io.size());
+  std::fseek(fp, 0, SEEK_END);
+  const unsigned long long fsize = std::ftell(fp);
+  std::fseek(fp, 0, SEEK_SET);
+  std::vector<UShort_t> buf(1 << 23);                 // a record has at most (2^24 - 1 - 24) / 2 samples
+  unsigned long long pos = 0;
+  Long64_t n = 0;
+  while (pos + 24 <= fsize) {
+    UInt_t hd[2]; ULong64_t tt = 0, tb = 0;
+    if (std::fread(hd, 4, 2, fp) != 2 || std::fread(&tt, 8, 1, fp) != 1 || std::fread(&tb, 8, 1, fp) != 1) break;
+    const UInt_t proto = hd[0] >> 24, len = hd[0] & 0xFFFFFF;
+    if ((proto != 0xB1 && proto != 0xB2) || len < 24 || pos + len > fsize) break;
+    pos += len;
+    const UInt_t size = len - 24;
+    if (std::fread(buf.data(), 1, size, fp) != size) break;
+    const int board = (hd[1] - 10000) / 10;            // raw2root_new (and direct_run.py) stop at a bad channel id
+    const int chn = (hd[1] - 10000) - (board * 10);
+    if (!(chn >= 0 && chn <= 7)) break;
+    int j = -1;
+    for (size_t k = 0; k < chans.size(); ++k) if ((int)hd[1] == chans[k]) { j = (int)k; break; }
+    if (j >= 0 && fn(j, DatRecord{tt, tb, size / 2, buf.data()})) ++n;
+  }
+  std::fclose(fp);
+  return n;
+}
+// The LYSO channels chans of a .dat file measured in one reading (out[j]: channel chans[j]); at most maxrec records
+// per channel (< 0: all). Returns the records measured, -1 if the file cannot be opened.
+Long64_t measure_dat(const char* path, const std::vector<int>& chans, const std::vector<int>& signs, Long64_t maxrec,
+                     int ref, int nb, int p0, int p1, int mode, int g0, int g1, int longrec, std::vector<Cols>& out)
+{
+  out.assign(chans.size(), Cols());
+  std::vector<Long64_t> taken(chans.size(), 0);
+  std::vector<double> d;
+  return read_dat(path, chans, [&](int j, const DatRecord& r) {
+    if (maxrec >= 0 && taken[j] >= maxrec) return false;
+    ++taken[j];
+    measure_one(r.buf, (int)r.ns, r.tt, r.tb, r.ns, ref, nb, signs[j], p0, p1, mode, g0, g1, longrec, d, out[j]);
+    return true;
+  });
+}
+// Records and the first ttt of the channels chans in a .dat file.
+Long64_t dat_counts(const char* path, const std::vector<int>& chans, std::vector<Long64_t>& n,
+                    std::vector<ULong64_t>& first)
+{
+  n.assign(chans.size(), 0);
+  first.assign(chans.size(), 0);
+  return read_dat(path, chans, [&](int j, const DatRecord& r) {
+    if (n[j]++ == 0) first[j] = r.tt;
+    return true;
+  });
 }
 // The ttt of a channel tree's first entry: the channel's earliest record in the file (they come in time order).
 ULong64_t first_ttt(TTree* t)
@@ -403,6 +482,7 @@ def declare():
         if not ROOT.gInterpreter.Declare(CPP):
             sys.exit("ERROR: the C++ waveform reader did not compile")
         ROOT.pqrs.measure.__release_gil__ = True     # the threads run the C++ loop at the same time
+        ROOT.pqrs.measure_dat.__release_gil__ = True
         ROOT.pqrs.Writer.fill.__release_gil__ = True  # the reading threads go on while a slice is written
         _declared = True
 
@@ -460,7 +540,15 @@ def run_meta(folder, args):
     mc.refuse_reduced(folder, "pqrs_area.py's LYSO analysis of the run")
     rf = mc.run_files(folder)
     mc.check_run_files(rf) if hasattr(mc, "check_run_files") else None
-    file_ids = [file_id(p) for p in rf.files]      # the key of partial_records: the files as they were when read
+    direct = mc.direct_of(rf.folder)               # 1.8.0: the LYSO records from the .dat files (direct_run.py)
+    dats = [dat_of(p) for p in rf.files] if direct is not None else None
+    if dats is not None:
+        gone = [os.path.basename(d) for d in dats if not os.path.isfile(d)]
+        if gone:
+            sys.exit(f"ERROR: {os.path.basename(rf.folder)}: direct_run.py left only the TOF channels in root/ and "
+                     f"{len(gone)} .dat file(s) are gone ({', '.join(gone[:2])}...): the LYSO records cannot be read")
+        print(f"LYSO records from the {len(dats)} .dat file(s) ({mc.DIRECT_FILE}: root/ holds the TOF channels only)")
+    file_ids = [file_id(p) for p in (dats or rf.files)]  # the key of partial_records: the files as they were read
     conf = mc.read_conf(rf.first)
     if conf is None or conf.pulse_pre is None:
         sys.exit(f"ERROR: no .conf with pulse_pre for {rf.first}")
@@ -474,7 +562,12 @@ def run_meta(folder, args):
         pos = conf.positive(c)
         signs.append(-1 if pos is False else 1)
     counts, firsts = [], []
-    for path in rf.files:
+    for fi, path in enumerate(rf.files):
+        if dats is not None:
+            n, ft = dat_counts(direct, dats[fi], chans, args.max_records)
+            counts.append(n)
+            firsts.append(ft)
+            continue
         f = ROOT.TFile.Open(path)
         if not f or f.IsZombie():
             sys.exit(f"ERROR: cannot open {path}")
@@ -490,29 +583,81 @@ def run_meta(folder, args):
         firsts.append(ft)
     return argparse.Namespace(name=os.path.basename(os.path.normpath(rf.folder)), folder=rf.folder,
                               files=list(rf.files), counts=counts, first_ttt=firsts, conf=conf, ref=ref, nb=nb,
-                              chans=chans, chan_source=chan_source, signs=signs, file_ids=file_ids)
+                              chans=chans, chan_source=chan_source, signs=signs, file_ids=file_ids, dats=dats,
+                              dat_lock=[threading.Lock() for _ in rf.files], dat_got={})
+
+
+def dat_of(root_path):
+    """The .dat file of a run's ROOT file (runNNNNN/dat/<name>.dat)."""
+    stem = os.path.splitext(os.path.basename(root_path))[0]
+    return os.path.join(os.path.dirname(os.path.dirname(root_path)), "dat", stem + ".dat")
+
+
+def dat_counts(direct, dat, chans, max_records):
+    """Records and first ttt per LYSO channel of a .dat file: from direct_run.json where it describes this very file,
+    else from the file's headers."""
+    f = (direct.get("files") or {}).get(os.path.splitext(os.path.basename(dat))[0]) or {}
+    if f.get("dat") == file_id(dat) and not f.get("damaged"):
+        ch = f.get("channels") or {}
+        n = {c: int(ch.get(str(c), [0])[0]) for c in chans}
+        ft = {c: (int(ch[str(c)][1]) if n[c] else None) for c in chans}
+    else:
+        vn, vf = ROOT.std.vector["Long64_t"](), ROOT.std.vector["ULong64_t"]()
+        if ROOT.pqrs.dat_counts(dat, ROOT.std.vector["int"](chans), vn, vf) < 0:
+            sys.exit(f"ERROR: cannot read {dat}")
+        n = {c: int(vn[j]) for j, c in enumerate(chans)}
+        ft = {c: (int(vf[j]) if n[c] else None) for j, c in enumerate(chans)}
+    if max_records:
+        n = {c: min(v, max_records) for c, v in n.items()}
+    return n, ft
+
+
+def dat_job(meta, args, fi, c):
+    """Channel c of file fi from its .dat file: the file is read once for its four channels (the first of their jobs
+    reads it; the others take their part)."""
+    with meta.dat_lock[fi]:
+        got = meta.dat_got.get(fi)
+        if got is None:
+            mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
+            out = ROOT.std.vector["pqrs::Cols"]()
+            if ROOT.pqrs.measure_dat(meta.dats[fi], ROOT.std.vector["int"](meta.chans), ROOT.std.vector["int"](meta.signs),
+                                     args.max_records or -1, meta.ref, meta.nb, PEAK_FROM, PEAK_TO, mode, g0, g1,
+                                     LONG_RECORD, out) < 0:
+                sys.exit(f"ERROR: cannot read {meta.dats[fi]}")
+            got = {}
+            for j, ch in enumerate(meta.chans):
+                if meta.counts[fi][ch]:              # a channel without records here has no job
+                    got[ch] = {k: as_array(getattr(out[j], k), MEASURED[k]) for k in MEASURED}
+                    if len(got[ch]["ttt"]) != meta.counts[fi][ch]:
+                        sys.exit(f"ERROR: {os.path.basename(meta.dats[fi])}: ch{ch} has {len(got[ch]['ttt']):,} "
+                                 f"records, {meta.counts[fi][ch]:,} expected (the .dat file changed?)")
+            del out
+            meta.dat_got[fi] = got
+        res = got.pop(c)
+        if not got:
+            del meta.dat_got[fi]
+    return res
 
 
 def measure_job(meta, args, job, bar, lock):
     """One channel of one file measured (pqrs::measure), in its own TFile (the threads share no ROOT object).
     job = (file index, path, channel, sign, entries)."""
     fi, path, c, sign, n_c = job
+    if meta.dats is not None:                      # 1.8.0: from the .dat file
+        out = dat_job(meta, args, fi, c)
+        with lock:
+            bar.update(n_c, note=f"ch{c} file {fi}")
+        return out
     mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
     f = ROOT.TFile.Open(path)
     t = f.Get(f"ch{c}")
-    v = {"ttt": ROOT.std.vector["ULong64_t"](), "tbusy": ROOT.std.vector["ULong64_t"](),
-         "nsamps": ROOT.std.vector["Int_t"](), "base": ROOT.std.vector["Float_t"](),
-         "noise": ROOT.std.vector["Float_t"](), "height": ROOT.std.vector["Float_t"](),
-         "t50": ROOT.std.vector["Float_t"](), "charge": ROOT.std.vector["Double_t"](),
-         "gend": ROOT.std.vector["Int_t"](), "flags": ROOT.std.vector["Int_t"]()}
+    v = ROOT.pqrs.Cols()
     for start in range(0, n_c, CHUNK):
         stop = min(start + CHUNK, n_c)
-        ROOT.pqrs.measure(t, start, stop, meta.ref, meta.nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD,
-                          v["ttt"], v["tbusy"], v["nsamps"], v["base"], v["noise"], v["height"], v["t50"],
-                          v["charge"], v["gend"], v["flags"])
+        ROOT.pqrs.measure(t, start, stop, meta.ref, meta.nb, sign, PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD, v)
         with lock:
             bar.update(stop - start, note=f"ch{c} file {fi}")
-    out = {k: as_array(vec, MEASURED[k]) for k, vec in v.items()}
+    out = {k: as_array(getattr(v, k), MEASURED[k]) for k in MEASURED}
     f.Close()
     return out
 
@@ -1587,7 +1732,16 @@ def records_key(folder, chans, args, idm, file_ids=None):
     The ID map is in the key since 1.6.0: an edited map gives every run's events their new crystals."""
     return {"version": PARTIAL_VERSION, "gate": args.gate, "window": float(args.window), "channels": list(chans),
             "max_records": args.max_records, "id_map": idm.sha1,
-            "files": file_ids if file_ids is not None else [file_id(p) for p in mc.run_files(folder).files]}
+            "files": file_ids if file_ids is not None else raw_ids(folder)}
+
+
+def raw_ids(folder):
+    """The files a run's LYSO records come from as they are now: its ROOT files, or their .dat files while
+    direct_run.py analyses it (a .dat file gone: [name, -1, -1])."""
+    files = mc.run_files(folder).files
+    if mc.direct_of(folder) is not None:
+        files = [dat_of(p) for p in files]
+    return [file_id(p) if os.path.isfile(p) else [os.path.basename(p), -1, -1] for p in files]
 
 
 def run_pqrs_dir(folder):
@@ -1800,6 +1954,7 @@ def foot_of(name):
 
 def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
     return {"script": f"pqrs_area.py {VERSION}", "run": run.folder, "files": run.files,
+            **({"records_from": "the .dat files (direct_run.py)"} if getattr(run, "dats", None) else {}),
             "channels": dict(zip(READOUTS, run.chans)), "pulse_pre": run.conf.pulse_pre,
             "trigger_sample": run.ref, "window_ns": args.window,
             "gate": gate_text(args.gate), "baseline_samples": [0, run.nb - 1],

@@ -3,6 +3,8 @@
 # --multi). Results that exist are used as they are and not made again.
 #
 # Per run, only what the run does not have yet (one run after the other; the steps of single_run_analysis.sh):
+#   0  direct pass     scripts/direct_run.py <run>                   a run with only .dat files: makes 1 and 3 and
+#                      reduces the run, DELETING its .dat files after their check (see single_run_analysis.sh)
 #   1  L0              L0/run_l0.py <run> --keep-work                if no L0/l0.root + summary        ~2 min a run
 #   2  L1              L1/run_l1.py <run>                            if no L1/l1.root + summary        ~2 min a run
 #   3  LYSO            scripts/pqrs_area.py <run>                    if no LYSO/pqrs/lyso_events.root  ~1 min a run
@@ -65,8 +67,9 @@ SELF=$(realpath -- "${BASH_SOURCE[0]}")
 DAQ=$(dirname -- "$(dirname -- "$SELF")")                   # .../DAQ_YY
 PY=${PYTHON:-/usr/bin/python3}
 ORIG=("$@")
-SHORT=("" "L0" "L1" "LYSO" "L1 table" "LYSO all runs" "L2 muonic" "L3 muonic_xray" "L2 muons")
-WHAT=("" "pulses, times, events" "calibration, physical hits" "P, Q, R, S charges, flood map, crystals"
+SHORT=("direct pass" "L0" "L1" "LYSO" "L1 table" "LYSO all runs" "L2 muonic" "L3 muonic_xray" "L2 muons")
+WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat files deleted)"
+      "pulses, times, events" "calibration, physical hits" "P, Q, R, S charges, flood map, crystals"
       "each run's L1 constants side by side" "flood map and crystals of all the runs together"
       "stops in the Al block, LYSO match" "LYSO spectrum of the stop candidates, corner selection"
       "tracks, angles, 1/beta, event pages")
@@ -284,9 +287,13 @@ mark() {                        # y there, - missing, ! started but not finished
     case $2 in 1) res "$1" L0/l0.root ;; 2) res "$1" L1/l1.root ;; 3) res "$1" LYSO/pqrs/lyso_events.root ;; esac \
         >/dev/null && echo '!' || echo -
 }
-missing() { local s out=""; for s in 1 2 3; do in_range "$s" && ! have "$1" "$s" && out+="$s "; done; echo "${out% }"; }
-raw_state() {                   # ready | empty | converting N | recording N | missing N  (N: .dat without .root)
+missing() { local s out=""; for s in 1 2 3; do in_range "$s" && { ! have "$1" "$s" || { [ "$s" != 2 ] && stopped_direct "$1"; }; } && out+="$s "; done; echo "${out% }"; }
+stopped_direct() { [ -f "$1/direct_run.json" ] && ! grep -q '"state": "done"' "$1/direct_run.json" &&   # step 0 goes on
+                   ! grep -qs '"state": "done"' "$1/reduction.json"; }      # (L0 and LYSO there, the reduction not)
+raw_state() {       # ready | empty | converting N | recording N | missing N | dat N | direct  (N: .dat without .root)
     local dat n=0 full=0 recent=0
+    if [ -f "$1/direct_run.json" ] && ! grep -q '"state": "done"' "$1/direct_run.json" &&
+       ! grep -qs '"state": "done"' "$1/reduction.json"; then echo direct; return; fi   # root/: TOF channels only
     for dat in "$1"/dat/*.dat; do
         [ -s "$dat" ] || continue
         full=$((full + 1))
@@ -299,7 +306,12 @@ raw_state() {                   # ready | empty | converting N | recording N | m
     elif [ "$n" -eq 0 ]; then echo ready
     elif compgen -G "$1/root/.*.part" >/dev/null; then echo "converting $n"
     elif [ "$recent" -eq 1 ]; then echo "recording $n"
+    elif [ "$n" -eq "$full" ] && ! compgen -G "$1/root/*.root" >/dev/null; then echo "dat $n"   # step 0 makes it
     else echo "missing $n"; fi
+}
+direct_todo() {                 # direct_todo <run> <its todo>: step 0 first? (only .dat files, or a direct pass stopped)
+    local st; [[ " $2 " == *" 1 "* || " $2 " == *" 3 "* ]] || return 1
+    st=$(raw_state "$1"); [[ $st == dat* || $st == direct ]]
 }
 lock_file() {                   # the run's lock: its single_run_analysis.log, as single_run_analysis.sh holds it
     if [ -w "$1" ]; then echo "$1/single_run_analysis.log"; else echo "${1}_analysis/single_run_analysis.log"; fi
@@ -410,6 +422,7 @@ state_text() {
 
 cmd_of() {                      # CMD = the command of step $1 (run $2 for steps 1-3)
     case $1 in
+        0) CMD=(env DAQYY_RUN_LOCKED=1 "$PY" "$DAQ/scripts/direct_run.py" "$2") ;;     # this script holds the lock
         1) CMD=("$PY" "$DAQ/L0/run_l0.py" "$2" --keep-work) ;;
         2) CMD=("$PY" "$DAQ/L1/run_l1.py" "$2") ;;
         3) CMD=("$PY" "$DAQ/scripts/pqrs_area.py" "$2") ;;
@@ -440,6 +453,7 @@ run_table() {                   # the runs and their results (--add: the new one
     printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' run "raw data" L0 work L1 LYSO "steps to make"
     for i in "${!RUNS[@]}"; do
         r=${RUNS[$i]}; todo=$(missing "$r"); note=""
+        direct_todo "$r" "$todo" && todo=$(echo 0 ${todo//[13]/})     # step 0 makes 1 and 3
         if [ -n "$ADD" ] && [ -z "$todo" ] && [[ " ${NEW[*]} " != *" ${NAMES[$i]} "* ]]; then hid=$((hid + 1)); continue; fi
         busy "$r" && note="  (single_run_analysis.sh works on it now: waited for)"
         printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' "${NAMES[$i]}" "$(raw_state "$r")" "$(mark "$r" 1)" \
@@ -471,7 +485,8 @@ if [ "$DRY" = 1 ]; then
     if [ "$FROM" -le 3 ]; then echo; run_table; fi
     echo
     for i in "${!RUNS[@]}"; do
-        for s in $(missing "${RUNS[$i]}"); do
+        todo=$(missing "${RUNS[$i]}"); direct_todo "${RUNS[$i]}" "$todo" && todo="0 ${todo//[13]/}"
+        for s in $todo; do
             cmd_of "$s" "${RUNS[$i]}"; printf '  %d %-15s ' "$s" "${SHORT[$s]}"; show_cmd "$s"
         done
     done
@@ -583,7 +598,7 @@ step() {                        # step <step> <name> <folders for RETIRED...>: r
         log "$name: step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
         if [ "$s" -le 3 ]; then
             rlog "$name" "step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
-            drop "$name" "step $s ${SHORT[$s]} failed (exit code $rc; its messages are above; redo: sh $DAQ/scripts/single_run_analysis.sh $(printf %q "$r") --from $s)"
+            drop "$name" "step $s ${SHORT[$s]} failed (exit code $rc; its messages are above; redo: sh $DAQ/scripts/single_run_analysis.sh $(printf %q "$r") $([ "$s" -eq 0 ] && echo "--to 3" || echo "--from $s"))"
             return 1
         fi
         table
@@ -631,6 +646,11 @@ if [ "$FROM" -le 3 ]; then
                 [ "$waited" -ge 3600 ] && break
                 sleep 20; waited=$((waited + 20)); st=$(raw_state "$r")
             done
+            if [[ $st == dat* || $st == direct ]]; then      # .dat files only, or a direct pass that stopped
+                cmd_of 0 "$r"; step 0 "$name" "$r" || { exec 8>&-; continue; }
+                for s in 1 3; do in_range "$s" && DID[$name,$s]="step 0, ${DID[$name,0]#made, }"; done
+                todo=$(missing "$r") st=ready             # L0 and LYSO made by it; L1 still to do
+            fi
             if [ "$st" != ready ]; then
                 case $st in
                     converting*|recording*) why="raw data still not ready after 1 h ($st; see the DAQ page)" ;;
@@ -659,7 +679,7 @@ if [ "$TO" -ge 4 ]; then
             fi
         done
         [ -z "${FAILED[$name]:-}" ] && [ "$raw5" = 1 ] && rs=$(raw_state "$r") && [ "$rs" != ready ] &&
-            drop "$name" "step 5 reads the raw data, which are not ready ($rs)"
+            drop "$name" "step 5 reads the raw data, which are not ready ($rs$([[ $rs == dat* || $rs == direct ]] && echo "; its direct pass first: sh $DAQ/scripts/single_run_analysis.sh $(printf %q "$r") --to 3"))"
     done
     if [ ${#FAILED[@]} -gt 0 ]; then
         kept=(); for i in "${!RUNS[@]}"; do [ -z "${FAILED[${NAMES[$i]}]:-}" ] && kept+=("${RUNS[$i]}"); done

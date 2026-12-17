@@ -81,6 +81,22 @@ python3 scripts/reduce_run.py 109-118 --check   # what is missing; nothing writt
 python3 scripts/reduce_run.py 109-118           # one run after the other
 ```
 
+Runs without ROOT files (2026-12-17; the DAQ no longer converts by default since Web9694DAQ 1.0.34):
+[`scripts/direct_run.py`](scripts/direct_run.py) makes the same results straight from the `.dat` files, with no full
+conversion. It writes `root/` files with the TOF channels only, computed record by record as raw2root_new does, for
+L0. Then it runs L0, `pqrs_area.py` (which reads the LYSO records from the `.dat` files with the same per-record code)
+and the `lyso_energy` histograms. Last, it reduces the run by the rules of `reduce_run.py`: each reduced file is read
+back and compared with the records taken from its `.dat`, and the `.dat` is deleted right after. The run then looks
+like any run that `reduce_run.py` reduced. `single_run_analysis.sh` and `combine_run_analysis.sh` run it by themselves
+for a run that has `.dat` files and no ROOT files. To keep a run whole (a source run, ...), convert it first with
+`--full` (every channel, as raw2root_new; the `.dat` files stay), or switch the conversion on in the DAQ before it.
+
+```bash
+python3 scripts/direct_run.py 208 --check       # what is done; nothing written
+python3 scripts/direct_run.py 208               # the direct pass (a stopped one goes on where it stopped)
+python3 scripts/direct_run.py 208 --full        # every channel converted, nothing analysed or deleted
+```
+
 Several runs: L0 and L1 analyse every run on its own (each in a fresh process, `--jobs N` at a time); the L2
 analyses take the runs together as one data set:
 
@@ -261,7 +277,7 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |
-| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `reduce_run.py` (a run's raw data shrunk after its analysis), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
+| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `reduce_run.py` (a run's raw data shrunk after its analysis), `direct_run.py` (a run analysed and reduced straight from its `.dat` files), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
 
 ## Reference results
 

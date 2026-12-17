@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # single_run_analysis.sh - one run of the LYSO + TOF setup through every step of the muonic X-ray search, one step
 # after the other. Every step gets the run folder (times for run 109, 30 min, thresholds 600 ADC; ~8 min in all):
+#   0  direct pass     scripts/direct_run.py <run>             only a run with .dat files and no ROOT files (below)
 #   1  L0              L0/run_l0.py <run> --keep-work          pulses, times, events                     ~2 min
 #   2  L1              L1/run_l1.py <run>                      calibration, physical hits                 ~2 min
 #   3  LYSO            scripts/pqrs_area.py <run>              P, Q, R, S charges, flood map, crystals    ~1 min
@@ -18,6 +19,11 @@
 # The first step that fails stops the script; it prints the command that goes on from there (--from N). Before each
 # step the memory is checked: at 85 % or more in use the script stops. While the run is still being recorded, or
 # converted to ROOT by the DAQ (a .part file in root/), the script waits for it (at most 1 h; Ctrl-C stops).
+# A run with only .dat files (the DAQ converts to ROOT only when asked, since Web9694DAQ 1.0.34) gets step 0 first:
+# scripts/direct_run.py puts its TOF channels into root/, runs L0, the LYSO analysis from the .dat files and the Lu-176
+# histograms, then reduces the run as reduce_run.py does, DELETING the .dat files after their check; it makes steps 1
+# and 3 (a direct pass that stopped goes on at the next call). A run to keep whole (a source run, ...): first
+# python3 scripts/direct_run.py <run> --full (every channel converted, the .dat kept), or the DAQ's conversion on.
 # One line per step start and end goes to single_run_analysis.log in the run folder; each step's results and
 # summary are in its own folder (L0/, L1/, LYSO/pqrs/, L2/muonic/, L3/muonic_xray/, L2/muons/).
 # Plots the code no longer makes (2026-12-11, see RETIRED) are removed before the step that made them, so a run
@@ -30,8 +36,9 @@ set -u
 SELF=$(realpath -- "${BASH_SOURCE[0]}")
 DAQ=$(dirname -- "$(dirname -- "$SELF")")                   # .../DAQ_YY
 PY=${PYTHON:-/usr/bin/python3}
-SHORT=("" "L0" "L1" "LYSO" "L2 muonic" "L3 muonic_xray" "L2 muons")
-WHAT=("" "pulses, times, events (~2 min)" "calibration, physical hits (~2 min)"
+SHORT=("direct pass" "L0" "L1" "LYSO" "L2 muonic" "L3 muonic_xray" "L2 muons")
+WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat files deleted)"
+      "pulses, times, events (~2 min)" "calibration, physical hits (~2 min)"
       "P, Q, R, S charges, flood map, crystals (~1 min)" "stops in the Al block, LYSO match (<1 min)"
       "LYSO spectrum of the stop candidates (seconds)" "tracks, angles, 1/beta, event pages (~2 min)")
 SUMMARY=("" L0/l0_summary.txt L1/l1_summary.txt LYSO/pqrs/summary.txt L2/muonic/muonic_summary.txt
@@ -46,6 +53,7 @@ hms() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 
 cmd_of() {                                                  # CMD = the command of step $1
     case $1 in
+        0) CMD=(env DAQYY_RUN_LOCKED=1 "$PY" "$DAQ/scripts/direct_run.py" "$RUN") ;;   # this script holds the lock
         1) CMD=("$PY" "$DAQ/L0/run_l0.py" "$RUN" --keep-work) ;;
         2) CMD=("$PY" "$DAQ/L1/run_l1.py" "$RUN") ;;
         3) CMD=("$PY" "$DAQ/scripts/pqrs_area.py" "$RUN") ;;
@@ -91,8 +99,10 @@ done
 NAME=$(basename -- "$RUN")
 
 # ---- the raw data (steps 1 and 3 read it): every non-empty .dat needs its .root
-raw_state() {                    # ready | empty | converting N | recording N | missing N  (N: .dat without .root)
+raw_state() {        # ready | empty | converting N | recording N | missing N | dat N | direct  (N: .dat without .root)
     local dat n=0 full=0 recent=0
+    if [ -f "$RUN/direct_run.json" ] && ! grep -q '"state": "done"' "$RUN/direct_run.json" &&
+       ! grep -qs '"state": "done"' "$RUN/reduction.json"; then echo direct; return; fi   # root/: TOF channels only
     for dat in "$RUN"/dat/*.dat; do
         [ -s "$dat" ] || continue
         full=$((full + 1))
@@ -105,14 +115,22 @@ raw_state() {                    # ready | empty | converting N | recording N | 
     elif [ "$n" -eq 0 ]; then echo ready
     elif compgen -G "$RUN/root/.*.part" >/dev/null; then echo "converting $n"
     elif [ "$recent" -eq 1 ]; then echo "recording $n"
+    elif [ "$n" -eq "$full" ] && ! compgen -G "$RUN/root/*.root" >/dev/null; then echo "dat $n"   # step 0 makes it
     else echo "missing $n"; fi
 }
+steps() {                        # the steps to run: step 0 (direct pass) first and then not 1 and 3, which it makes
+    local s; [ "$DIRECT" = 1 ] && echo 0    # (a reduced run: not 1 and 3 either, they were made from the full data)
+    for s in $(seq "$FROM" "$TO"); do [ "$DIRECT$REDUCED" != 00 ] && { [ "$s" = 1 ] || [ "$s" = 3 ]; } || echo "$s"; done
+}
+from_of() { if [ "${1:-0}" -eq 0 ]; then echo "$FROM"; else echo "$1"; fi; }   # go on from: step 0 -> --from FROM
 state="not needed (steps $FROM-$TO do not read it)"
 if [ "$FROM" -eq 1 ] || { [ "$FROM" -le 3 ] && [ "$TO" -ge 3 ]; }; then state=$(raw_state); fi   # step 1 or 3
 case $state in
     empty) die "$NAME has no data (no ROOT file, empty .dat): nothing to analyse" ;;
     missing*) die "$NAME: ${state#missing } .dat file(s) without a ROOT file, and none is being recorded or converted: see the DAQ page (did the conversion fail?)" ;;
 esac
+DIRECT=0; [[ $state == dat* || $state == direct ]] && DIRECT=1   # .dat files only (or a direct pass that stopped)
+REDUCED=0; [ "$DIRECT" = 0 ] && [ -f "$RUN/reduction.json" ] && REDUCED=1   # L0 and LYSO refuse reduced raw data
 
 # ---- Python with ROOT; one thread per step
 pycheck() { "$PY" -c 'import ROOT, numpy, scipy, matplotlib, tomllib' >/dev/null 2>&1; }
@@ -130,9 +148,11 @@ if [ "$DRY" = 1 ]; then
     echo "Run      : $NAME  ($RUN)"
     echo "Raw data : $state"
     echo "Steps $FROM-$TO, dry run (nothing is started):"
-    for s in $(seq "$FROM" "$TO"); do
+    for s in $(steps); do
         cmd_of "$s"; printf '  %d %-15s ' "$s" "${SHORT[$s]}"; printf '%q ' "${CMD[@]}"; echo
     done
+    [ "$DIRECT" = 0 ] || echo "  (steps 1 and 3: made by step 0, which also reduces the run and deletes its .dat files)"
+    [ "$REDUCED" = 0 ] || echo "  (steps 1 and 3: kept; the run is reduced, and their results were made from the full data)"
     exit 0
 fi
 
@@ -158,7 +178,7 @@ log "start: steps $FROM-$TO, code in $DAQ"
 
 CUR=""
 trap 'echo; log "interrupted${CUR:+ during step $CUR}";
-      echo "Interrupted${CUR:+ during step $CUR}. Go on with: sh $SELF $RUN --from ${CUR:-$FROM} --to $TO" >&2; exit 130' INT TERM
+      echo "Interrupted${CUR:+ during step $CUR}. Go on with: sh $SELF $RUN --from $(from_of "$CUR") --to $TO" >&2; exit 130' INT TERM
 
 # ---- wait while the DAQ still records the run or converts it to ROOT
 if [[ $state == converting* || $state == recording* ]]; then
@@ -171,11 +191,13 @@ if [[ $state == converting* || $state == recording* ]]; then
         if [ "$waited" -ge 3600 ]; then log "gave up waiting for the raw data ($state)"; die "waited 1 h for $NAME ($state): see the DAQ page"; fi
         sleep 20; waited=$((waited + 20)); state=$(raw_state)
     done
-    [ "$state" = ready ] || { log "raw data: $state"; die "$NAME: $state .dat file(s) without a ROOT file after the wait: see the DAQ page"; }
-    log "raw data ready after $(hms "$waited") of waiting"
+    [[ $state == ready || $state == dat* ]] || { log "raw data: $state"; die "$NAME: $state .dat file(s) without a ROOT file after the wait: see the DAQ page"; }
+    log "raw data $state after $(hms "$waited") of waiting"
+    [[ $state == dat* ]] && DIRECT=1
 fi
 
 declare -a STATUS TIME
+[ "$REDUCED" = 1 ] && STATUS[1]="kept (reduced)" && STATUS[3]="kept (reduced)"
 retire() {                       # removes step $1's retired plots (in the run folder or runNNNNN_analysis)
     local pat b f n=0
     for pat in ${RETIRED[$1]}; do
@@ -188,15 +210,16 @@ retire() {                       # removes step $1's retired plots (in the run f
 }
 res() { local b; for b in "$RUN" "${RUN}_analysis"; do [ -e "$b/$1" ] && { echo "$b/$1"; return 0; }; done; return 1; }
 table() {
+    local s                      # (a global s gave the failure message and its go-on command the last step)
     echo
     echo "==== $NAME: steps $FROM-$TO, $(hms $(( $(date +%s) - T0 ))) ===="
-    for s in $(seq "$FROM" "$TO"); do
+    for s in $([ "$DIRECT" = 0 ] || echo 0) $(seq "$FROM" "$TO"); do
         printf '  %d %-15s %-12s %s\n' "$s" "${SHORT[$s]}" "${STATUS[$s]:-not run}" "${TIME[$s]:-}"
     done
 }
 
 # ---- the steps
-for s in $(seq "$FROM" "$TO"); do
+for s in $(steps); do
     cmd_of "$s"
     if [ "$s" -eq 4 ] && ! res LYSO/pqrs/lyso_events.root >/dev/null; then
         log "step 4 not started: no LYSO/pqrs/lyso_events.root"
@@ -207,7 +230,7 @@ for s in $(seq "$FROM" "$TO"); do
         log "step $s ${SHORT[$s]} not started: $memtxt"
         echo "STOP before step $s: $memtxt (85 % or more in use). The 5 biggest memory users:" >&2
         ps -eo user,pid,rss,etime,comm --sort=-rss | head -n 6 >&2
-        echo "Go on when there is room again: sh $SELF $RUN --from $s --to $TO" >&2
+        echo "Go on when there is room again: sh $SELF $RUN --from $(from_of "$s") --to $TO" >&2
         exit 3
     fi
     echo
@@ -223,10 +246,11 @@ for s in $(seq "$FROM" "$TO"); do
         STATUS[$s]="FAILED ($rc)"; log "step $s ${SHORT[$s]} FAILED, exit code $rc, after ${TIME[$s]}"
         table
         echo "Step $s (${SHORT[$s]}) failed with exit code $rc: its messages are above. When it is fixed, go on with:" >&2
-        echo "  sh $SELF $RUN --from $s --to $TO" >&2
+        echo "  sh $SELF $RUN --from $(from_of "$s") --to $TO" >&2
         exit "$rc"
     fi
     STATUS[$s]=ok; log "step $s ${SHORT[$s]} ok, ${TIME[$s]}"
+    [ "$s" -eq 0 ] && STATUS[1]="done (step 0)" && STATUS[3]="done (step 0)"
 done
 
 # ---- the end: what ran, the main numbers, where to look

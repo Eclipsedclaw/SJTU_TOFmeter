@@ -128,7 +128,7 @@ state="not needed (steps $FROM-$TO do not read it)"
 if [ "$FROM" -eq 1 ] || { [ "$FROM" -le 3 ] && [ "$TO" -ge 3 ]; }; then state=$(raw_state); fi   # step 1 or 3
 case $state in
     empty) die "$NAME has no data (no ROOT file, empty .dat): nothing to analyse" ;;
-    missing*) die "$NAME: ${state#missing } .dat file(s) without a ROOT file, and none is being recorded or converted: see the DAQ page (did the conversion fail?)" ;;
+    missing*) die "$NAME: ${state#missing } .dat file(s) without a ROOT file, and none is being recorded or converted (a DAQ conversion that failed or was stopped?). Convert those as raw2root_new does (the .dat files stay): $PY $DAQ/scripts/direct_run.py $RUN --full; then run this again" ;;
 esac
 DIRECT=0; [[ $state == dat* || $state == direct ]] && DIRECT=1   # .dat files only (or a direct pass that stopped)
 REDUCED=0; [ "$DIRECT" = 0 ] && [ -f "$RUN/reduction.json" ] && REDUCED=1   # L0 and LYSO refuse reduced raw data
@@ -163,7 +163,7 @@ if [ -w "$RUN" ]; then LOGDIR=$RUN; else
 fi
 LOG=$LOGDIR/single_run_analysis.log
 exec 9>>"$LOG" || die "cannot write $LOG"
-flock -n 9 || die "single_run_analysis.sh is already running on $NAME (it holds $LOG)"
+flock -n 9 || die "another analysis works on $NAME now (single_run_analysis.sh, combine_run_analysis.sh, direct_run.py, reduce_run.py, purge_dat.py or remove_full_root.py holds $LOG): try again when it is done"
 log() { printf '%s %s %s\n' "$(date '+%F %T')" "$NAME" "$*" >&9; }
 mem() { awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{s=$2} /^SwapFree/{f=$2}
              END{u = int(100*(t-a)/t); printf "%d mem_used=%d%% avail=%.1fGiB swap_used=%dMiB", u, u, a/1048576, (s-f)/1024}' /proc/meminfo; }
@@ -192,7 +192,7 @@ if [[ $state == converting* || $state == recording* ]]; then
         if [ "$waited" -ge 3600 ]; then log "gave up waiting for the raw data ($state)"; die "waited 1 h for $NAME ($state): see the DAQ page"; fi
         sleep 20; waited=$((waited + 20)); state=$(raw_state)
     done
-    [[ $state == ready || $state == dat* ]] || { log "raw data: $state"; die "$NAME: $state .dat file(s) without a ROOT file after the wait: see the DAQ page"; }
+    [[ $state == ready || $state == dat* ]] || { log "raw data: $state"; die "$NAME: ${state#missing } .dat file(s) without a ROOT file after the wait (a DAQ conversion that failed or was stopped?). Convert those as raw2root_new does (the .dat files stay): $PY $DAQ/scripts/direct_run.py $RUN --full; then run this again"; }
     log "raw data $state after $(hms "$waited") of waiting"
     [[ $state == dat* ]] && DIRECT=1
 fi

@@ -54,6 +54,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
 import argparse
+import fcntl
 import glob
 import json
 import mmap
@@ -71,7 +72,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -268,6 +269,24 @@ def dat_id(path):
 def dat_old(path):
     """Older than DAT_KEEP_DAYS (its last write: the end of its recording)?"""
     return time.time() - os.path.getmtime(path) > DAT_KEEP_DAYS * 86400
+
+
+def lock_run(run):
+    """(the run's lock as an open file, or None, "" when the caller holds it): its single_run_analysis.log, as the
+    analysis shells, direct_run.py, purge_dat.py and remove_full_root.py take it (1.1.3: no analysis reads the raw files
+    while they are reduced and swapped). None with the reason when another one holds it."""
+    if os.environ.get("DAQYY_RUN_LOCKED"):
+        return None, ""
+    try:
+        fh = open(os.path.join(run, "single_run_analysis.log"), "a")
+    except OSError as err:
+        return None, f"its lock cannot be opened ({err.strerror})"
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None, "another analysis works on it now (its lock, single_run_analysis.log, is taken): next time"
+    return fh, ""
 
 
 def read_progress(R):
@@ -615,30 +634,39 @@ def main():
     failed = []
     for run in runs:
         R = run_paths(run)
-        rec = mc.reduction_of(run)
-        if rec is not None and rec.get("state") == "swapping" and not args.check:
-            print(f"{os.path.basename(run)}: reduced but stopped during the swap: finished now", flush=True)
-            finish(R, rec)
-            continue
-        if rec is not None:
-            print(f"{os.path.basename(run)}: already reduced ({rec.get('finished') or rec.get('created', '?')}): "
-                  "nothing to do", flush=True)
-            continue
-        if args.check:
-            bad = conditions(R, args.keep_full)[0]
-            print(f"{os.path.basename(run)}: " + ("ready" if not bad else "not ready:\n    " + "\n    ".join(bad)),
-                  flush=True)
-            if bad:
-                failed.append(os.path.basename(run))
+        lock, why = (None, "") if args.check else lock_run(run)
+        if why:
+            print(f"{os.path.basename(run)}: not reduced: {why}", flush=True)
+            failed.append(os.path.basename(run))
             continue
         try:
-            ok = reduce_one(run, args.keep_full)
-        except Exception as err:                # noqa: BLE001  (one run's failure never stops the others)
-            traceback.print_exc()
-            print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
-            ok = False
-        if not ok:
-            failed.append(os.path.basename(run))
+            rec = mc.reduction_of(run)          # (read with the lock held: another reduction may just have finished)
+            if rec is not None and rec.get("state") == "swapping" and not args.check:
+                print(f"{os.path.basename(run)}: reduced but stopped during the swap: finished now", flush=True)
+                finish(R, rec)
+                continue
+            if rec is not None:
+                print(f"{os.path.basename(run)}: already reduced ({rec.get('finished') or rec.get('created', '?')}): "
+                      "nothing to do", flush=True)
+                continue
+            if args.check:
+                bad = conditions(R, args.keep_full)[0]
+                print(f"{os.path.basename(run)}: " + ("ready" if not bad else "not ready:\n    " + "\n    ".join(bad)),
+                      flush=True)
+                if bad:
+                    failed.append(os.path.basename(run))
+                continue
+            try:
+                ok = reduce_one(run, args.keep_full)
+            except Exception as err:                # noqa: BLE001  (one run's failure never stops the others)
+                traceback.print_exc()
+                print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
+                ok = False
+            if not ok:
+                failed.append(os.path.basename(run))
+        finally:
+            if lock:
+                lock.close()
     if len(runs) > 1:
         print(f"{len(runs) - len(failed)} of {len(runs)} run(s) "
               + ("ready" if args.check else "reduced") + (f"; not: {', '.join(failed)}" if failed else ""))

@@ -4,7 +4,7 @@
 #
 # Per run, only what the run does not have yet (one run after the other; the steps of single_run_analysis.sh):
 #   0  direct pass     scripts/direct_run.py <run>                   a run with only .dat files: makes 1 and 3 and
-#                      reduces the run (its .dat files deleted once older than 7 days; see single_run_analysis.sh)
+#                      reduces the run (its .dat files deleted once older than 3 days; see single_run_analysis.sh)
 #   1  L0              L0/run_l0.py <run> --keep-work                if no L0/l0.root + summary        ~2 min a run
 #   2  L1              L1/run_l1.py <run>                            if no L1/l1.root + summary        ~2 min a run
 #   3  LYSO            scripts/pqrs_area.py <run>                    if no LYSO/pqrs/lyso_events.root  ~1 min a run
@@ -68,7 +68,7 @@ DAQ=$(dirname -- "$(dirname -- "$SELF")")                   # .../DAQ_YY
 PY=${PYTHON:-/usr/bin/python3}
 ORIG=("$@")
 SHORT=("direct pass" "L0" "L1" "LYSO" "L1 table" "LYSO all runs" "L2 muonic" "L3 muonic_xray" "L2 muons")
-WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat kept 7 days)"
+WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat kept 3 days)"
       "pulses, times, events" "calibration, physical hits" "P, Q, R, S charges, flood map, crystals"
       "each run's L1 constants side by side" "flood map and crystals of all the runs together"
       "stops in the Al block, LYSO match" "LYSO spectrum of the stop candidates, corner selection"

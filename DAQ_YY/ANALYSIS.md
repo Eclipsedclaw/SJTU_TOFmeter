@@ -70,7 +70,7 @@ python3 L3/lyso_energy/lyso_energy.py --multi 109-118   # or one run folder
 Shrinking a run after its analysis (2026-12-17; a 30-min multi-thread run: ~68 GB of `.dat` and `.root` -> ~1 GB):
 [`scripts/reduce_run.py`](scripts/reduce_run.py) checks every `.root` file record by record against its `.dat`,
 keeps the TOF records of the events with a two-end hit and the LYSO records within -10..+20 us of them, deletes each
-checked `.dat` older than 7 days (younger ones stay for `purge_dat.py`, below) and replaces `root/` with the reduced
+checked `.dat` older than 3 days (younger ones stay for `purge_dat.py`, below) and replaces `root/` with the reduced
 files; `LYSO/pqrs/lyso_events.root` is shrunk the same way. It needs the run's L0 (with `--keep-work`), LYSO and `lyso_energy` histograms made first from the full data
 (it checks them). A reduced run (`runNNNNN/reduction.json`) is never analysed again from its raw data: L0 step 1,
 `pqrs_area.py` and `lyso_energy.py` keep its results of the full data, the combined steps add up its partial files as
@@ -86,7 +86,7 @@ Runs without ROOT files (2026-12-17; the DAQ no longer converts by default since
 conversion. It writes `root/` files with the TOF channels only, computed record by record as raw2root_new does, for
 L0. Then it runs L0, `pqrs_area.py` (which reads the LYSO records from the `.dat` files with the same per-record code)
 and the `lyso_energy` histograms. Last, it reduces the run by the rules of `reduce_run.py`: each reduced file is read
-back and compared with the records taken from its `.dat`, and a checked `.dat` older than 7 days is deleted (younger
+back and compared with the records taken from its `.dat`, and a checked `.dat` older than 3 days is deleted (younger
 ones stay for `purge_dat.py`). The run then looks
 like any run that `reduce_run.py` reduced. `single_run_analysis.sh` and `combine_run_analysis.sh` run it by themselves
 for a run that has `.dat` files and no ROOT files. To keep a run whole (a source run, ...), convert it first with
@@ -98,9 +98,9 @@ python3 scripts/direct_run.py 208               # the direct pass (a stopped one
 python3 scripts/direct_run.py 208 --full        # every channel converted, nothing analysed or deleted
 ```
 
-Freeing the disk (2026-12-17). A checked `.dat` file younger than 7 days stays, so a reduction found wrong can still
+Freeing the disk (2026-12-17). A checked `.dat` file younger than 3 days stays, so a reduction found wrong can still
 be made again. [`scripts/purge_dat.py`](scripts/purge_dat.py) deletes it later: only in a reduced run, only when
-`reduction.json` lists its check as OK with the file's size and time, the file is still that file, older than 7 days,
+`reduction.json` lists its check as OK with the file's size and time, the file is still that file, older than 3 days,
 and no analysis holds the run's lock. Run it by hand or once a day from your crontab.
 [`scripts/remove_full_root.py`](scripts/remove_full_root.py) deletes the DAQ's full ROOT files of runs that keep their
 `.dat` files (the paddle runs), each only after the same record-by-record check as `reduce_run.py`. It leaves alone
@@ -298,7 +298,7 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |
-| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `reduce_run.py` (a run's raw data shrunk after its analysis), `direct_run.py` (a run analysed and reduced straight from its `.dat` files), `purge_dat.py` (checked `.dat` files deleted after 7 days), `remove_full_root.py` (the DAQ's full ROOT files deleted where the `.dat` files stay), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
+| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `reduce_run.py` (a run's raw data shrunk after its analysis), `direct_run.py` (a run analysed and reduced straight from its `.dat` files), `purge_dat.py` (checked `.dat` files deleted after 3 days), `remove_full_root.py` (the DAQ's full ROOT files deleted where the `.dat` files stay), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
 
 ## Reference results
 

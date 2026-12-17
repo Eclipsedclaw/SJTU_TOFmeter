@@ -15,7 +15,7 @@ from the .dat files with the same results:
   5 reduce   reduce_run.py's rules: per .dat file its reduced ROOT file (the TOF records of the L0 events with a
              two-end hit and the LYSO records within -10 .. +20 us of them; the same trees, branches and values as
              reduce_run.py takes from a full ROOT file), read back and compared with the records taken from the .dat
-             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted if older than 7 days (else
+             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted if older than 3 days (else
              purge_dat.py deletes it later; the user's rule); at
              the end reduction_entries.npz, the shrunk lyso_events.root, reduction.json and root/ <- root_reduced/.
 Afterwards the run is a reduced run, as if reduce_run.py had reduced it: L1 and the later steps run as usual.
@@ -63,7 +63,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -605,7 +605,7 @@ def reduce_direct(R, rec, keep_dat):
             with np.load(kept_path) as z:                 # reduced before this call
                 local = {int(c): z[f"ch{int(c)}"] for c in z["channels"]}
             note = "reduced before"
-            if s in dats and not keep_dat and rr.dat_old(dats[s]):     # (only a .dat older than 7 days)
+            if s in dats and not keep_dat and rr.dat_old(dats[s]):     # (only a .dat older than 3 days)
                 os.remove(dats[s])
                 note += ", .dat deleted"
             checks.append({"file": s, "records": int(f["records"]), "kept": int(sum(len(v) for v in local.values())),
@@ -673,7 +673,7 @@ def reduce_direct(R, rec, keep_dat):
                 done[s] = {"checked": mc.now_text(), "dat_bytes": int(f["dat"][1]), "dat_id": f["dat"],
                            "records": int(out.records), "kept": int(out.kept)}
                 rr.write_json(R.progress, prog)
-                if rr.dat_old(dats[s]):                   # the user's rule: only a .dat older than 7 days
+                if rr.dat_old(dats[s]):                   # the user's rule: only a .dat older than 3 days
                     os.remove(dats[s])
                     note += ", .dat deleted"
                 else:

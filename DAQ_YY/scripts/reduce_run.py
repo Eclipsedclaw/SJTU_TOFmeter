@@ -7,7 +7,7 @@ events with tracks, and the LYSO records near them. This script keeps that part 
 rules, 2026-12-16/17):
   .dat   each file is checked: its .root file holds the same records (per channel, in order: ttt, tbusy, nsamps
          and a checksum of every sample) and its reduced file exactly the kept ones (read back). Since 2026-12-17
-         (1.1.0) a checked .dat is deleted only when older than 7 days; younger ones stay, and purge_dat.py deletes
+         (1.1.0; 3 days since 1.1.2) a checked .dat is deleted only when older than 3 days; younger ones stay, and purge_dat.py deletes
          them later (only the same file: its size and time are noted). The .conf files stay.
   TOF    (every board but the LYSO's): the records of L0's events with at least one two-end hit, whole (their
          one-end hits stay); events of one-end hits only and the records L0 put in no event (noise bursts) go.
@@ -71,7 +71,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -85,7 +85,7 @@ OLD_DIR = "root_full.deleting"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")
 LYSO_TMP = "lyso_events.root.reduced.tmp"
 FREE_MIN = 5e9                              # bytes free on the run's disk before starting
-DAT_KEEP_DAYS = 7                           # a checked .dat is deleted only when older (the user, 2026-12-17);
+DAT_KEEP_DAYS = 3                           # a checked .dat is deleted only when older (the user, 2026-12-17);
                                             # younger ones stay for purge_dat.py
 
 ROOT.gInterpreter.Declare("""
@@ -497,7 +497,7 @@ def reduce_one(run, keep_full):
                           "root_id": [rs.st_size, rs.st_mtime_ns], "records": int(n_in), "kept": int(n_kept)}
             if not keep_full:
                 write_json(R.progress, prog)
-                if dat_old(dat):                          # the user's rule: only a .dat older than 7 days
+                if dat_old(dat):                          # the user's rule: only a .dat older than 3 days
                     os.remove(dat)
                     what = ", .dat deleted"
                 else:

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-purge_dat.py  -  delete the .dat files of reduced runs once they are older than 7 days (the user's rule, 2026-12-17)
+purge_dat.py  -  delete the .dat files of reduced runs once they are older than 3 days (the user's rule, 2026-12-17)
 
 reduce_run.py and direct_run.py check every .dat file of a run while they reduce it, but delete a checked .dat file
-only when it is older than 7 days; the younger ones stay (a reduction found wrong can then still be made again).
+only when it is older than 3 days; the younger ones stay (a reduction found wrong can then still be made again).
 This script deletes them later. A .dat file goes only when all of these hold:
   * the run is reduced (reduction.json, state "done");
   * reduction.json lists the file's check as OK, with the file's size and time at the check ("dat_id"; reductions
     before reduce_run 1.1.0 / direct_run 1.1.0 noted none: their .dat files were deleted at the check anyway);
-  * the file is still that same file (same size and time) and older than 7 days (its time: the end of its recording);
+  * the file is still that same file (same size and time) and older than 3 days (its time: the end of its recording);
   * no analysis works on the run now (its lock, single_run_analysis.log, is free).
 Nothing else is touched: .conf files, ROOT files, runs that are not reduced (special/source runs keep everything).
 
@@ -31,8 +31,8 @@ import json
 import sys
 import time
 
-VERSION = "1.0.0"
-DAYS = 7                                    # reduce_run.DAT_KEEP_DAYS (not imported: no ROOT needed here)
+VERSION = "1.0.1"
+DAYS = 3                                    # reduce_run.DAT_KEEP_DAYS (not imported: no ROOT needed here)
 DATA_ROOT = os.environ.get("DAQYY_DATA", "/data/data/jiancheng/DAQ_yy_data")
 LOG = "purge_dat.log"
 

@@ -154,7 +154,10 @@ class Data:
 class RawRecords:
     """The run's raw records, read back one at a time: each read opens the record's file, takes the entry's
     samples from its channel tree and closes the file again, so nothing stays in memory between reads. (Trees
-    kept open keep the baskets they read: with 36 channels about 50 MB more per page, 2026-11-28.)"""
+    kept open keep the baskets they read: with 36 channels about 50 MB more per page, 2026-11-28.)
+    A reduced run (../scripts/reduce_run.py, 2026-12-17): its files keep only some records, while L0 numbers the
+    entries of the full run; reduction_entries.npz beside its reduction.json gives per channel the full-run entries
+    kept (in order), so an entry is found again in the reduced files (a record that was not kept: None)."""
 
     def __init__(self, files):
         self.files = list(files)
@@ -169,8 +172,16 @@ class RawRecords:
             f.Close()
         # first entry of each file per channel: entries count on from file to file, as step 1 numbers them
         self.starts = {chid: np.concatenate([[0], np.cumsum(n)]) for chid, n in counts.items()}
+        self.kept = reduced_entries(self.files[0], {c: int(s[-1]) for c, s in self.starts.items()}) \
+            if self.files else {}
 
     def read(self, chid, entry):
+        kept = self.kept.get(int(chid))
+        if kept is not None:                 # a reduced run: the full run's entry -> the reduced files' entry
+            j = int(np.searchsorted(kept, entry))
+            if j >= len(kept) or kept[j] != entry:
+                return None
+            entry = j
         starts = self.starts.get(int(chid))
         if starts is None or not 0 <= entry < starts[-1]:
             return None
@@ -184,6 +195,31 @@ class RawRecords:
         samples = np.frombuffer(tree.chdata, dtype=np.uint16, count=tree.nsamps).astype(np.float64)
         f.Close()
         return samples
+
+
+def reduced_entries(path, have):
+    """{channel: the full-run entries kept, sorted} of the reduced run that `path` belongs to (mc.REDUCTION_ENTRIES
+    beside its reduction.json), for the channels whose files hold the reduced records (have: entries per channel in
+    the files); {} for a run with its full raw data."""
+    rec = mc.reduction_of(path)
+    if rec is None:
+        return {}
+    npz = os.path.join(os.path.dirname(rec["path"]), mc.REDUCTION_ENTRIES)
+    if not os.path.isfile(npz):
+        print(f"WARNING: {npz} is missing: the waveforms of this reduced run cannot be found")
+        return {c: np.zeros(0, np.int64) for c in have}
+    with np.load(npz) as z:
+        chans, full, start, ent = (z[k] for k in ("channels", "full", "start", "entries"))
+    out = {}
+    for i, c in enumerate(chans.tolist()):
+        e = ent[start[i]:start[i + 1]]
+        if have.get(c) == len(e):
+            out[c] = e
+        elif have.get(c) != int(full[i]):     # neither the reduced nor the full records: entries cannot be trusted
+            print(f"WARNING: ch{c}: {have.get(c)} records in the files, {len(e)} kept and {int(full[i])} in the full "
+                  f"run by {npz}: its waveforms are not shown")
+            out[c] = np.zeros(0, np.int64)
+    return out
 
 
 READOUT_LEN = 2.0      # cm: the readout box drawn beyond each paddle end

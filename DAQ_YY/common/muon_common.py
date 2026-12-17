@@ -788,6 +788,38 @@ def check_run_files(rf, report=print):
                  + " (still being converted?): wait for it, or take the converted ones with --files")
 
 
+REDUCTION_FILE = "reduction.json"     # in a run folder whose raw data scripts/reduce_run.py reduced (2026-12-17)
+REDUCTION_ENTRIES = "reduction_entries.npz"     # beside it: per channel the full-run entries the reduced files keep
+
+
+def reduction_of(path):
+    """The reduction record (runNNNNN/reduction.json, ../scripts/reduce_run.py) of the run that `path` belongs to;
+    None for a run with its full raw data. A reduced run keeps only the TOF records of the events with a two-end hit
+    and the LYSO records near them: its per-run results (L0, L1, LYSO/pqrs and every partial made from them) come
+    from the full data and are never made again from the reduced files."""
+    p = os.path.realpath(os.path.expanduser(path))
+    run = run_folder_of(p if os.path.isdir(p) else os.path.dirname(p))
+    f = os.path.join(run, REDUCTION_FILE) if run else ""
+    if not run or not os.path.isfile(f):
+        return None
+    try:
+        with open(f, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        rec = {}
+    rec["path"] = f
+    return rec
+
+
+def refuse_reduced(path, what):
+    """Stop when the run of `path` is reduced: `what` would be made from the reduced raw data."""
+    rec = reduction_of(path)
+    if rec is not None:
+        sys.exit(f"ERROR: {os.path.dirname(rec['path'])} is reduced ({REDUCTION_FILE}, {rec.get('created', '?')}): "
+                 f"its raw files keep only the TOF events with a two-end hit and the LYSO records near them, so {what} "
+                 "would differ from the results made from the full data, which stay as they are")
+
+
 def channel_chains(files):
     """{channel id: TChain of its ch<id> tree through the run's ROOT files in file order}: entries count on
     from file to file, as step 1 numbers them (the event pages read the waveforms back the same way)."""

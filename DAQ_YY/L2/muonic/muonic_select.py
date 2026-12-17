@@ -131,7 +131,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -287,7 +287,8 @@ def read_lyso(run, origin_ns, t0=None, near=None):
     """The run's LYSO events (pqrs_area.py), on L0's time axis and sorted by time; None if there are none. With t0
     (the tracks' middle-layer times, ns) and near (ns from them): only the events near a track, the ones a partial
     keeps (a multi-thread DAQ run has ~20 million LYSO events, ~10 GB in memory all together); out["n_all"] counts
-    them all (0.4.5)."""
+    them all (0.4.5). A file shrunk by ../../scripts/reduce_run.py (only the LYSO events near TOF events; 0.4.7):
+    n_all is the full run's count from its info, and `near` must lie inside the window it kept."""
     path = os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)
     if not os.path.isfile(path):
         return None
@@ -335,6 +336,13 @@ def read_lyso(run, origin_ns, t0=None, near=None):
     out["busy"] = float(np.mean(list(busy.values()))) if busy else float("nan")
     out["span_s"] = float(info.get("span_s", float("nan")))
     out["path"] = path
+    red = info.get("reduction") or {}
+    if red:                                  # shrunk: the rate needs the full run's count; nothing near a track lost
+        w = red.get("window_ns") or [0.0, 0.0]
+        if near is not None and (near[0] < w[0] or near[1] > w[1]):
+            sys.exit(f"ERROR: {path} keeps only the LYSO events from {w[0] / 1e3:g} to {w[1] / 1e3:g} us around the "
+                     f"TOF events (reduced run), but these settings look at {near[0] / 1e3:g} .. {near[1] / 1e3:g} us")
+        n_all = int(red["events_full"])
     out["n_all"] = n_all
     return out
 

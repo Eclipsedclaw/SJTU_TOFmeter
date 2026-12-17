@@ -31,6 +31,11 @@ Steps (for each run, and for all the given runs together when there are several)
      less than the window before the earliest time that file can bring) wait for it; every number, plot and event
      is the same as when the whole run is read at once. 1.7.1: a corner without records in some files no longer
      holds the other corners' events back; the temporary tree of a killed run is removed at the next run.
+     Reduced runs (1.7.2): a run that reduce_run.py reduced (runNNNNN/reduction.json: its raw files keep only the TOF
+     events with a two-end hit and the LYSO records near them, its lyso_events.root only the LYSO events near them)
+     is never analysed again: its results and partial files stay as made from the full data, the combined analysis
+     adds up its partials as they are (an ID map, gate, window or energy range that differs from theirs stops it),
+     and --freeze and --build-id-map refuse it.
   2. Events. The four channels' records are sorted by time; a gap of more than --window ns starts a new event.
      The event's time (time_ns) is the earliest trigger stamp (ttt x 2 ns) of its corners; the mean of its clean
      corners' times above (time_t50_ns, the event time before 1.5.0) has a second peak 15-20 ns late, from the
@@ -169,7 +174,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -452,6 +457,7 @@ MEASURED = {"ttt": np.uint64, "tbusy": np.uint64, "nsamps": np.int32, "base": np
 def run_meta(folder, args):
     """What read_run knows of a run before its records: files, entries and first ttt per channel and file, .conf."""
     declare()
+    mc.refuse_reduced(folder, "pqrs_area.py's LYSO analysis of the run")
     rf = mc.run_files(folder)
     mc.check_run_files(rf) if hasattr(mc, "check_run_files") else None
     file_ids = [file_id(p) for p in rf.files]      # the key of partial_records: the files as they were when read
@@ -1676,6 +1682,7 @@ def energy_of_runs(runs, args):
     one after the other, in log bins of FREEZE_LOG_BIN), rounded up; en_min, en_bin as energy_range."""
     hist, below, n = np.zeros(0, np.int64), 0, 0
     for folder in runs:
+        mc.refuse_reduced(folder, "the energy range from its lyso_events.root (only the LYSO events near TOF events)")
         s = complete_events(os.path.join(run_pqrs_dir(folder), "lyso_events.root"), ["s"])["s"]
         s = s[np.isfinite(s) & (s > 0)]
         n += len(s)
@@ -2034,6 +2041,15 @@ def records_state(folder, args, chans, idm):
     out = run_pqrs_dir(folder)
     R = load_partial(os.path.join(out, PARTIAL_RECORDS))
     ev_path = os.path.join(out, "lyso_events.root")
+    if mc.reduction_of(folder) is not None:          # 1.7.2: made from the full data, never again
+        old = R["key"] if R is not None else None
+        new = records_key(folder, chans, args, idm, file_ids=old.get("files") if old else None)
+        if old != new:
+            diff = ", ".join(k for k in new if old is None or old.get(k) != new[k]) if old else "missing"
+            sys.exit(f"ERROR: {os.path.basename(folder)} is reduced ({mc.REDUCTION_FILE}) and its "
+                     f"{PARTIAL_RECORDS} does not fit these settings ({diff}): it cannot be made again from the "
+                     "reduced raw data; analyse the reduced runs with the settings they were made with")
+        return R
     if R is None or R["key"] != records_key(folder, chans, args, idm) or not os.path.isfile(ev_path):
         return None
     if json.loads(str(R["events_file"])) != file_id(ev_path):
@@ -2104,7 +2120,14 @@ def combined_sequential(runs, args, setup, idm, chans):
         out = run_pqrs_dir(folder)
         ev_path = os.path.join(out, "lyso_events.root")
         E = load_partial(os.path.join(out, PARTIAL_EVENTS))
-        if E is None or E["key"] != events_key(en, idm, ev_path):
+        if mc.reduction_of(folder) is not None and (E is None or {k: v for k, v in E["key"].items() if k != "events_file"}
+                                                     != {k: v for k, v in events_key(en, idm, ev_path).items()
+                                                         if k != "events_file"}):
+            sys.exit(f"ERROR: {os.path.basename(folder)} is reduced ({mc.REDUCTION_FILE}) and its {PARTIAL_EVENTS} "
+                     f"{'is missing' if E is None else 'has another energy range or ID map'}: it cannot be made again "
+                     "from the shrunk lyso_events.root (the setup's frozen energy range and ID map must stay those "
+                     "of the reduced runs)")
+        if E is None or (mc.reduction_of(folder) is None and E["key"] != events_key(en, idm, ev_path)):
             E = events_from_file(ev_path, en, idm)
             save_partial(os.path.join(out, PARTIAL_EVENTS), events_key(en, idm, ev_path), E)
             remade += 1
@@ -2144,6 +2167,7 @@ def height_flood(runs, en_min):
     n_complete = n_map = 0
     bar = Progress(f"Flood map of {len(runs)} run(s)", len(runs))
     for folder in runs:
+        mc.refuse_reduced(folder, "a flood map from its lyso_events.root (only the LYSO events near TOF events)")
         path = os.path.join(run_pqrs_dir(folder), "lyso_events.root")
         if not os.path.isfile(path):
             sys.exit(f"ERROR: no {path}: run pqrs_area.py on {os.path.basename(os.path.normpath(folder))} first")
@@ -2714,6 +2738,10 @@ def main():
     if not args.combined_only:
         en, en_how = fixed_energy(args, setup)
         for folder in runs:
+            if mc.reduction_of(folder) is not None:     # 1.7.2: never from the reduced raw data
+                print(f"{os.path.basename(folder)}: reduced ({mc.REDUCTION_FILE}): its LYSO results of the full data "
+                      "are kept")
+                continue
             analyse_run(folder, args, en, en_how, idm)
     if len(runs) > 1 or args.combined_only:
         combined_sequential(runs, args, setup, idm, chans)

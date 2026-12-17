@@ -445,6 +445,7 @@ def main():
     args = ap.parse_args()
     asked = args.file is None
     rf = mc.run_files(mc.ask_data_file(args.file), mc.number_list(args.files) if args.files else None)
+    mc.refuse_reduced(rf.first, "the pulses of every waveform")
     mc.check_run_files(rf)
     out = mc.ask_out_folder(args.out, rf.out) if asked else mc.ask_out_folder(args.out or rf.out, None)
     run(rf.first, out, args.setup, args.pulse_pre, args.polarity, args.max_waveforms,

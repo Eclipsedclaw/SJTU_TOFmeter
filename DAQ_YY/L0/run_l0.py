@@ -100,6 +100,8 @@ def main():
     asked = args.file is None
     rf = mc.run_files(mc.ask_data_file(args.file), mc.number_list(args.files) if args.files else None)
     if args.start <= 1:
+        mc.refuse_reduced(rf.first, "L0 step 1 (every waveform of the run; steps 2-4 from the kept work/ files are "
+                                    "allowed: --keep-work --from 2)")
         mc.check_run_files(rf)
     out = mc.ask_out_folder(args.out, rf.out) if asked else mc.ask_out_folder(args.out or rf.out, None)
     start = time.monotonic()

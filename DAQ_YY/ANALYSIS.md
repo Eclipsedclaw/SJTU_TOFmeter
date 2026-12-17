@@ -67,6 +67,20 @@ The LYSO's keV scale from its own Lu-176, and the stop candidates in keV (after 
 python3 L3/lyso_energy/lyso_energy.py --multi 109-118   # or one run folder
 ```
 
+Shrinking a run after its analysis (2026-12-17; a 30-min multi-thread run: ~68 GB of `.dat` and `.root` -> ~1 GB):
+[`scripts/reduce_run.py`](scripts/reduce_run.py) checks every `.root` file record by record against its `.dat`,
+keeps the TOF records of the events with a two-end hit and the LYSO records within -10..+20 us of them, deletes each
+`.dat` right after its check and replaces `root/` with the reduced files; `LYSO/pqrs/lyso_events.root` is shrunk the
+same way. It needs the run's L0 (with `--keep-work`), LYSO and `lyso_energy` histograms made first from the full data
+(it checks them). A reduced run (`runNNNNN/reduction.json`) is never analysed again from its raw data: L0 step 1,
+`pqrs_area.py` and `lyso_energy.py` keep its results of the full data, the combined steps add up its partial files as
+they are, and the event pages find its waveforms through `reduction_entries.npz`.
+
+```bash
+python3 scripts/reduce_run.py 109-118 --check   # what is missing; nothing written
+python3 scripts/reduce_run.py 109-118           # one run after the other
+```
+
 Several runs: L0 and L1 analyse every run on its own (each in a fresh process, `--jobs N` at a time); the L2
 analyses take the runs together as one data set:
 
@@ -247,7 +261,7 @@ files; now L1 and L2 read only the track events (3 % of the events) and the edge
 | [`L0/`](L0/), [`L1/`](L1/), [`L2/`](L2/), [`L3/`](L3/) | the levels |
 | [`tests/`](tests/) | `make_fake_run.py` and `check_fake_run.py`: a simulated run with known truth through L0, L1 and L2 muons |
 | [`docs/`](docs/) | the slide of the levels |
-| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
+| [`scripts/`](scripts/) | the DAQ checks (baselines, waveforms, board timing), `daqyy_common.py` (prompts, ROOT, plot style), `pqrs_area.py` (the LYSO panel and, with `--build-id-map`, its crystal ID map), `reduce_run.py` (a run's raw data shrunk after its analysis), `single_run_analysis.sh` (one run through every step of the muonic X-ray search) and `combine_run_analysis.sh` (several runs as one data set, made only where results are missing) |
 
 ## Reference results
 

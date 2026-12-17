@@ -15,7 +15,8 @@ from the .dat files with the same results:
   5 reduce   reduce_run.py's rules: per .dat file its reduced ROOT file (the TOF records of the L0 events with a
              two-end hit and the LYSO records within -10 .. +20 us of them; the same trees, branches and values as
              reduce_run.py takes from a full ROOT file), read back and compared with the records taken from the .dat
-             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted (the user's rule); at
+             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted if older than 7 days (else
+             purge_dat.py deletes it later; the user's rule); at
              the end reduction_entries.npz, the shrunk lyso_events.root, reduction.json and root/ <- root_reduced/.
 Afterwards the run is a reduced run, as if reduce_run.py had reduced it: L1 and the later steps run as usual.
 single_run_analysis.sh and combine_run_analysis.sh call this script for a run with .dat files and no ROOT files (once
@@ -62,7 +63,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -603,12 +604,13 @@ def reduce_direct(R, rec, keep_dat):
         if s in done and os.path.isfile(dest) and os.path.isfile(kept_path):
             with np.load(kept_path) as z:                 # reduced before this call
                 local = {int(c): z[f"ch{int(c)}"] for c in z["channels"]}
-            if s in dats and not keep_dat:
+            note = "reduced before"
+            if s in dats and not keep_dat and rr.dat_old(dats[s]):     # (only a .dat older than 7 days)
                 os.remove(dats[s])
+                note += ", .dat deleted"
             checks.append({"file": s, "records": int(f["records"]), "kept": int(sum(len(v) for v in local.values())),
                            "ok": True, "problems": [], "dat_check": f"before ({done[s].get('checked', '?')})",
-                           "dat_damaged": f.get("damaged", "")})
-            note = "reduced before"
+                           "dat_damaged": f.get("damaged", ""), "dat_id": f["dat"]})
         else:
             if s not in dats:
                 raise Stop(f"{s}.dat is gone, but its reduced file is not complete")
@@ -656,7 +658,7 @@ def reduce_direct(R, rec, keep_dat):
                                 "lost; it is kept for you to decide")
             checks.append({"file": s, "records": int(out.records), "kept": int(out.kept), "ok": not problems,
                            "problems": problems, "dat_check": "direct (taken from the .dat file)",
-                           "dat_damaged": out.damaged})
+                           "dat_damaged": out.damaged, "dat_id": f["dat"]})
             if problems:
                 os.remove(dest)
                 rr.write_json(os.path.join(R.run, "reduction_failed.json"),
@@ -666,12 +668,16 @@ def reduce_direct(R, rec, keep_dat):
             tmp = os.path.join(R.reduced, f".{s}.{os.getpid()}.tmp.npz")
             np.savez(tmp, channels=np.array(sorted(local), np.int64), **{f"ch{c}": local[c] for c in local})
             os.replace(tmp, kept_path)
+            note = f"{out.records:,} records, {out.kept:,} kept, OK"
             if not keep_dat:
-                done[s] = {"checked": mc.now_text(), "dat_bytes": int(f["dat"][1]), "records": int(out.records),
-                           "kept": int(out.kept)}
+                done[s] = {"checked": mc.now_text(), "dat_bytes": int(f["dat"][1]), "dat_id": f["dat"],
+                           "records": int(out.records), "kept": int(out.kept)}
                 rr.write_json(R.progress, prog)
-                os.remove(dats[s])                        # the user's choice: right after its check
-            note = f"{out.records:,} records, {out.kept:,} kept, OK" + ("" if keep_dat else ", .dat deleted")
+                if rr.dat_old(dats[s]):                   # the user's rule: only a .dat older than 7 days
+                    os.remove(dats[s])
+                    note += ", .dat deleted"
+                else:
+                    note += f", .dat kept (< {rr.DAT_KEEP_DAYS} days old: purge_dat.py)"
         for c in counts:
             offset[c] = base[c] + counts[c]
             kept_entries.setdefault(c, []).append(local.get(c, np.zeros(0, np.int64)).astype(np.int64) + base[c])
@@ -705,8 +711,9 @@ def reduce_direct(R, rec, keep_dat):
     n_lyso, n_lyso_kept = rr.shrink_lyso(R, t_ev, lyso_dest)
     size = lambda paths: int(sum(os.path.getsize(p) for p in paths if os.path.isfile(p)))     # noqa: E731
     record = {"script": f"direct_run.py {VERSION}", "created": mc.now_text(), "run": R.run, "state": "swapping",
-              "rules": {"dat": "deleted after its reduced file was read back and compared with the records taken from "
-                               "it (ttt, tbusy, nsamps, sample checksum); no full ROOT file was made (direct_run.py)",
+              "rules": {"dat": "its reduced file read back and compared with the records taken from it (ttt, tbusy, "
+                               "nsamps, sample checksum; two readings); deleted then only if older than "
+                               f"{rr.DAT_KEEP_DAYS} days, else kept for purge_dat.py; no full ROOT file was made",
                         "tof": "records of the L0 events with at least one two-end hit (whole events)",
                         "lyso": f"board-{lyso_board} records within the window of a kept TOF event (its earliest "
                                 "record)", "lyso_window_ns": list(rr.WINDOW_NS), "lu176_slice": "none",
@@ -800,6 +807,9 @@ def direct_locked(run, R, args):
         if root_files(R):
             raise Stop("it has ROOT files (converted by the DAQ): analyse it with the usual steps (single_run_"
                        "analysis.sh), then reduce it with reduce_run.py if wanted")
+        if os.path.isfile(os.path.join(R.run, mc.FULL_ROOT_FILE)):
+            raise Stop(f"its full ROOT files were deleted after a check ({mc.FULL_ROOT_FILE}): convert them again with "
+                       f"--full, or delete {mc.FULL_ROOT_FILE} for the direct pass (it reduces the run)")
         if recent:
             raise Stop(f"still being recorded ({recent[-1]}.dat changed less than {RECENT_S} s ago)")
     if args.check:

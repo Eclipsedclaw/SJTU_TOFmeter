@@ -5,9 +5,10 @@ reduce_run.py  -  shrink a run of the LYSO + TOF setup after its analysis (a 30-
 After its analysis a run's raw data are needed again only for a small part: the event pages' waveforms of the
 events with tracks, and the LYSO records near them. This script keeps that part and deletes the rest (the user's
 rules, 2026-12-16/17):
-  .dat   each file is deleted right after its check: its .root file holds the same records (per channel, in order:
-         ttt, tbusy, nsamps and a checksum of every sample) and its reduced file exactly the kept ones (read back).
-         The .conf files stay.
+  .dat   each file is checked: its .root file holds the same records (per channel, in order: ttt, tbusy, nsamps
+         and a checksum of every sample) and its reduced file exactly the kept ones (read back). Since 2026-12-17
+         (1.1.0) a checked .dat is deleted only when older than 7 days; younger ones stay, and purge_dat.py deletes
+         them later (only the same file: its size and time are noted). The .conf files stay.
   TOF    (every board but the LYSO's): the records of L0's events with at least one two-end hit, whole (their
          one-end hits stay); events of one-end hits only and the records L0 put in no event (noise bursts) go.
   LYSO   (the board of the panel's four corners): the records within -10 .. +20 us of a kept TOF event (its earliest
@@ -28,8 +29,9 @@ Written in the run folder:
                           (records, rate and busy share of every channel; LYSO events), the sizes
   reduction_entries.npz   per channel the full-run entries kept: L0 numbers the entries of the full run, and the event
                           pages find a waveform in the reduced files through this map (../common/event_display.py)
-Order: per file the check, its reduced file (root_reduced/), read back, then its .dat deleted (reduction_progress.json
-notes the files done: a run stopped half-way goes on at the next call, without the .dat files already checked);
+Order: per file the check, its reduced file (root_reduced/), read back, then its .dat deleted if old enough
+(reduction_progress.json notes the files done: a run stopped half-way goes on at the next call without checking
+them again);
 after the last file the entry map and the shrunk lyso_events.root under other names, reduction.json, then root/ <-
 root_reduced/ and the shrunk lyso_events.root in place (its time stamp kept, so the combine does not redo the steps
 that read it: their results of the full data stay); the full .root files go last.
@@ -69,7 +71,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -83,6 +85,8 @@ OLD_DIR = "root_full.deleting"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")
 LYSO_TMP = "lyso_events.root.reduced.tmp"
 FREE_MIN = 5e9                              # bytes free on the run's disk before starting
+DAT_KEEP_DAYS = 7                           # a checked .dat is deleted only when older (the user, 2026-12-17);
+                                            # younger ones stay for purge_dat.py
 
 ROOT.gInterpreter.Declare("""
 #pragma cling optimize(2)
@@ -255,6 +259,17 @@ def run_paths(run):
                               hist=os.path.join(mc.level_dir(run, "L3"), "lyso_energy", "partial_hist.npz"))
 
 
+def dat_id(path):
+    """[name, size, mtime_ns]: the .dat file as it was checked (purge_dat.py deletes only the same file)."""
+    st = os.stat(path)
+    return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
+
+
+def dat_old(path):
+    """Older than DAT_KEEP_DAYS (its last write: the end of its recording)?"""
+    return time.time() - os.path.getmtime(path) > DAT_KEEP_DAYS * 86400
+
+
 def read_progress(R):
     if not os.path.isfile(R.progress):
         return {"files": {}}
@@ -397,7 +412,8 @@ def reduce_one(run, keep_full):
     for i, (dat, root) in enumerate(pairs):
         ts = time.time()
         stem = os.path.basename(root)[:-5]
-        have_dat = os.path.isfile(dat)
+        have_dat = os.path.isfile(dat)            # (checked now unless it was before and is the same file)
+        have_dat = have_dat and not (stem in done and done[stem].get("dat_id") == dat_id(dat))
         fin = ROOT.TFile.Open(root)
         trees, other = trees_of(fin)
         bad = []
@@ -472,17 +488,22 @@ def reduce_one(run, keep_full):
             check["dat_damaged"] = H.damaged
         checks.append(check)
         problems += [f"{stem}: {b}" for b in bad]
+        what = ""
         if not bad and have_dat:
             rs = os.stat(root)
-            done[stem] = {"checked": mc.now_text(), "dat_bytes": int(os.path.getsize(dat)),
+            done[stem] = {"checked": mc.now_text(), "dat_bytes": int(os.path.getsize(dat)), "dat_id": dat_id(dat),
                           "root_id": [rs.st_size, rs.st_mtime_ns], "records": int(n_in), "kept": int(n_kept)}
             if not keep_full:
                 write_json(R.progress, prog)
-                os.remove(dat)                            # the user's choice: right after its check
+                if dat_old(dat):                          # the user's rule: only a .dat older than 7 days
+                    os.remove(dat)
+                    what = ", .dat deleted"
+                else:
+                    what = f", .dat kept (< {DAT_KEEP_DAYS} days old: purge_dat.py)"
+        check["dat_id"] = done.get(stem, {}).get("dat_id")
         print(f"  [{i + 1}/{len(pairs)}] {stem}: {n_in:,} records checked{'' if have_dat else ' (.dat checked before)'}, "
-              f"{n_kept:,} kept, {'OK' if not bad else 'PROBLEM: ' + '; '.join(bad[:3])}"
-              f"{', .dat deleted' if not bad and have_dat and not keep_full else ''}  ({time.time() - ts:.0f} s)",
-              flush=True)
+              f"{n_kept:,} kept, {'OK' if not bad else 'PROBLEM: ' + '; '.join(bad[:3])}{what}"
+              f"  ({time.time() - ts:.0f} s)", flush=True)
         if bad:
             break
     if problems:
@@ -512,7 +533,8 @@ def reduce_one(run, keep_full):
     size = lambda paths: int(sum(os.path.getsize(p) for p in paths if os.path.isfile(p)))     # noqa: E731
     reduced_files = sorted(glob.glob(os.path.join(R.reduced, "*.root")))
     record = {"script": f"reduce_run.py {VERSION}", "created": mc.now_text(), "run": run, "state": "swapping",
-              "rules": {"dat": "deleted after the record-by-record check (ttt, tbusy, nsamps, sample checksum)",
+              "rules": {"dat": f"checked record by record (ttt, tbusy, nsamps, sample checksum); deleted then only "
+                               f"if older than {DAT_KEEP_DAYS} days, else kept for purge_dat.py",
                         "tof": "records of the L0 events with at least one two-end hit (whole events)",
                         "lyso": f"board-{lyso_board} records within the window of a kept TOF event (its earliest "
                                 "record)", "lyso_window_ns": list(WINDOW_NS), "lu176_slice": "none",

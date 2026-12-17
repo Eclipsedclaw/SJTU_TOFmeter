@@ -21,7 +21,8 @@
 # converted to ROOT by the DAQ (a .part file in root/), the script waits for it (at most 1 h; Ctrl-C stops).
 # A run with only .dat files (the DAQ converts to ROOT only when asked, since Web9694DAQ 1.0.34) gets step 0 first:
 # scripts/direct_run.py puts its TOF channels into root/, runs L0, the LYSO analysis from the .dat files and the Lu-176
-# histograms, then reduces the run as reduce_run.py does, DELETING the .dat files after their check; it makes steps 1
+# histograms, then reduces the run as reduce_run.py does (a checked .dat is deleted once older than 7 days; younger
+# ones by scripts/purge_dat.py later); it makes steps 1
 # and 3 (a direct pass that stopped goes on at the next call). A run to keep whole (a source run, ...): first
 # python3 scripts/direct_run.py <run> --full (every channel converted, the .dat kept), or the DAQ's conversion on.
 # One line per step start and end goes to single_run_analysis.log in the run folder; each step's results and
@@ -37,7 +38,7 @@ SELF=$(realpath -- "${BASH_SOURCE[0]}")
 DAQ=$(dirname -- "$(dirname -- "$SELF")")                   # .../DAQ_YY
 PY=${PYTHON:-/usr/bin/python3}
 SHORT=("direct pass" "L0" "L1" "LYSO" "L2 muonic" "L3 muonic_xray" "L2 muons")
-WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat files deleted)"
+WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms, reduction (.dat kept 7 days)"
       "pulses, times, events (~2 min)" "calibration, physical hits (~2 min)"
       "P, Q, R, S charges, flood map, crystals (~1 min)" "stops in the Al block, LYSO match (<1 min)"
       "LYSO spectrum of the stop candidates (seconds)" "tracks, angles, 1/beta, event pages (~2 min)")
@@ -151,7 +152,7 @@ if [ "$DRY" = 1 ]; then
     for s in $(steps); do
         cmd_of "$s"; printf '  %d %-15s ' "$s" "${SHORT[$s]}"; printf '%q ' "${CMD[@]}"; echo
     done
-    [ "$DIRECT" = 0 ] || echo "  (steps 1 and 3: made by step 0, which also reduces the run and deletes its .dat files)"
+    [ "$DIRECT" = 0 ] || echo "  (steps 1 and 3: made by step 0, which also reduces the run; its .dat files go after 7 days)"
     [ "$REDUCED" = 0 ] || echo "  (steps 1 and 3: kept; the run is reduced, and their results were made from the full data)"
     exit 0
 fi

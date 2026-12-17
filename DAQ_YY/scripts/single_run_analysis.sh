@@ -154,6 +154,7 @@ if [ "$DRY" = 1 ]; then
     done
     [ "$DIRECT" = 0 ] || echo "  (steps 1 and 3: made by step 0, which also reduces the run; its .dat files go after 3 days)"
     [ "$REDUCED" = 0 ] || echo "  (steps 1 and 3: kept; the run is reduced, and their results were made from the full data)"
+    [[ $state != recording* ]] || echo "  (waits for the recording first; if the DAQ does not convert the run to ROOT, step 0 makes steps 1 and 3)"
     exit 0
 fi
 

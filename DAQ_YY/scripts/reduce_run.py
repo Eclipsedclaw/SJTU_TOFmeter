@@ -72,10 +72,11 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.1.3"
+VERSION = "1.1.5"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
+REDUCER_LOCK = ".reduce_run.lock"           # (1.1.5) one reduce_run.py per run: its own lock file in the run folder
 G = np.uint64(0x9E3779B97F4A7C15)
 HEADER = struct.Struct("<IIQQ")             # .dat record header: protocol << 24 | length, chid, ttt, tbusy
 HEADER_SIZE = HEADER.size                   # 24 bytes, then the samples (uint16)
@@ -272,21 +273,38 @@ def dat_old(path):
 
 
 def lock_run(run):
-    """(the run's lock as an open file, or None, "" when the caller holds it): its single_run_analysis.log, as the
-    analysis shells, direct_run.py, purge_dat.py and remove_full_root.py take it (1.1.3: no analysis reads the raw files
-    while they are reduced and swapped). None with the reason when another one holds it."""
+    """The run's locks while it is reduced, as open files ([], "" when the caller holds the run's lock), or None and
+    the reason. Its single_run_analysis.log SHARED (1.1.5): the analysis shells, direct_run.py, purge_dat.py and
+    remove_full_root.py take it exclusively, as they change the run's files, so none of them starts while the run is
+    reduced and swapped; combine_run_analysis.sh, which only reads the results of a run it has nothing to make for,
+    takes it shared and goes on (1.1.3 took it exclusively: a combination waited up to 2 h for each run being
+    reduced, then left it out). And REDUCER_LOCK exclusively: no second reduce_run.py on the run."""
     if os.environ.get("DAQYY_RUN_LOCKED"):
-        return None, ""
-    try:
-        fh = open(os.path.join(run, "single_run_analysis.log"), "a")
-    except OSError as err:
-        return None, f"its lock cannot be opened ({err.strerror})"
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+        return [], ""
+    held = []
+    for name, mode, how, busy in (
+            ("single_run_analysis.log", "a+", fcntl.LOCK_SH,       # ("a+": on NFS a shared lock needs reading)
+             "another analysis works on it now (its lock, single_run_analysis.log, is taken)"),
+            (REDUCER_LOCK, "a", fcntl.LOCK_EX, f"another reduce_run.py reduces it now ({REDUCER_LOCK})")):
+        try:
+            fh = open(os.path.join(run, name), mode)
+        except OSError as err:
+            unlock(held)
+            return None, f"its lock {name} cannot be opened ({err.strerror})"
+        held.append(fh)
+        try:
+            fcntl.flock(fh, how | fcntl.LOCK_NB)
+        except OSError:
+            unlock(held)
+            return None, f"{busy}: next time"
+        if name == REDUCER_LOCK and os.fstat(fh.fileno()).st_uid == os.getuid():
+            os.fchmod(fh.fileno(), 0o664)          # (the other members of the run folder's group may reduce it too)
+    return held, ""
+
+
+def unlock(held):
+    for fh in held:
         fh.close()
-        return None, "another analysis works on it now (its lock, single_run_analysis.log, is taken): next time"
-    return fh, ""
 
 
 def read_progress(R):
@@ -389,7 +407,15 @@ def shrink_lyso(R, t_ev, dest):
     opts = ROOT.RDF.RSnapshotOptions()
     opts.fCompressionAlgorithm = ROOT.RCompressionSetting.EAlgorithm.EValues(comp // 100)
     opts.fCompressionLevel = comp % 100
-    ROOT.RDataFrame("events", src).Filter("reduce_run::near(time_ns)").Snapshot("events", dest, cols, opts)
+    if keep.any():
+        ROOT.RDataFrame("events", src).Filter("reduce_run::near(time_ns)").Snapshot("events", dest, cols, opts)
+    else:                   # (1.1.4) no event kept (a short test run): RDF's Snapshot would write no tree at all
+        fin = ROOT.TFile.Open(src)
+        fout = ROOT.TFile(dest, "RECREATE", "", comp)
+        fout.cd()
+        fin.Get("events").CloneTree(0).Write()          # the same branches, no entries
+        fout.Close()
+        fin.Close()
     info = mc.read_info(src)
     info["reduction"] = {"script": f"reduce_run.py {VERSION}", "created": mc.now_text(), "events_full": int(len(t)),
                          "events_kept": int(keep.sum()), "window_ns": list(WINDOW_NS),
@@ -634,7 +660,7 @@ def main():
     failed = []
     for run in runs:
         R = run_paths(run)
-        lock, why = (None, "") if args.check else lock_run(run)
+        lock, why = ([], "") if args.check else lock_run(run)
         if why:
             print(f"{os.path.basename(run)}: not reduced: {why}", flush=True)
             failed.append(os.path.basename(run))
@@ -665,8 +691,7 @@ def main():
             if not ok:
                 failed.append(os.path.basename(run))
         finally:
-            if lock:
-                lock.close()
+            unlock(lock or [])
     if len(runs) > 1:
         print(f"{len(runs) - len(failed)} of {len(runs)} run(s) "
               + ("ready" if args.check else "reduced") + (f"; not: {', '.join(failed)}" if failed else ""))

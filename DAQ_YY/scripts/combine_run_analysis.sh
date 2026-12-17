@@ -456,6 +456,7 @@ run_table() {                   # the runs and their results (--add: the new one
         direct_todo "$r" "$todo" && todo=$(echo 0 ${todo//[13]/})     # step 0 makes 1 and 3
         if [ -n "$ADD" ] && [ -z "$todo" ] && [[ " ${NEW[*]} " != *" ${NAMES[$i]} "* ]]; then hid=$((hid + 1)); continue; fi
         busy "$r" && note="  (another analysis works on it now: waited for)"
+        [[ $(raw_state "$r") != recording* ]] || note+="  (still recorded: 0 2 instead if the DAQ does not convert it)"
         printf '  %-10s %-14s %-3s %-5s %-3s %-5s %s\n' "${NAMES[$i]}" "$(raw_state "$r")" "$(mark "$r" 1)" \
             "$(res "$r" L0/work/events.root >/dev/null && echo y || echo -)" "$(mark "$r" 2)" "$(mark "$r" 3)" \
             "${todo:--}$note"

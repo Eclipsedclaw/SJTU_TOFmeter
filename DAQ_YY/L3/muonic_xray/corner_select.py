@@ -96,7 +96,7 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 sys.path.insert(0, HERE)
 import muonic_xray as mx  # noqa: E402  (the L2 file, the keV scale, the spectra)
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 OUT_DIR = "corner"                     # in L3/muonic_xray: this script's results
 CUTS_SUFFIX = "_muonic.cuts"           # setups/<setup>_muonic.cuts: the cuts, chosen by hand
 AREA_MARGIN_CM = 10.0                  # set 2: the block's area + 10 cm (L2 muonic's TOP_VIEW_MARGIN_CM)
@@ -243,7 +243,9 @@ def sim_peak(v):
 # ---- can the Al lines show? ----
 
 def exposure_s(T):
-    """The TOF data's duration (s): every run's first to last kept track."""
+    """The TOF data's duration (s): every run's first to last kept track (0 without any, 0.1.1: a short test run)."""
+    if not len(T["run"]):
+        return 0.0
     order = np.lexsort((T["t_ns"], T["run"]))
     r, t = T["run"][order], T["t_ns"][order]
     first = np.r_[True, r[1:] != r[:-1]]

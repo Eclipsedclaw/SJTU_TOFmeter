@@ -10,6 +10,14 @@ Lu-176 decays). Fitting that shape to the measured hump gives the panel's keV pe
 through zero).
 
 Steps
+  0 per run      (0.3.0) each run's four-corner events are counted once into histograms, kept with the run's results
+                 (runNNNNN/L3/lyso_energy/partial_hist.npz): s per crystal in bins of 1000 ADC x ns (0 to 1.5e6, and
+                 one bin above), and per crystal s / threshold against the weakest corner's share (height / s; log
+                 bins). Made again only when the run's lyso_events.root, its threshold or PARTIAL_VERSION change, and
+                 never for a reduced run (reduction.json in its run folder, ../../scripts/reduce_run.py): its
+                 lyso_events.root keeps only the LYSO events near TOF events, so its histograms must come from the
+                 full data. The runs' histograms are added up one run at a time: the memory no longer grows with the
+                 runs (0.2.1 held every event, 16 GiB for 99 runs). --partials-only makes them and stops.
   1 spectrum     every LYSO event with all four corners (pqrs_area.py's complete events), no other selection
   2 turn-on      an event has four corners only when its weakest corner passes that channel's threshold. For each
                  crystal, the median share of s in its weakest corner (height / s, from its events far above the
@@ -32,14 +40,25 @@ Steps
                  corners present), a lower limit (no crystal, f = 1).
                  Numbers only (summary, stop_candidates_kev.csv): their spectra are L3 muonic_xray's stop_spectrum*
                  plots, which the combine keeps up to date.
+Fits (0.3.0): binned likelihood. In each window (one per crystal and threshold) the events per s bin against the
+smeared simulated spectrum integrated over the bin, normalised in the window; a window starts and ends at the bin
+edges nearest to its turn-on and upper end (at most half a bin, ~1 keV, from 0.2.1's event-by-event windows). The
+systematic refits use all the events (0.2.1: a random part of 400,000, for speed). The smeared spectrum's CDF is a
+cubic spline through its 2-keV points, so -ln L is smooth in k and its curvature (the errors) is the same for any
+step: with straight lines between the points it jumped with the step, and 0.2.1's run-by-run errors came out ~1.8
+times too small (0.20 % instead of 0.35 % for a 30-min run at 100 ADC; checked 2026-12-17 against a parabola over
++-2 %). 99 runs (102-207): k within 0.03 % of 0.2.1's, in 1:00 and 1.2 GiB instead of ~25 min and 16 GiB.
 
 Usage (ROOT's environment, /usr/bin/python3):
     python3 lyso_energy.py --multi 109-114
     python3 lyso_energy.py /data/data/jiancheng/DAQ_yy_data/raw/run00113
+    python3 lyso_energy.py --multi 109-114 --partials-only      # step 0 only: the runs' histograms
 Options: --out DIR, --muonic DIR|FILE (L2 muonic results; default: those of the same runs), --sim FILE (Lu-176 decays,
-default the TOFmeter lyso20_concept run), --margin 2, --e-range 150 1000 (keV), --min-events 200.
-Needs each run's LYSO/pqrs/lyso_events.root (../../scripts/pqrs_area.py 1.1.0 or later) and its .conf (thresholds);
-for step 5 the L2 muonic results of the same runs (../../L2/muonic/muonic_select.py; without them steps 1-4 only).
+default the TOFmeter lyso20_concept run), --margin 2, --e-range 150 1000 (keV), --min-events 200, --remake (the runs'
+histograms made again; never for a reduced run).
+Needs each run's LYSO/pqrs/lyso_events.root (../../scripts/pqrs_area.py 1.1.0 or later) and its .conf (thresholds),
+or its histograms; for step 5 the L2 muonic results of the same runs (../../L2/muonic/muonic_select.py; without them
+steps 1-4 only).
 Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/lyso_energy; one run: runNNNNN/L3/lyso_energy; or --out):
     lyso_energy_summary.txt   the steps and the numbers
     lyso_calibration.json     k, its errors, the resolution and the 400 crystal factors: E = k x f[crystal - 1] x s
@@ -65,11 +84,15 @@ import argparse
 import csv
 import datetime
 import glob
+import json
 import math
 import sys
 import time
+import zipfile
+import zlib
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize, minimize_scalar
 from scipy.special import ndtr
 
@@ -85,7 +108,10 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
+PARTIAL = "partial_hist.npz"    # a run's histograms (step 0), in its L3/lyso_energy folder
+PARTIAL_VERSION = 1             # raise when what the histograms hold changes: every run's are made again
+REDUCTION = "reduction.json"    # in a run folder whose raw data ../../scripts/reduce_run.py reduced
 NPIX = 20                       # crystals per side of the LYSO panel
 NCRYS = NPIX * NPIX
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")      # in the run's LYSO folder (pqrs_area.py)
@@ -100,8 +126,11 @@ MIN_SHARE_EVENTS = 30           # events for a crystal's weakest-corner share
 ITERATIONS = 3                  # crystal fits -> one scale, repeated (windows and resolution from the round before)
 A_START = 0.08                  # sigma / E at 662 keV to start with
 REF_KEV = 662.0
-SYST_EVENTS = 400_000           # events (a random part, fixed seed) for the refits of the systematic check
-SEED = 20261211
+S_BIN = 1000.0                  # ADC x ns: the s histograms' bins (~1.9 keV), from 0 ...
+S_NBIN = 1500                   # ... to 1.5e6 ADC x ns, and one bin above
+S_EDGES = np.arange(S_NBIN + 1) * S_BIN
+U_EDGES = 10.0 ** np.linspace(2.0, 6.0, 65)      # s / threshold, 16 log bins a decade; one bin below, one above
+R_EDGES = 10.0 ** np.linspace(-5.0, -2.0, 121)   # weakest corner's height / s, 40 log bins a decade; below, above
 TRUE_EDGES = np.arange(0.0, 1402.0, 2.0)        # simulated energy (keV)
 TRUE_MID = 0.5 * (TRUE_EDGES[1:] + TRUE_EDGES[:-1])
 OBS_EDGES = np.arange(0.0, 3002.0, 2.0)         # smeared energy (keV)
@@ -165,6 +194,8 @@ def locate(args):
         runs = [run]
     else:
         sys.exit("ERROR: give a run folder, or several runs with --multi")
+    if args.partials_only:
+        return runs, None, None
     if len(runs) > 1:
         out = mc.combined_out(runs, "L3/lyso_energy", args.out)
         l2 = os.path.join(default_combined(runs), "L2", "muonic", L2_FILE)
@@ -201,44 +232,151 @@ def thresholds(run, info, hmin):
     return float("nan"), "unknown", "none"
 
 
-def read_run(run):
-    """The four-corner events of one run's LYSO events: s, crystal, the weakest corner's height."""
-    path = os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)
+# ---- step 0: each run's histograms ----
+
+def run_name(run):
+    return os.path.basename(os.path.normpath(run))
+
+
+def reduced(run):
+    """True for a run whose raw data ../../scripts/reduce_run.py reduced (its lyso_events.root is shrunk too)."""
+    return os.path.isfile(os.path.join(run, REDUCTION))
+
+
+def lyso_path(run):
+    return os.path.join(mc.level_dir(run, "LYSO"), LYSO_EVENTS)
+
+
+def partial_path(run):
+    return os.path.join(mc.level_of(run, "L3"), "lyso_energy", PARTIAL)
+
+
+def file_id(path):
+    st = os.stat(path)
+    return [os.path.realpath(path), int(st.st_size), int(st.st_mtime_ns)]
+
+
+def partial_key(run, info):
+    """What a run's histograms are made from: its lyso_events.root, the threshold from its .conf (an estimated
+    threshold needs the events: 'estimated'), the binning and PARTIAL_VERSION."""
+    T, _, T_from = thresholds(run, info, np.zeros(0))
+    return {"partial_version": PARTIAL_VERSION, "lyso": file_id(lyso_path(run)),
+            "threshold": T if T_from == ".conf" else "estimated",
+            "bins": [S_BIN, S_NBIN, float(U_EDGES[0]), float(U_EDGES[-1]), len(U_EDGES), float(R_EDGES[0]),
+                     float(R_EDGES[-1]), len(R_EDGES)]}
+
+
+def read_partial(path, arrays=()):
+    """{'key', 'meta', and the arrays asked for} of a run's histograms; None when missing or unreadable."""
     if not os.path.isfile(path):
-        sys.exit(f"ERROR: no {path}: run ../../scripts/pqrs_area.py on {os.path.basename(run)} first")
-    info = mc.read_info(path)
-    df = mc.ROOT.RDataFrame("events", path)
-    n_all = df.Count()
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            d = {"key": json.loads(str(z["key"])), "meta": json.loads(str(z["meta"]))}
+            for a in arrays:
+                d[a] = z[a]
+        return d
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+        return None
+
+
+def make_partial(run, path, key, info):
+    """Step 0 for one run: its four-corner events (complete, s > 0) counted into hs (crystal x s bin) and hr
+    (crystal x s / threshold x weakest share); written under another name first."""
+    src = lyso_path(run)
+    df = mc.ROOT.RDataFrame("events", src)
+    n_all = int(df.Count().GetValue())
     d = df.Filter("complete == 1 && s > 0").AsNumpy(["s", "crystal", "hP", "hQ", "hR", "hS"])
     s = np.asarray(d["s"], np.float64)
-    hmin = np.min(np.stack([np.asarray(d[f"h{r}"], np.float64) for r in "PQRS"], axis=1), axis=1) if len(s) \
+    hmin = np.min(np.stack([np.asarray(d.pop(f"h{r}"), np.float64) for r in "PQRS"], axis=1), axis=1) if len(s) \
         else np.zeros(0)
+    c = np.asarray(d.pop("crystal"), np.int64)
+    del d
+    c = np.where((c >= 1) & (c <= NCRYS), c, 0)
     T, T_text, T_from = thresholds(run, info, hmin)
+    nu, nr = len(U_EDGES) + 1, len(R_EDGES) + 1
+    ib = np.minimum((s / S_BIN).astype(np.int64), S_NBIN)
+    hs = np.bincount(c * (S_NBIN + 1) + ib, minlength=(NCRYS + 1) * (S_NBIN + 1)).reshape(NCRYS + 1, S_NBIN + 1)
+    del ib
+    iu = np.searchsorted(U_EDGES, s / T, side="right") if np.isfinite(T) and T > 0 else np.zeros(len(s), np.int64)
+    ir = np.searchsorted(R_EDGES, hmin / s, side="right")
+    hr = np.bincount((c * nu + iu) * nr + ir, minlength=(NCRYS + 1) * nu * nr).reshape(NCRYS + 1, nu, nr)
     busy = info.get("busy_fraction") or {}
-    return argparse.Namespace(folder=run, name=os.path.basename(os.path.normpath(run)), path=path,
-                              n_all=int(n_all.GetValue()), s=s, crystal=np.asarray(d["crystal"], np.int64),
-                              hmin=hmin, T=T, T_text=T_text, T_from=T_from,
-                              span=float(info.get("span_s", float("nan"))),
-                              busy=float(np.mean(list(busy.values()))) if busy else float("nan"),
-                              script=info.get("script", "?"), crystal_map=info.get("crystal_map", "?"))
+    meta = {"script": f"lyso_energy.py {VERSION}", "created": mc.now_text(), "run": run, "lyso": src,
+            "lyso_script": info.get("script", "?"), "crystal_map": info.get("crystal_map", "?"),
+            "n_all": n_all, "n_four": int(len(s)), "T": T, "T_text": T_text, "T_from": T_from,
+            "span_s": float(info.get("span_s", float("nan"))),
+            "busy": float(np.mean(list(busy.values()))) if busy else float("nan")}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path[:-len('.npz')]}.{os.getpid()}.tmp.npz"
+    np.savez_compressed(tmp, key=np.array(json.dumps(key)), meta=np.array(json.dumps(meta)),
+                        hs=hs.astype(np.int32), hr=hr.astype(np.int32))
+    os.replace(tmp, path)
+    return meta
 
 
-def assemble(R):
-    D = argparse.Namespace()
-    D.s = np.concatenate([r.s for r in R])
-    D.crystal = np.concatenate([r.crystal for r in R])
-    D.hmin = np.concatenate([r.hmin for r in R])
-    D.run = np.concatenate([np.full(len(r.s), i, np.int64) for i, r in enumerate(R)])
-    D.T = np.concatenate([np.full(len(r.s), r.T) for r in R])
-    D.crystal = np.where((D.crystal >= 1) & (D.crystal <= NCRYS), D.crystal, 0)
-    D.ring = CRYSTAL_RING[D.crystal]
-    D.order = np.argsort(D.crystal, kind="stable")
-    D.bounds = np.searchsorted(D.crystal[D.order], np.arange(NCRYS + 2))
-    return D
+def partials(runs, remake=False):
+    """Step 0: every run's histograms, made where missing or out of date (never for a reduced run). Returns the
+    paths, and how many were made."""
+    paths, made, notes = [], 0, []
+    bar = mc.Progress("Run histograms", len(runs))
+    for run in runs:
+        name, p = run_name(run), partial_path(run)
+        old = read_partial(p)
+        if reduced(run):
+            if old is None:
+                sys.exit(f"ERROR: {name} is reduced ({REDUCTION}: its lyso_events.root holds only the LYSO events near "
+                         f"TOF events) and has no {PARTIAL}: its histograms can only come from the full data")
+            if remake:
+                notes.append(f"{name}: reduced, its histograms of the full data kept (not made again)")
+        else:
+            src = lyso_path(run)
+            if not os.path.isfile(src):
+                sys.exit(f"ERROR: no {src}: run ../../scripts/pqrs_area.py on {name} first")
+            info = mc.read_info(src)
+            if info.get("reduction"):       # shrunk by reduce_run.py, whatever the run folder says
+                if old is None:
+                    sys.exit(f"ERROR: {src} is shrunk (only the LYSO events near TOF events) and {name} has no "
+                             f"{PARTIAL}: its histograms can only come from the full data")
+                paths.append(p)
+                bar.update(note=name)
+                continue
+            key = partial_key(run, info)
+            if remake or old is None or old["key"] != key:
+                make_partial(run, p, key, info)
+                made += 1
+        paths.append(p)
+        bar.update(note=name)
+    bar.close()
+    for n in notes:
+        print(f"  {n}")
+    return paths, made
 
 
-def of_crystal(D, c):
-    return D.order[D.bounds[c]:D.bounds[c + 1]]
+def combine(runs, paths):
+    """Steps 1-2 input: the runs' histograms added up one run at a time. G: [(threshold, s histograms)] (one per
+    threshold of the runs; runs without a threshold are left out of the fits), HR: the (u, share) histograms of all,
+    R: per run its numbers."""
+    G, HR, R = {}, None, []
+    bar = mc.Progress("Adding up runs", len(paths))
+    for i, (run, p) in enumerate(zip(runs, paths)):
+        z = read_partial(p, ("hs", "hr"))
+        if z is None:
+            sys.exit(f"ERROR: {p} cannot be read: make it again (--remake{'' if not reduced(run) else '; reduced run: impossible'})")
+        m = z["meta"]
+        T = float(m["T"]) if m["T"] is not None else float("nan")
+        if np.isfinite(T):
+            G[T] = G[T] + z["hs"] if T in G else z["hs"].astype(np.int64)
+        HR = z["hr"].astype(np.int64) if HR is None else HR + z["hr"]
+        R.append(argparse.Namespace(index=i, folder=run, name=run_name(run), path=p, n_all=int(m["n_all"]),
+                                    n_four=int(m["n_four"]), T=T, T_text=m["T_text"], T_from=m["T_from"],
+                                    span=float(m["span_s"]) if m["span_s"] is not None else float("nan"),
+                                    busy=float(m["busy"]) if m["busy"] is not None else float("nan"),
+                                    script=m.get("lyso_script", "?"), crystal_map=m.get("crystal_map", "?"),
+                                    reduced=reduced(run)))
+        bar.update(note=R[-1].name)
+    bar.close()
+    return sorted(G.items()), HR, R
 
 
 def read_sim(path):
@@ -263,57 +401,148 @@ def read_sim(path):
                               median=[float(np.median(e[ring == q])) for q in range(len(RINGS))])
 
 
+# ---- histogram helpers ----
+
+def log_median(w, edges):
+    """Median of counts w in log bins: w[0] below edges[0], w[j] from edges[j - 1] to edges[j], w[-1] above
+    edges[-1] (those two count at the ends); linear in log inside a bin."""
+    tot = float(w.sum())
+    if tot <= 0:
+        return float("nan")
+    cum = np.cumsum(w)
+    i = int(np.searchsorted(cum, 0.5 * tot))
+    if i == 0:
+        return float(edges[0])
+    if i >= len(w) - 1:
+        return float(edges[-1])
+    lo, hi = math.log(edges[i - 1]), math.log(edges[i])
+    frac = (0.5 * tot - cum[i - 1]) / w[i] if w[i] > 0 else 0.5
+    return math.exp(lo + frac * (hi - lo))
+
+
+def u_above(x):
+    """Weights of the s / threshold columns for s / threshold > x (log-uniform inside a bin; the bin below the first
+    edge never, the bin above the last always)."""
+    w = np.zeros(len(U_EDGES) + 1)
+    lo, hi = U_EDGES[:-1], U_EDGES[1:]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        part = np.clip((np.log(hi) - math.log(max(x, 1e-300))) / (np.log(hi) - np.log(lo)), 0.0, 1.0)
+    w[1:-1] = part
+    w[-1] = 1.0
+    return w
+
+
+def s_above(cut):
+    """Weights of the s bins (and the one above) for s >= cut, per crystal: cut is an array (NCRYS + 1)."""
+    with np.errstate(invalid="ignore"):
+        w = np.clip((S_EDGES[None, 1:] - cut[:, None]) / S_BIN, 0.0, 1.0)
+        w = np.where(np.isfinite(cut[:, None]), w, 0.0)
+        over = np.where(np.isfinite(cut) & (cut <= S_EDGES[-1]), 1.0, 0.0)
+    return np.concatenate([w, over[:, None]], axis=1)
+
+
+def lin_median(w):
+    """Median of counts in the s bins (the bin above 1.5e6 counts at its edge)."""
+    tot = float(w.sum())
+    if tot <= 0:
+        return float("nan")
+    cum = np.cumsum(w)
+    i = int(np.searchsorted(cum, 0.5 * tot))
+    if i >= S_NBIN:
+        return float(S_EDGES[-1])
+    prev = cum[i - 1] if i > 0 else 0.0
+    return float(S_EDGES[i] + S_BIN * ((0.5 * tot - prev) / w[i] if w[i] > 0 else 0.5))
+
+
+def weighted_median(values, weights):
+    m = np.isfinite(values) & (weights > 0)
+    if not m.any():
+        return float("nan")
+    v, w = values[m], weights[m]
+    o = np.argsort(v)
+    cum = np.cumsum(w[o])
+    return float(v[o][np.searchsorted(cum, 0.5 * cum[-1])])
+
+
+def snap(lo_s, hi_s):
+    """A window lo_s .. hi_s (ADC x ns) as bin indices a .. b (bins a to b - 1) on the nearest bin edges."""
+    a = int(np.clip(np.rint(lo_s / S_BIN), 0, S_NBIN)) if np.isfinite(lo_s) else S_NBIN
+    b = int(np.clip(np.rint(hi_s / S_BIN), 0, S_NBIN)) if np.isfinite(hi_s) else 0
+    return a, b
+
+
 # ---- the model: the simulated spectra smeared with the resolution ----
 
+class CDF:
+    """A smeared spectrum's CDF as a cubic spline through its values at OBS_EDGES (clamped at the ends): smooth in
+    k, so that the curvature of -ln L (the errors) does not see the kinks of straight lines between the points."""
+
+    def __init__(self, y):
+        self.spline = CubicSpline(OBS_EDGES, y)
+
+    def __call__(self, x):
+        return self.spline(np.clip(x, OBS_EDGES[0], OBS_EDGES[-1]))
+
+
 def smear(P, a, const=False):
-    """CDF (at OBS_EDGES) and density (per keV, at OBS_MID) of the spectra P (one per ring) smeared with
+    """CDF (one CDF per ring) and density (per keV, at OBS_MID) of the spectra P (one per ring) smeared with
     sigma(E) = a sqrt(662 keV x E), or sigma = a x E (const)."""
     sig = a * (TRUE_MID if const else np.sqrt(REF_KEV * TRUE_MID))
     cdf = P @ ndtr((OBS_EDGES[None, :] - TRUE_MID[:, None]) / np.maximum(sig, 1e-6)[:, None])
-    return cdf, np.diff(cdf, axis=1) / np.diff(OBS_EDGES)
+    return [CDF(c) for c in cdf], np.diff(cdf, axis=1) / np.diff(OBS_EDGES)
 
 
-def nll_one(lnk, s, lo, hi, cdf, pdf):
-    """-ln L of the events s (one ring) for E = e^lnk x s, each normalised to its window lo..hi (same units as s)."""
-    k = math.exp(lnk)
-    dens = np.interp(k * s, OBS_MID, pdf)
-    norm = np.interp(k * hi, OBS_EDGES, cdf) - np.interp(k * lo, OBS_EDGES, cdf)
-    return -(np.log(np.maximum(dens, 1e-300)).sum() + len(s) * lnk - np.log(np.maximum(norm, 1e-300)).sum())
+def nll_cells(k, cdf, lo, hi, n, a, b, N):
+    """-ln L of binned events: counts n in bins lo .. hi, windows a .. b with N events each (all in the units of s
+    x f), for E = k x (s x f), each window's events normalised in it."""
+    p = cdf(k * hi) - cdf(k * lo)
+    z = cdf(k * b) - cdf(k * a)
+    return -(n * np.log(np.maximum(p, 1e-300))).sum() + (N * np.log(np.maximum(z, 1e-300))).sum()
 
 
 class Joint:
-    """Events of many crystals in their windows (s x f), by ring; the windows' lower ends grouped (one per crystal
-    and run), the upper end the same for all."""
+    """Events of many crystals in their windows, binned, by ring: the bins (edges x f, counts) and the windows
+    (edges x f, events), one window per crystal and threshold."""
 
-    def __init__(self, sc, lo, hi, ring):
-        self.n, self.hi, self.parts = len(sc), hi, []
+    def __init__(self, cells):
+        self.parts = []
+        self.n = 0
         for q in range(len(RINGS)):
-            m = ring == q
-            if m.any():
-                ulo, cnt = np.unique(lo[m], return_counts=True)
-                self.parts.append((q, sc[m], ulo, cnt))
+            c = cells.get(q)
+            if c and c["n"]:
+                arr = {k: np.concatenate(v) for k, v in c.items()}
+                self.parts.append((q, arr["lo"], arr["hi"], arr["n"], arr["a"], arr["b"], arr["N"]))
+                self.n += int(arr["N"].sum())
 
-    def nll(self, lnk, cdf, pdf):
-        k, total = math.exp(lnk), 0.0
-        for q, sv, ulo, cnt in self.parts:
-            dens = np.interp(k * sv, OBS_MID, pdf[q])
-            norm = np.interp(k * self.hi, OBS_EDGES, cdf[q]) - np.interp(k * ulo, OBS_EDGES, cdf[q])
-            total -= np.log(np.maximum(dens, 1e-300)).sum() + len(sv) * lnk \
-                - (cnt * np.log(np.maximum(norm, 1e-300))).sum()
-        return total
+    def nll(self, lnk, cdf, pdf=None):
+        k = math.exp(lnk)
+        return sum(nll_cells(k, cdf[q], lo, hi, n, a, b, N) for q, lo, hi, n, a, b, N in self.parts)
 
     def binned(self, k, cdf, edges):
-        """Events and expectation per bin of E = k x s x f (keV)."""
+        """Events and expectation per bin of E = k x s x f (keV); a bin of s x f split between two E bins by its
+        overlap (uniform inside it)."""
         data = np.zeros(len(edges) - 1)
         model = np.zeros(len(edges) - 1)
-        for q, sv, ulo, cnt in self.parts:
-            data += np.histogram(k * sv, bins=edges)[0]
-            lo_e, hi_e = k * ulo[:, None], k * self.hi
-            F = lambda x: np.interp(x, OBS_EDGES, cdf[q])     # noqa: E731
-            a = np.maximum(edges[None, :-1], lo_e)
-            b = np.minimum(edges[None, 1:], hi_e)
-            p = np.where(b > a, F(b) - F(a), 0.0) / np.maximum(F(hi_e) - F(lo_e), 1e-300)
-            model += (cnt[:, None] * p).sum(axis=0)
+        for q, lo, hi, n, a, b, N in self.parts:
+            elo, ehi = k * lo, k * hi
+            i0 = np.searchsorted(edges, elo, side="right") - 1
+            i1 = np.searchsorted(edges, ehi, side="right") - 1
+            same = (i0 == i1) & (i0 >= 0) & (i0 < len(data))
+            np.add.at(data, i0[same], n[same])
+            two = (i1 == i0 + 1)
+            if two.any():
+                cut = edges[np.clip(i1[two], 0, len(edges) - 1)]
+                f_lo = (cut - elo[two]) / np.maximum(ehi[two] - elo[two], 1e-12)
+                ok0 = (i0[two] >= 0) & (i0[two] < len(data))
+                ok1 = (i1[two] >= 0) & (i1[two] < len(data))
+                np.add.at(data, i0[two][ok0], (n[two] * f_lo)[ok0])
+                np.add.at(data, i1[two][ok1], (n[two] * (1 - f_lo))[ok1])
+            F = cdf[q]
+            lo_e, hi_e = k * a[:, None], k * b[:, None]
+            x0 = np.maximum(edges[None, :-1], lo_e)
+            x1 = np.minimum(edges[None, 1:], hi_e)
+            p = np.where(x1 > x0, F(x1) - F(x0), 0.0) / np.maximum(F(hi_e) - F(lo_e), 1e-300)
+            model += (N[:, None] * p).sum(axis=0)
         return data, model
 
 
@@ -344,7 +573,7 @@ def fit_joint(J, P, lnk0, a0, const=False, errors=True):
     def f(p):
         if not (0.005 < p[1] < 1.0):
             return 1e300
-        return J.nll(p[0], *smear(P, p[1], const))
+        return J.nll(p[0], smear(P, p[1], const)[0])
     r = minimize(f, [lnk0, a0], method="Nelder-Mead",
                  options={"xatol": 1e-6, "fatol": 0.01, "maxiter": 600, "initial_simplex":
                           [[lnk0, a0], [lnk0 + 0.03, a0], [lnk0, a0 * 1.3]]})
@@ -352,9 +581,10 @@ def fit_joint(J, P, lnk0, a0, const=False, errors=True):
     return float(r.x[0]), float(r.x[1]), float(err[0]), float(err[1]), float(r.fun)
 
 
-def fit_scale(s, lo, hi, cdf, pdf, lnk0, span=0.5):
-    """ln k of one group of events (one ring), the other parameters fixed: (ln k, its error, at a limit)."""
-    f = lambda x: nll_one(x, s, lo, hi, cdf, pdf)     # noqa: E731
+def fit_scale(cells, cdf, lnk0, span=0.5):
+    """ln k of one crystal's binned events (its ring's spectrum, the other parameters fixed): (ln k, its error, at a
+    limit)."""
+    f = lambda x: nll_cells(math.exp(x), cdf, *cells)     # noqa: E731
     r = minimize_scalar(f, bounds=(lnk0 - span, lnk0 + span), method="bounded", options={"xatol": 1e-6})
     h = 2e-3
     d2 = (f(r.x + h) - 2 * r.fun + f(r.x - h)) / h ** 2
@@ -363,42 +593,53 @@ def fit_scale(s, lo, hi, cdf, pdf, lnk0, span=0.5):
 
 # ---- steps 2-4 ----
 
-def shares(D):
+def shares(HR):
     """Per crystal: the median height of the weakest corner / s of its events far above their turn-on (3 x), the
     four-corner events, the events far above the turn-on."""
-    ratio = D.hmin / D.s
     share = np.full(NCRYS + 1, np.nan)
-    n_four = np.zeros(NCRYS + 1, np.int64)
+    n_four = HR.sum(axis=(1, 2)).astype(np.int64)
     n_far = np.zeros(NCRYS + 1, np.int64)
     for c in range(1, NCRYS + 1):
-        idx = of_crystal(D, c)
-        n_four[c] = len(idx)
-        if len(idx) < MIN_SHARE_EVENTS:
+        if n_four[c] < MIN_SHARE_EVENTS:
             continue
-        r0, used = float(np.median(ratio[idx])), 0
+        H = HR[c].astype(np.float64)
+        r0, used = log_median(H.sum(axis=0), R_EDGES), 0
         for _ in range(3):
-            far = idx[D.s[idx] > 3.0 * D.T[idx] / r0]
-            if len(far) < MIN_SHARE_EVENTS:
+            rr = u_above(3.0 / r0) @ H
+            if rr.sum() < MIN_SHARE_EVENTS:
                 break
-            r0, used = float(np.median(ratio[far])), len(far)
+            r0, used = log_median(rr, R_EDGES), int(round(float(rr.sum())))
         share[c], n_far[c] = r0, used
     return share, n_four, n_far
 
 
-def start_scale(D, share, s_safe, sim):
+def start_scale(G, share, margin, sim):
     """A first k: the median s of the most even crystals' events above their window start against the simulated
     inner crystals' median above the same energy."""
     even = np.zeros(NCRYS + 1, bool)
     good = np.isfinite(share)
+    good[0] = False
     even[good] = share[good] >= np.nanpercentile(share[good], 80)
-    m = even[D.crystal] & (D.s >= s_safe)
-    if m.sum() < 1000:
-        m = np.isfinite(s_safe) & (D.s >= s_safe)
-    if m.sum() < 100:
+
+    def pick(mask):
+        hist, cuts, weights = np.zeros(S_NBIN + 1), [], []
+        for T, hs in G:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cut = np.where(mask & good, margin * T / share, np.inf)
+            W = s_above(cut) * hs
+            hist += W.sum(axis=0)
+            cuts.append(cut)
+            weights.append(W.sum(axis=1))
+        return hist, np.concatenate(cuts), np.concatenate(weights)
+
+    hist, cuts, weights = pick(even)
+    if hist.sum() < 1000:
+        hist, cuts, weights = pick(good)
+    if hist.sum() < 100:
         sys.exit("ERROR: fewer than 100 four-corner events above their crystals' turn-on: not enough Lu-176 "
                  "for a keV scale (use more runs, --multi)")
     inner = sim.e[sim.ring == len(RINGS) - 1]
-    sm, cut = float(np.median(D.s[m])), float(np.median(s_safe[m]))
+    sm, cut = lin_median(hist), weighted_median(cuts, weights)
     k = float(np.median(inner)) / sm
     for _ in range(6):
         k = float(np.median(inner[inner > k * cut])) / sm
@@ -434,24 +675,48 @@ def crystal_factors(kc, kerr, fitted):
     return f, ferr, how, kmed
 
 
-def windows(D, f, share, margin, k_cur, e_range):
-    """Events in their windows (s x f), for the joint fit: mask, s x f, lower ends, upper end."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        start = margin * D.T / share[D.crystal]
-    sc = D.s * f[D.crystal]
-    lo = np.maximum(start * f[D.crystal], e_range[0] / k_cur)
-    hi = e_range[1] / k_cur
-    m = (D.crystal > 0) & np.isfinite(lo) & (sc >= lo) & (sc <= hi)
-    return m, sc, lo, hi
+def window_cells(G, f, share, margin, k_cur, e_range, T_floor=None):
+    """The joint fit's events: per crystal and threshold its bins in its window of s x f, from max(margin x the
+    turn-on, e_range[0] / k_cur) to e_range[1] / k_cur (each on the nearest bin edge of s). T_floor: every threshold
+    at least this (the run-by-run check). Returns the Joint, the events in the windows per crystal and the windows'
+    lower ends (s x f) with their events."""
+    cells = {}
+    nwin = np.zeros(NCRYS + 1, np.int64)
+    lows, cnts = [], []
+    for T, hs in G:
+        Tw = max(T, T_floor) if T_floor is not None else T
+        for c in range(1, NCRYS + 1):
+            fc = f[c]
+            if not (np.isfinite(share[c]) and np.isfinite(fc) and fc > 0):
+                continue
+            lo = max(margin * Tw / share[c] * fc, e_range[0] / k_cur)
+            hi = e_range[1] / k_cur
+            a, b = snap(lo / fc, hi / fc)
+            if b <= a:
+                continue
+            h = hs[c, a:b]
+            N = int(h.sum())
+            if N <= 0:
+                continue
+            nz = np.nonzero(h)[0]
+            q = int(CRYSTAL_RING[c])
+            d = cells.setdefault(q, {"lo": [], "hi": [], "n": [], "a": [], "b": [], "N": []})
+            d["lo"].append(S_EDGES[a + nz] * fc)
+            d["hi"].append(S_EDGES[a + nz + 1] * fc)
+            d["n"].append(h[nz].astype(np.float64))
+            d["a"].append(np.array([S_EDGES[a] * fc]))
+            d["b"].append(np.array([S_EDGES[b] * fc]))
+            d["N"].append(np.array([float(N)]))
+            nwin[c] += N
+            lows.append(S_EDGES[a] * fc)
+            cnts.append(N)
+    return Joint(cells), nwin, np.array(lows), np.array(cnts, np.float64)
 
 
-def calibrate(D, sim, args):
+def calibrate(G, HR, sim, args):
     t0 = time.time()
-    share, n_four, n_far = shares(D)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        s_safe = np.where(np.isfinite(share[D.crystal]) & (D.crystal > 0), args.margin * D.T / share[D.crystal],
-                          np.inf)
-    k = start_scale(D, share, s_safe, sim)
+    share, n_four, n_far = shares(HR)
+    k = start_scale(G, share, args.margin, sim)
     print(f"  weakest-corner shares of {int(np.isfinite(share[1:]).sum())} crystals; first scale "
           f"{k:.4e} keV per ADC x ns ({mc.clock(time.time() - t0)})")
     a, k_prev, rounds = A_START, np.full(NCRYS + 1, k), []
@@ -464,17 +729,27 @@ def calibrate(D, sim, args):
         bar = mc.Progress(f"Crystals, round {it + 1}", NCRYS)
         for c in range(1, NCRYS + 1):
             bar.update()
-            idx = of_crystal(D, c)
-            if not len(idx) or not np.isfinite(share[c]):
+            if not np.isfinite(share[c]):
                 continue
-            lo = np.maximum(args.margin * D.T[idx] / share[c], args.e_range[0] / k_prev[c])
-            hi = args.e_range[1] / k_prev[c]
-            sel = (D.s[idx] >= lo) & (D.s[idx] <= hi)
-            nwin[c] = int(sel.sum())
+            parts = []
+            for T, hs in G:
+                lo = max(args.margin * T / share[c], args.e_range[0] / k_prev[c])
+                ia, ib = snap(lo, args.e_range[1] / k_prev[c])
+                if ib <= ia:
+                    continue
+                h = hs[c, ia:ib].astype(np.float64)
+                if h.sum() <= 0:
+                    continue
+                nz = np.nonzero(h)[0]
+                parts.append((S_EDGES[ia + nz], S_EDGES[ia + nz + 1], h[nz], S_EDGES[ia], S_EDGES[ib], h.sum()))
+            nwin[c] = int(sum(p[5] for p in parts))
             if nwin[c] < args.min_events:
                 continue
+            cells = (np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]),
+                     np.concatenate([p[2] for p in parts]), np.array([p[3] for p in parts]),
+                     np.array([p[4] for p in parts]), np.array([p[5] for p in parts]))
             q = int(CRYSTAL_RING[c])
-            lnk, err, limit = fit_scale(D.s[idx][sel], lo[sel], hi, cdf[q], pdf[q], math.log(k_prev[c]))
+            lnk, err, limit = fit_scale(cells, cdf[q], math.log(k_prev[c]))
             if limit:
                 at_limit[c] = True
                 continue
@@ -486,8 +761,7 @@ def calibrate(D, sim, args):
             sys.exit(f"ERROR: only {int(fitted.sum())} crystals have {args.min_events} events in their window: not "
                      "enough Lu-176 for a keV scale (use more runs, --multi, or a lower --min-events)")
         f, ferr, how, kmed = crystal_factors(kc, kerr, fitted)
-        m, sc, lo, hi = windows(D, f, share, args.margin, kmed, args.e_range)
-        J = Joint(sc[m], lo[m], hi, D.ring[m])
+        J = window_cells(G, f, share, args.margin, kmed, args.e_range)[0]
         lnk, a, elnk, ea, fmin = fit_joint(J, sim.P, math.log(kmed), a)
         k = math.exp(lnk)
         k_prev = np.where(np.arange(NCRYS + 1) > 0, f * k, k)
@@ -496,8 +770,7 @@ def calibrate(D, sim, args):
               f"{k:.5e} keV per ADC x ns, sigma/E at 662 keV {100 * a:.2f} %, {J.n:,} events "
               f"({mc.clock(time.time() - t0)})")
     k_win = k                       # the windows once more with the final scale, and the fit on them: the plot,
-    m, sc, lo, hi = windows(D, f, share, args.margin, k_win, args.e_range)   # summary and systematics use this set
-    J = Joint(sc[m], lo[m], hi, D.ring[m])
+    J, nwin_final, lows, cnts = window_cells(G, f, share, args.margin, k_win, args.e_range)   # summary, systematics
     lnk, a, elnk, ea, fmin = fit_joint(J, sim.P, math.log(k), a)
     k = math.exp(lnk)
     cdf, pdf = smear(sim.P, a)
@@ -506,28 +779,23 @@ def calibrate(D, sim, args):
     use = model > 5
     chi2 = float((((data - model) ** 2) / np.maximum(model, 1e-9))[use].sum())
     mode = float(OBS_MID[np.argmax(np.where(OBS_MID > 300, pdf[len(RINGS) - 1], 0))])
-    lows = np.concatenate([k * ulo for q, sv, ulo, cnt in J.parts])
-    order = np.argsort(lows)
-    cum = np.cumsum(np.concatenate([cnt for q, sv, ulo, cnt in J.parts])[order])
-    fit_from = float(lows[order][np.searchsorted(cum, 0.05 * cum[-1])])
+    order = np.argsort(k * lows)
+    cum = np.cumsum(cnts[order])
+    fit_from = float((k * lows)[order][np.searchsorted(cum, 0.05 * cum[-1])])
     return argparse.Namespace(share=share, n_four=n_four, n_far=n_far, kc=kc, kerr=kerr, nwin=nwin,
                               at_limit=at_limit, fitted=fitted, f=f, ferr=ferr, how=how, kmed=kmed, k=k, a=a,
-                              k_win=k_win,
-                              k_stat=k * elnk, a_err=ea, rounds=rounds, n_fit=J.n, J=J, mask=m, edges=edges,
+                              k_win=k_win, k_stat=k * elnk, a_err=ea, rounds=rounds, n_fit=J.n, J=J, edges=edges,
                               data=data, model=model, chi2=chi2, ndf=int(use.sum()) - 2, cdf=cdf, pdf=pdf,
                               fit_from=fit_from, mode=mode)
 
 
-def systematics(D, sim, cal, args):
-    """k refitted (with a) on one random part of the events for each change of the method; shifts against the same
-    part fitted the default way."""
-    rng = np.random.default_rng(SEED)
-    m0 = windows(D, cal.f, cal.share, args.margin, cal.k_win, args.e_range)[0]
-    keep = rng.random(len(D.s)) < min(1.0, SYST_EVENTS / max(int(m0.sum()), 1))
+def systematics(G, sim, cal, args):
+    """k refitted (with a) on all the events in the windows for each change of the method; shifts against the
+    default fit."""
     lo_e, hi_e = args.e_range
     cases = [("default", "", dict()),
-             (f"margin 1.5 x the turn-on", "margin", dict(margin=1.5)),
-             (f"margin 3 x the turn-on", "margin", dict(margin=3.0)),
+             ("margin 1.5 x the turn-on", "margin", dict(margin=1.5)),
+             ("margin 3 x the turn-on", "margin", dict(margin=3.0)),
              (f"upper end {hi_e - 100:.0f} keV", "upper end", dict(e_range=(lo_e, hi_e - 100))),
              (f"upper end {hi_e + 100:.0f} keV", "upper end", dict(e_range=(lo_e, hi_e + 100))),
              ("one simulated spectrum for all crystals", "template", dict(one=True)),
@@ -535,10 +803,8 @@ def systematics(D, sim, cal, args):
     out = []
     bar = mc.Progress("Systematic check", len(cases))
     for name, group, kw in cases:
-        m, sc, lo, hi = windows(D, cal.f, cal.share, kw.get("margin", args.margin), cal.k_win,
-                                kw.get("e_range", args.e_range))
-        m &= keep
-        J = Joint(sc[m], lo[m], hi, D.ring[m])
+        J = window_cells(G, cal.f, cal.share, kw.get("margin", args.margin), cal.k_win,
+                         kw.get("e_range", args.e_range))[0]
         lnk, a, _, _, _ = fit_joint(J, sim.P_one if kw.get("one") else sim.P, math.log(cal.k), cal.a,
                                     const=kw.get("const", False), errors=False)
         out.append((name, group, math.exp(lnk), a, J.n))
@@ -551,40 +817,61 @@ def systematics(D, sim, cal, args):
     return out, base, float(math.sqrt(sum(v ** 2 for v in shifts.values()))), shifts
 
 
-def per_run(D, R, sim, cal, args):
+def per_run(R, sim, cal, args):
     """The scale of each run against the others: k of each run alone (crystal factors and resolution of all the runs),
     every run with the windows of the highest threshold among the runs with 1000 events in their own windows (so all
     are fitted on the same part of the spectrum: a window starting above the hump shifts k by itself), relative to
-    their weighted mean. Returns [(k_run / mean - 1, its error, events)], that threshold."""
+    their weighted mean; the runs' histograms read again one at a time. Returns [(k_run / mean - 1, its error, events
+    in the run's own windows)], that threshold."""
     nan = float("nan")
-    m_own = windows(D, cal.f, cal.share, args.margin, cal.k, args.e_range)[0]
-    enough = [i for i in range(len(R)) if int((m_own & (D.run == i)).sum()) >= 1000]
+    own, fits = [], []
+    bar = mc.Progress("Run by run", 2 * len(R))
+    for r in R:                             # 1: each run's events in its own windows (and which runs have 1000)
+        z = read_partial(r.path, ("hs",))
+        if z is None or not np.isfinite(r.T):
+            own.append(0)
+        else:
+            own.append(window_cells([(r.T, z["hs"])], cal.f, cal.share, args.margin, cal.k, args.e_range)[0].n)
+        bar.update(note=r.name)
+    enough = [i for i, n in enumerate(own) if n >= 1000]
     if len(R) < 2 or not enough:
-        return [(nan, nan, int((m_own & (D.run == i)).sum())) for i in range(len(R))], nan
+        bar.close()
+        return [(nan, nan, own[i]) for i in range(len(R))], nan
     T_common = max(R[i].T for i in enough)
-    Dc = argparse.Namespace(**vars(D))
-    Dc.T = np.maximum(D.T, T_common)
-    m, sc, lo, hi = windows(Dc, cal.f, cal.share, args.margin, cal.k, args.e_range)
-    out = []
-    for i, r in enumerate(R):
-        mr = m & (D.run == i)
-        if mr.sum() < 1000:
-            out.append((nan, nan, int(mr.sum())))
+    for i, r in enumerate(R):                # 2: each run alone in the common windows
+        z = read_partial(r.path, ("hs",))
+        J = window_cells([(r.T, z["hs"])], cal.f, cal.share, args.margin, cal.k, args.e_range,
+                         T_floor=T_common)[0] if z is not None and np.isfinite(r.T) else None
+        bar.update(note=r.name)
+        if J is None or J.n < 1000:
+            fits.append((nan, nan))
             continue
-        J = Joint(sc[mr], lo[mr], hi, D.ring[mr])
-        f = lambda x: J.nll(x, cal.cdf, cal.pdf)     # noqa: E731
+        f = lambda x: J.nll(x, cal.cdf)     # noqa: E731
         lk0 = math.log(cal.k)
         res = minimize_scalar(f, bounds=(lk0 - 0.3, lk0 + 0.3), method="bounded", options={"xatol": 1e-6})
         h = 1e-3
         d2 = (f(res.x + h) - 2 * res.fun + f(res.x - h)) / h ** 2
         k = math.exp(res.x)
-        out.append((k, k / math.sqrt(d2) if d2 > 0 else nan, int(mr.sum())))
-    ok = [(k, e) for k, e, n in out if np.isfinite(k) and np.isfinite(e) and e > 0]
+        fits.append((k, k / math.sqrt(d2) if d2 > 0 else nan))
+    bar.close()
+    ok = [(k, e) for k, e in fits if np.isfinite(k) and np.isfinite(e) and e > 0]
     if not ok:
-        return [(nan, nan, n) for _, _, n in out], T_common
+        return [(nan, nan, own[i]) for i in range(len(R))], T_common
     w = np.array([1 / e ** 2 for k, e in ok])
     ref = float((w * np.array([k for k, e in ok])).sum() / w.sum())
-    return [(k / ref - 1, e / ref, n) for k, e, n in out], T_common
+    return [(k / ref - 1, e / ref, own[i]) for i, (k, e) in enumerate(fits)], T_common
+
+
+def in_window(G, cal, lo, hi):
+    """Four-corner events with E = k x f x s from lo to hi keV (each s bin by its overlap)."""
+    n = 0.0
+    for T, hs in G:
+        sc_lo = lo / (cal.k * cal.f)                        # per crystal: the window in s
+        sc_hi = hi / (cal.k * cal.f)
+        w = np.clip((np.minimum(S_EDGES[None, 1:], sc_hi[:, None]) - np.maximum(S_EDGES[None, :-1], sc_lo[:, None]))
+                    / S_BIN, 0.0, 1.0)
+        n += float((w * hs[:, :-1]).sum())
+    return n
 
 
 # ---- step 5: the stop candidates ----
@@ -643,10 +930,10 @@ def crystal_map(ctx, name, values, title, sub, label, fmt, cap, cmap, vmin, vmax
     ctx.save(fig, name)
 
 
-def plot_window(ctx, R, D, cal, args):
+def plot_window(ctx, R, cal, args):
     counts = {}
     for r in R:
-        counts[r.T] = counts.get(r.T, 0) + len(r.s)
+        counts[r.T] = counts.get(r.T, 0) + r.n_four
     T_main = cal.T_main
     share = cal.share[1:]
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -698,7 +985,7 @@ def plot_fit(ctx, cal, sim, syst):
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(6.4, 5.4), sharex=True, gridspec_kw={"height_ratios": [3, 1]})
     m = data > 0
     ax.errorbar(mid[m], data[m], yerr=np.sqrt(data[m]), fmt="o", ms=3, color=INK, mec=SURFACE, mew=0.6,
-                elinewidth=0.8, capsize=0, label=f"events in the windows: {int(data.sum()):,}", zorder=4)
+                elinewidth=0.8, capsize=0, label=f"events in the windows: {int(round(data.sum())):,}", zorder=4)
     ax.plot(mid, model, color=CATEGORICAL[0], lw=1.4, label="simulated Lu-176, fitted", zorder=3)
     ax.set_ylabel(f"events per {FIT_BIN_KEV:.0f} keV")
     ax.set_ylim(0, 1.45 * max(float(data.max()), float(model.max())))
@@ -724,7 +1011,8 @@ def plot_fit(ctx, cal, sim, syst):
                     f"{edges[-1]:.0f} keV, with its factor f; the line: the simulated Lu-176 spectrum of each "
                     f"crystal's ring (TOFmeter, {sim.n:,} decays in the panel's 20 × 20 crystals of "
                     "6.25 × 6.25 × 3 mm),"
-                    f" smeared with sigma(E) = a √(662 keV × E), each crystal's part normalised in its window. "
+                    f" smeared with sigma(E) = a √(662 keV × E), each crystal's part normalised in its window "
+                    f"(binned fit: s in bins of {S_BIN:.0f} ADC × ns). "
                     f"Fitted: k and a = {100 * cal.a:.2f} ± {100 * cal.a_err:.2f} % (sigma / E at 662 keV); "
                     f"chi2 / ndf = {cal.chi2:,.0f} / {cal.ndf}. The statistical error is tiny; the systematic one "
                     f"({100 * syst:.2f} %) is how much k moves with the margin, the fit's upper end, one spectrum for "
@@ -745,28 +1033,34 @@ def al_window(cal):
     return e - 2 * sig, e + 2 * sig, sig
 
 
-def report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, made):
+def report(out, R, G, sim, cal, syst_rows, syst_base, runs_k, S, args, made, n_made):
     lines = []
     say = lines.append
     n_all = sum(r.n_all for r in R)
+    n_four_all = sum(r.n_four for r in R)
     say(f"lyso_energy.py {VERSION}  ·  {mc.now_text()}")
     say(f"Runs     : {', '.join(r.name for r in R)} ({len(R)} run{'s' if len(R) != 1 else ''})")
-    say(f"LYSO     : each run's {LYSO_EVENTS} in its LYSO folder ({R[0].script})")
+    say(f"LYSO     : each run's {LYSO_EVENTS} in its LYSO folder ({R[0].script}), counted into the run's histograms "
+        f"(L3/lyso_energy/{PARTIAL}; {n_made} made now, {len(R) - n_made} kept)")
+    n_red = sum(r.reduced for r in R)
+    if n_red:
+        say(f"           {n_red} reduced run{'s' if n_red != 1 else ''} ({REDUCTION}): histograms of the full data, "
+            "made before the reduction")
     say(f"Lu-176   : {sim.path} ({sim.n:,} decays; simulated median per ring, outermost to inner: "
         + ", ".join(f"{m:.0f}" for m in sim.median) + " keV)")
     say("")
     say("1. Spectrum, no selection: the events with all four corners")
     say(f"  {'run':9s} {'threshold':>16s} {'from':>9s} {'span s':>8s} {'busy':>6s} {'events':>11s} {'4 corners':>10s} "
         f"{'%':>5s} {'in windows':>10s} {'k vs mean':>15s}")
-    win = windows(D, cal.f, cal.share, args.margin, cal.k, args.e_range)[0]
+    n_win = 0
     for i, r in enumerate(R):
         g, eg, nw = runs_k[i]
+        n_win += nw
         dev = f"{100 * g:+.2f} ± {100 * eg:.2f} %" if np.isfinite(g) else "-"
         say(f"  {r.name:9s} {r.T_text:>16s} {r.T_from:>9s} {r.span:8.1f} {100 * r.busy:5.1f}% {r.n_all:11,d} "
-            f"{len(r.s):10,d} {100 * len(r.s) / max(r.n_all, 1):5.1f} {int((win & (D.run == i)).sum()):10,d} "
-            f"{dev:>15s}")
-    say(f"  all      {'':>16s} {'':>9s} {'':>8s} {'':>6s} {n_all:11,d} {len(D.s):10,d} "
-        f"{100 * len(D.s) / max(n_all, 1):5.1f} {int(win.sum()):10,d}")
+            f"{r.n_four:10,d} {100 * r.n_four / max(r.n_all, 1):5.1f} {nw:10,d} {dev:>15s}")
+    say(f"  all      {'':>16s} {'':>9s} {'':>8s} {'':>6s} {n_all:11,d} {n_four_all:10,d} "
+        f"{100 * n_four_all / max(n_all, 1):5.1f} {n_win:10,d}")
     if np.isfinite(cal.T_common):
         say("  (busy: the LYSO channels' dead share of the run; k vs mean: k of the run alone (crystal factors and "
             f"resolution of all) against the runs' weighted mean (lower: more signal per keV), every run fitted in "
@@ -786,7 +1080,8 @@ def report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, made):
         f"{args.e_range[1]:.0f} keV")
     for q in range(len(RINGS)):
         m = CRYSTAL_RING[1:] == q
-        start = np.maximum(cal.k * cal.f[1:][m] * args.margin * cal.T_main / cal.share[1:][m], args.e_range[0])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            start = np.maximum(cal.k * cal.f[1:][m] * args.margin * cal.T_main / cal.share[1:][m], args.e_range[0])
         say(f"    {RINGS[q]:15s}: median window start at {cal.T_main:.0f} ADC, keV: {np.nanmedian(start):6.0f}"
             f"   events in windows per crystal: median {int(np.median(cal.nwin[1:][m]))}")
     say("")
@@ -816,11 +1111,12 @@ def report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, made):
     mode = cal.mode
     say(f"  the Lu-176 hump (inner crystals, simulated and smeared): peak {mode:.0f} keV = {mode / cal.k:,.0f} "
         "ADC x ns of s x f")
-    say(f"  fit: {cal.n_fit:,} events, chi2 / ndf = {cal.chi2:,.0f} / {cal.ndf} in {FIT_BIN_KEV:.0f} keV bins (the "
-        "simulated shape agrees with the data to a few % per bin; chi2 counts that against very many events)")
+    say(f"  fit: {cal.n_fit:,} events, binned (s in {S_BIN:.0f} ADC x ns bins), chi2 / ndf = {cal.chi2:,.0f} / "
+        f"{cal.ndf} in {FIT_BIN_KEV:.0f} keV bins (the simulated shape agrees with the data to a few % per bin; chi2 "
+        "counts that against very many events)")
     say("  rounds (crystal fits -> one scale): " + "; ".join(
         f"{i}: {n} crystals, k {k:.5e}, a {100 * a:.2f} %" for i, n, km, k, a, nn in cal.rounds))
-    say(f"  systematic check ({syst_rows[0][4]:,} events, one random part, fixed seed): default k {syst_base:.5e}")
+    say(f"  systematic check (all {syst_rows[0][4]:,} events in the windows): default k {syst_base:.5e}")
     for name, group, k, a, n in syst_rows[1:]:
         say(f"    {name:42s} k {k:.5e} ({100 * (k / syst_base - 1):+.2f} %), a {100 * a:.2f} %, {n:,} events")
     say(f"    systematic error: the largest shift of each kind, in quadrature: {100 * cal.k_syst / cal.k:.2f} %")
@@ -837,14 +1133,17 @@ def report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, made):
             "with a corner missing or bad")
         E4 = S.E[S.four]
         n_al = int(((E4 >= lo) & (E4 <= hi)).sum())
+        n_al_v = int(((S.E >= lo) & (S.E <= hi) & S.four & S.no_bottom).sum())
         frac = None
         if np.isfinite(S.chance):
-            E_all = cal.k * cal.f[D.crystal] * D.s
-            frac = float(((E_all >= lo) & (E_all <= hi)).sum()) / max(n_all, 1)
+            frac = in_window(G, cal, lo, hi) / max(n_all, 1)
         say(f"  four-corner events within 2 sigma of Al K-alpha ({lo:.0f} .. {hi:.0f} keV): {n_al}"
             + (f"; expected by chance from Lu-176: {S.chance * frac:.4f} (L2's {S.chance:.3f} chance events x the "
                f"{100 * frac:.2f} % of all LYSO events that are four-corner events in this window)" if frac is not
                None else ""))
+        say(f"    of them without a bottom-layer hit (the bottom TOF veto of L3 muonic_xray's spectra): {n_al_v}"
+            + (f"; expected by chance: {S.chance_veto * frac:.4f}" if frac is not None and
+               np.isfinite(getattr(S, "chance_veto", float("nan"))) else ""))
         if np.isfinite(S.through_kev):
             say(f"  muons that went through the panel: median {S.through_kev:,.0f} keV ({S.n_through} events; "
                 "far above the Lu-176 range, so it leans on the panel staying linear)")
@@ -881,7 +1180,7 @@ def num(x):
     return float(x) if x is not None and np.isfinite(x) else None
 
 
-def write_tables(out, R, D, sim, cal, runs_k, S, args):
+def write_tables(out, R, sim, cal, runs_k, S, args):
     created = mc.now_text()
     mc.write_json(os.path.join(out, "lyso_calibration.json"), {
         "script": f"lyso_energy.py {VERSION}", "created": created,
@@ -891,6 +1190,7 @@ def write_tables(out, R, D, sim, cal, runs_k, S, args):
         "sigma_over_e_at_662_kev": cal.a, "sigma_over_e_err": num(cal.a_err),
         "resolution_model": "sigma(E) = a * sqrt(662 keV * E)",
         "margin": args.margin, "e_range_kev": list(args.e_range), "min_events": args.min_events,
+        "fit": f"binned likelihood, s in bins of {S_BIN:.0f} ADC x ns (from each run's {PARTIAL})",
         "runs": [r.folder for r in R], "thresholds_adc": {r.name: num(r.T) for r in R},
         "k_vs_mean_by_run": {r.name: num(runs_k[i][0]) for i, r in enumerate(R)},
         "k_vs_mean_windows_threshold_adc": num(cal.T_common),
@@ -950,6 +1250,10 @@ def main():
                     help="keV: the windows' lowest start and their upper end (default 150 1000)")
     ap.add_argument("--min-events", type=int, default=MIN_EVENTS,
                     help="events in a crystal's window for its own factor (default 200)")
+    ap.add_argument("--partials-only", action="store_true",
+                    help="only step 0: make the runs' histograms where missing or out of date, then stop")
+    ap.add_argument("--remake", action="store_true",
+                    help="make the runs' histograms again (never a reduced run's: those come from the full data)")
     args = ap.parse_args()
     args.e_range = tuple(float(x) for x in args.e_range)
     if not (args.margin >= 1.0 and 0 <= args.e_range[0] < args.e_range[1] <= OBS_EDGES[-1] - 500):
@@ -957,34 +1261,35 @@ def main():
                  f"{OBS_EDGES[-1] - 500:.0f} keV")
     t0 = time.time()
     runs, out, l2 = locate(args)
+    print(f"0/5 each run's histograms ({len(runs)} run{'s' if len(runs) > 1 else ''})")
+    paths, n_made = partials(runs, args.remake)
+    print(f"  {n_made} made, {len(runs) - n_made} kept")
+    if args.partials_only:
+        print(f"Histograms of {len(runs)} run{'s' if len(runs) > 1 else ''} ready ({mc.clock(time.time() - t0)})")
+        return
     out = os.path.realpath(out)
-    print(f"1/5 reading the LYSO events of {len(runs)} run{'s' if len(runs) > 1 else ''}")
-    R = []
-    bar = mc.Progress("Reading LYSO", len(runs))
-    for run in runs:
-        R.append(read_run(run))
-        bar.update(note=R[-1].name)
-    bar.close()
+    print("1/5 adding up the runs' four-corner events")
+    G, HR, R = combine(runs, paths)
     maps = sorted({r.crystal_map for r in R})
     if len(maps) > 1:
         print("WARNING: the runs' crystal numbers come from different maps (" + "; ".join(maps) + "): crystal N may "
               "not be the same crystal in every run, so its factor mixes them (rerun pqrs_area.py on the odd runs)")
-    D = assemble(R)
-    if not len(D.s):
-        sys.exit("ERROR: no four-corner LYSO events in these runs")
-    print(f"  {len(D.s):,} four-corner events of {sum(r.n_all for r in R):,} LYSO events")
+    if not G or not sum(int(hs.sum()) for T, hs in G):
+        sys.exit("ERROR: no four-corner LYSO events with a known threshold in these runs")
+    print(f"  {sum(r.n_four for r in R):,} four-corner events of {sum(r.n_all for r in R):,} LYSO events; "
+          f"thresholds {', '.join(f'{T:g}' for T, _ in G)} ADC")
     print(f"2/5 reading the simulated Lu-176 decays: {args.sim}")
     sim = read_sim(args.sim)
     print(f"3/5 crystal factors and one keV scale ({ITERATIONS} rounds)")
-    cal = calibrate(D, sim, args)
+    cal = calibrate(G, HR, sim, args)
     counts = {}
     for r in R:
-        counts[r.T] = counts.get(r.T, 0) + len(r.s)
-    cal.T_main = max(counts, key=counts.get)              # the threshold of most four-corner events
+        counts[r.T] = counts.get(r.T, 0) + r.n_four
+    cal.T_main = max((t for t in counts if np.isfinite(t)), key=counts.get)     # the threshold of most events
     print("4/5 systematic check and run by run")
-    syst_rows, syst_base, cal.k_syst_rel, _ = systematics(D, sim, cal, args)
+    syst_rows, syst_base, cal.k_syst_rel, _ = systematics(G, sim, cal, args)
     cal.k_syst = cal.k * cal.k_syst_rel
-    runs_k, cal.T_common = per_run(D, R, sim, cal, args)
+    runs_k, cal.T_common = per_run(R, sim, cal, args)
     print("5/5 stop candidates, plots, summary")
     S = stop_candidates(l2, cal, runs)
     label = mc.combined_name([r.folder for r in R])
@@ -993,11 +1298,11 @@ def main():
         old = os.path.join(ctx.plots, f"{name}.png")
         if os.path.isfile(old):
             os.remove(old)
-    plot_window(ctx, R, D, cal, args)
+    plot_window(ctx, R, cal, args)
     plot_factors(ctx, cal, args)
     plot_fit(ctx, cal, sim, cal.k_syst_rel)
-    write_tables(out, R, D, sim, cal, runs_k, S, args)
-    report(out, R, D, sim, cal, syst_rows, syst_base, runs_k, S, args, ctx.made)
+    write_tables(out, R, sim, cal, runs_k, S, args)
+    report(out, R, G, sim, cal, syst_rows, syst_base, runs_k, S, args, ctx.made, n_made)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}  ({mc.clock(time.time() - t0)})")
 

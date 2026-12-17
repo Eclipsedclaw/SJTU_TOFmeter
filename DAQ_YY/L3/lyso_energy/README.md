@@ -15,6 +15,7 @@ The energy is E = k × f × s: linear, through zero.
 
 | Step | Rule | Why |
 |---|---|---|
+| 0 per run (0.3.0) | each run's four-corner events are counted once into small histograms kept with the run (`runNNNNN/L3/lyso_energy/partial_hist.npz`, ~0.1 MB): s per crystal in bins of 1000 ADC × ns (~1.9 keV), and per crystal s / threshold against the weakest corner's share. Made again only when the run's `lyso_events.root`, its threshold or the histogram format change; **never for a reduced run** (`runNNNNN/reduction.json`, [`../../scripts/reduce_run.py`](../../scripts/reduce_run.py)), whose `lyso_events.root` keeps only the LYSO events near TOF events | the runs' histograms are added one run at a time, so memory no longer grows with the runs: 99 runs need 1.2 GiB instead of 16 GiB (0.2.1 held every event) |
 | 1 spectrum | every LYSO event with all four corners (pqrs_area.py's complete events), nothing else selected | only four-corner events have a full sum and a crystal |
 | 2 windows | per crystal, the weakest corner's median share of s (pulse height / s, from events far above threshold) gives the turn-on = threshold / share. The **window** runs from 2 × the turn-on (at least 150 keV) up to 1000 keV | an event keeps four corners only when its weakest corner passes its threshold. At 100 ADC this happens from ~260 keV in the centre, but only from ~1000 keV in the outermost ring, above the hump |
 | 3 crystal factors | each crystal's own scale k_c comes from fitting its window with the simulated spectrum of its **ring** of the panel, smeared with the resolution. f = k_c / k_ref, where k_ref is the median k_c of the inner 12 × 12 crystals, so f = 1 is a typical inner crystal. Crystals with fewer than 200 events in their window take their ring's median factor | crystals collect light differently. Edge crystals also lose more gammas: the simulated median is 501 keV in the outermost ring and 547 keV in the inner 12 × 12, so each ring is compared with its own spectrum (rings do not depend on how the flood map is turned) |
@@ -24,10 +25,19 @@ The energy is E = k × f × s: linear, through zero.
 The run-to-run check fits each run alone, every run in the windows of the highest threshold present. This matters
 because a window that starts above the hump moves k by itself (about −2 % at twice the threshold).
 
+**Fits (0.3.0):** binned likelihood on the summed histograms. Each window (one per crystal and threshold) compares
+its events per s bin with the smeared simulated spectrum integrated over the bin, normalised inside the window.
+Windows start and end on the nearest bin edge, at most ~1 keV from 0.2.1's event-by-event windows. The systematic
+refits use all events (0.2.1 used a random 400,000). The smeared spectrum's cumulative curve is a cubic spline
+through its 2-keV points, so the likelihood is smooth in k and the errors from its curvature do not depend on the
+step. With straight lines between the points they did: 0.2.1's run-by-run errors were ~1.8 times too small
+(0.20 % instead of 0.35 % for a 30-min run at 100 ADC).
+
 ```bash
 cd SJTU_TOFmeter/DAQ_YY
 python3 L3/lyso_energy/lyso_energy.py --multi 102-107 109-114    # -> combined/run00102-00114_12runs/L3/lyso_energy
 python3 L3/lyso_energy/lyso_energy.py /data/data/jiancheng/DAQ_yy_data/raw/run00113   # -> run00113/L3/lyso_energy
+python3 L3/lyso_energy/lyso_energy.py --multi 102-107 --partials-only   # step 0 only: the runs' histograms
 ```
 
 `--multi 102-114` gives the same result: a run without data (run 108, an empty `.dat`) is left out, as in
@@ -43,14 +53,19 @@ python3 L3/lyso_energy/lyso_energy.py /data/data/jiancheng/DAQ_yy_data/raw/run00
 | `--sim` | `lyso20_concept` run | the Lu-176 decays |
 | `--muonic` | the same runs' L2 muonic | another L2 muonic folder |
 | `--out` | see below | the output folder |
+| `--partials-only` | off | make the runs' histograms (step 0) where missing or out of date, then stop |
+| `--remake` | off | make the runs' histograms again (never a reduced run's) |
 
 **Needs**
 
 - each run's `LYSO/pqrs/lyso_events.root` ([`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) 1.1.0 or
-  later) and its `.conf` (the thresholds);
+  later) and its `.conf` (the thresholds), or, for a reduced run, its histograms made before the reduction;
 - for step 5, the L2 muonic results of the same runs. Without them, steps 1–4 still run.
 
-Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 GiB for 12 runs.
+Time and memory on one core: 1:16 and 0.85 GiB for one 30-min run; 2:15 and 1.4 GiB for 12 runs (0.2.1).
+0.3.0, 99 runs (102–207, 375 million LYSO events): the histograms 6:10 once (1.3 GiB, the biggest run), then
+every fit 1:00 and 1.2 GiB. The result agrees with 0.2.1: k +0.03 %, sigma/E 4.87 → 4.89 %, crystal factors
+within their errors (median difference 0.5 %).
 
 **Outputs** (in `runNNNNN/L3/lyso_energy` or `combined/runAAAAA-BBBBB/L3/lyso_energy`):
 

@@ -88,6 +88,8 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
                          vetoed) with its numbers and LYSO events
     muonic.root          tree 'tracks': the candidates and every track with a prompt LYSO event (--all-rows:
                          every kept track; the memory then grows with the runs again), with the numbers above;
+                         tree 'area_rest': the other accepted tracks within the block's area + 10 cm (beside
+                         it, no prompt LYSO event; the columns of L3's non-LYSO cuts): L3's chance base;
                          'info' with the counts of all kept tracks (read by ../../L3/muonic_xray)
     plots/ (one plot per file):
         no_bottom_fraction    share of tracks without a bottom hit against the distance to the bottom layer's
@@ -131,7 +133,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.7"
+VERSION = "0.4.8"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -141,6 +143,8 @@ FINE_NS = 2.0              # 2 ns bins (the sampling), fitted with a Gaussian on
 MIN_WINDOW_NS = 10.0       # prompt window: at least +-10 ns
 LYSO_CORE_CM = 2.0         # the LYSO's live share: tracks whose line crosses the panel 2 cm inside its edges
 TOP_VIEW_MARGIN_CM = 10.0  # plot candidates_top_view: the block's area + 10 cm on each side (the user, 2026-12-15)
+REST_COLUMNS = ("accepted", "into", "edge_block_cm", "x_block", "y_block", "theta_tm_deg", "tof_tm_ns", "s_tm_cm",
+                "poor_time", "bottom_hits")         # tree 'area_rest' (with the top and middle hmip_ columns)
 DELAY_MIN_NS = 100.0       # delayed hits: from 100 ns after the track (L0 events last 30 ns) ...
 SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # distance to the bottom layer's edge (sigma)
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
@@ -915,6 +919,7 @@ class Sums:
         self.veto = {}               # threshold group -> set -> [tracks per bin, vetoed per bin, tracks]
         self.shape = {}              # (column, sample) -> [counts, values, below the bins, above]
         self.area_x, self.area_y, self.area_set = [], [], []     # plot candidates_top_view
+        self.rest = []               # tree 'area_rest': the area's accepted tracks the rows leave out (L3's chance base)
         self.delayed_bins = np.logspace(np.log10(DELAY_MIN_NS), np.log10(args.delayed_us * 1e3), 11)
         self.thr_n, self.thr_hist = 0, np.zeros(len(self.delayed_bins) - 1, np.int64)
         self.dly = {k: {"n": 0, "mid": 0, "bot": 0, "any": 0} for k in DELAYED_KEYS}
@@ -1000,6 +1005,9 @@ class Sums:
             D["any"] += int(((T[f"dly_{mid}"][m] > 0) | (T[f"dly_{bot}"][m] > 0)).sum())
         keep = np.ones(len(T["event"]), bool) if args.all_rows else (masks["cand"] | (T["lyso_n"] > 0))
         self.rows.append({k: v[keep] for k, v in T.items()})
+        rest = area & ~keep          # (beside the block, no prompt LYSO event): the columns of L3's non-LYSO cuts
+        self.rest.append({k: T[k][rest].astype(np.float32 if T[k].dtype.kind == "f" else np.int32)
+                          for k in REST_COLUMNS + (f"hmip_{top}", f"hmip_{mid}")})
 
     def table(self):
         """The kept rows of all runs, joined."""
@@ -1483,6 +1491,8 @@ def write_root(out, A, runs, sums, off, sigma, setup, args):
     path = os.path.join(out, "muonic.root")
     tmp = f"{path}.{os.getpid()}.writing"           # tree and info first, then the name: never half a file
     mc.write_tree(tmp, "tracks", keep)
+    rest = {k: np.concatenate([F[k] for F in sums.rest]) for k in sums.rest[0]}
+    mc.write_tree(tmp, "area_rest", rest, update=True)
     tot = totals(runs)
     info = {"step": "L2 muonic", "script": f"muonic_select.py {VERSION}", "created": mc.now_text(),
             "runs": [R["run"] for R in runs], "run_index": {R["name"]: R["index"] for R in runs},
@@ -1497,6 +1507,10 @@ def write_root(out, A, runs, sums, off, sigma, setup, args):
                     "candidates (accepted, into; with or without a bottom hit) and tracks with a prompt LYSO event",
             "counts": {"tracks": tot["rows"], "kept": tot["clean"], "accepted": tot["accepted"], "into": tot["into"],
                        "stop": tot["into_vetoed"], "core": sums.core, "core_live": sums.core_live}}
+    info["area_rest"] = {"rows": int(len(rest["into"])), "margin_cm": TOP_VIEW_MARGIN_CM,
+                         "what": "the accepted tracks within the block's area + margin that 'tracks' leaves out "
+                                 "(beside the block, no prompt LYSO event), a few columns: with the rows of 'tracks' "
+                                 "there, every accepted track of the area (L3 corner_select's chance base)"}
     have = [R["lyso"] for R in runs if R["lyso"] is not None]          # for the chance coincidences of L3
     info["lyso_rate_hz"] = sum(L["n"] for L in have) / sum(L["span_s"] for L in have) if have else None
     mc.write_info(tmp, info)

@@ -10,7 +10,8 @@ This script deletes them later. A .dat file goes only when all of these hold:
     before reduce_run 1.1.0 / direct_run 1.1.0 noted none: their .dat files were deleted at the check anyway);
   * the file is still that same file (same size and time) and older than 3 days (its time: the end of its recording);
   * no analysis works on the run now (its lock, single_run_analysis.log, is free).
-Nothing else is touched: .conf files, ROOT files, runs that are not reduced (special/source runs keep everything).
+Nothing else is touched: .conf files, ROOT files, runs that are not reduced, and the source and special runs
+(setups/keep_full_runs.txt) keep everything even if reduced.
 
 Usage (/usr/bin/python3; e.g. once a day from your crontab):
     python3 purge_dat.py                      # every run: what would go (nothing deleted)
@@ -33,10 +34,21 @@ import pwd
 import sys
 import time
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 DAYS = 3                                    # reduce_run.DAT_KEEP_DAYS (not imported: no ROOT needed here)
 DATA_ROOT = os.environ.get("DAQYY_DATA", "/data/data/jiancheng/DAQ_yy_data")
 LOG = "purge_dat.log"
+KEEP_FULL_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "setups",
+                              "keep_full_runs.txt")
+
+
+def keep_full_runs():
+    """muon_common.keep_full_runs (not imported: no ROOT needed here): the runs that stay whole."""
+    try:
+        with open(KEEP_FULL_FILE, encoding="utf-8") as f:
+            return {int(line.split("#")[0].split()[0]) for line in f if line.split("#")[0].strip()}
+    except (OSError, ValueError) as err:
+        sys.exit(f"ERROR: cannot read the runs to keep whole ({KEEP_FULL_FILE}): {err}")
 
 
 def run_folders(args_runs):
@@ -73,7 +85,7 @@ def lock_owner(run):
     return "?"
 
 
-def purge_run(run, delete, now):
+def purge_run(run, delete, now, keep):
     """Returns (deleted or to delete: [(name, bytes)], kept: {reason: count}, note for the whole run or "")."""
     rec_path = os.path.join(run, "reduction.json")
     if not os.path.isfile(rec_path):
@@ -82,6 +94,8 @@ def purge_run(run, delete, now):
         rec = json.load(f)
     if rec.get("state") != "done":
         return [], {}, f"reduction not finished (state {rec.get('state')})"
+    if os.path.basename(run)[3:8].isdigit() and int(os.path.basename(run)[3:8]) in keep:
+        return [], {}, "a source or special run (setups/keep_full_runs.txt): its .dat files stay"
     dats = sorted(p for p in glob.glob(os.path.join(run, "dat", "*.dat")) if os.path.getsize(p))
     if not dats:
         return [], {}, ""
@@ -92,6 +106,8 @@ def purge_run(run, delete, now):
             return [], {}, "dat/ cannot be written by this account (its owner can run this script)"
         try:
             lock = open(os.path.join(run, "single_run_analysis.log"), "a")
+            if os.fstat(lock.fileno()).st_uid == os.getuid():
+                os.fchmod(lock.fileno(), 0o664)      # (the group's other account can take the lock too)
         except OSError as e:                # (1.0.2) not "busy": this account cannot write the run's lock file
             return [], {}, (f"cannot open its lock file single_run_analysis.log for writing ({e.strerror}; it "
                             f"belongs to {lock_owner(run)}): nothing deleted; run this script as {lock_owner(run)}")
@@ -140,12 +156,13 @@ def main():
     ap.add_argument("--delete", action="store_true", help="delete them (without it: only show what would go)")
     args = ap.parse_args()
     now = time.time()
+    keep = keep_full_runs()
     runs = run_folders(args.runs)
     total_n = total_b = 0
     print(f"purge_dat.py {VERSION}  {time.strftime('%Y-%m-%d %H:%M:%S')}  {len(runs)} run folder(s), .dat files "
           f"older than {DAYS} days{'' if args.delete else '  (nothing deleted: --delete to delete)'}")
     for run in runs:
-        gone, kept, note = purge_run(run, args.delete, now)
+        gone, kept, note = purge_run(run, args.delete, now, keep)
         if not gone and not kept and note in ("", "not reduced"):
             continue
         name = os.path.basename(run)

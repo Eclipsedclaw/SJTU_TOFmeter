@@ -36,6 +36,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.normpath(os.path.join(HERE, os.pardir, "scripts"))
 SETUPS = os.path.normpath(os.path.join(HERE, os.pardir, "setups"))
+KEEP_FULL_FILE = os.path.join(SETUPS, "keep_full_runs.txt")    # keep_full_runs(): the runs that stay whole
 sys.path.insert(0, SCRIPTS)
 
 import daqyy_common as dc  # noqa: E402  (puts ROOT in batch mode and sets the plot style)
@@ -947,6 +948,8 @@ def read_info(path):
     if f is None:
         sys.exit(f"ERROR: cannot open {path}")
     obj = f.Get("info")
+    if obj:
+        ROOT.SetOwnership(obj, True)      # read from the file, owned by no one: Python deletes it (no leak per call)
     info = json.loads(obj.GetTitle()) if obj else {}
     f.Close()
     return info
@@ -1079,6 +1082,16 @@ COMBINED_ENV = "DAQYY_COMBINED"      # set by combine_run_analysis.sh: its combi
 RUN_DIR =re.compile(r"^run(\d+)(?:_.*)?$")
 MULTI_HELP = ("several runs as one dataset: run numbers (73 74), ranges (73-76), comma lists (73,75-76) or paths; "
               "without any, the runs found are listed and asked for")
+
+
+def keep_full_runs():
+    """The source and special runs that stay whole (setups/keep_full_runs.txt; the user, 2026-12-17): never reduced,
+    their full ROOT and .dat files kept. Exits if the list cannot be read (the protection must not vanish unseen)."""
+    try:
+        with open(KEEP_FULL_FILE, encoding="utf-8") as f:
+            return {int(line.split("#")[0].split()[0]) for line in f if line.split("#")[0].strip()}
+    except (OSError, ValueError) as err:
+        sys.exit(f"ERROR: cannot read the runs to keep whole ({KEEP_FULL_FILE}): {err}")
 
 
 def run_number(path):

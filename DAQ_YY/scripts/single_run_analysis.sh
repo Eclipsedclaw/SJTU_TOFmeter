@@ -164,6 +164,7 @@ if [ -w "$RUN" ]; then LOGDIR=$RUN; else
 fi
 LOG=$LOGDIR/single_run_analysis.log
 exec 9>>"$LOG" || die "cannot write $LOG"
+[ -O "$LOG" ] && chmod g+w -- "$LOG" 2>/dev/null     # (664: the group's other account can take the lock too)
 flock -n 9 || die "another analysis works on $NAME now (single_run_analysis.sh, combine_run_analysis.sh, direct_run.py, reduce_run.py, purge_dat.py or remove_full_root.py holds $LOG): try again when it is done"
 log() { printf '%s %s %s\n' "$(date '+%F %T')" "$NAME" "$*" >&9; }
 mem() { awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{s=$2} /^SwapFree/{f=$2}

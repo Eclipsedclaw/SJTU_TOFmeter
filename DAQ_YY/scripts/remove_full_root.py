@@ -8,7 +8,7 @@ channels, and per channel the same number of records with the same time stamps (
 and samples (a checksum of each record's samples). A ROOT file without its .dat file, or one that differs from it,
 stays.
 Runs left alone:
-  * the source and special runs (KEEP below: they keep their ROOT files; the user, 2026-12-17);
+  * the source and special runs (setups/keep_full_runs.txt: they keep their ROOT files; the user, 2026-12-17);
   * runs for reduce_run.py (its inputs are there: L0's work files and the LYSO partials, i.e. the run_LYSO runs),
     runs it reduces now or reduced, and runs of the direct pass (direct_run.py): root/ holds or gets reduced files;
   * runs an analysis works on now (their lock, single_run_analysis.log, is taken): next time.
@@ -46,8 +46,8 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its record-by-record check of a .dat file against its ROOT file)
 
 ROOT = mc.ROOT
-VERSION = "1.0.2"
-KEEP = {108, 133, 144, 182, 183, 186, 187}  # source and special runs: ROOT files kept (the user, 2026-12-17)
+VERSION = "1.0.3"
+KEEP = mc.keep_full_runs()                  # source and special runs: ROOT files kept (setups/keep_full_runs.txt)
 RECORD = mc.FULL_ROOT_FILE                  # runNNNNN/full_root_removal.json
 RECENT_S = 600                              # a file changed less long ago is left (still written?)
 MEM_MIN_GIB = 4.0                           # a check starts only with this much memory available
@@ -171,6 +171,8 @@ def finish_run(run, files, results, delete, rec):
     if delete:
         try:
             lock = open(os.path.join(run, "single_run_analysis.log"), "a")
+            if os.fstat(lock.fileno()).st_uid == os.getuid():
+                os.fchmod(lock.fileno(), 0o664)      # (the group's other account can take the lock too)
         except OSError as e:                # (1.0.2) not "busy": this account cannot write the run's lock file
             delete = False
             note = (f"cannot open its lock file single_run_analysis.log for writing ({e.strerror}; it belongs to "

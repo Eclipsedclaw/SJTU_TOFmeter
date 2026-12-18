@@ -316,6 +316,8 @@ direct_todo() {                 # direct_todo <run> <its todo>: step 0 first? (o
 lock_file() {                   # the run's lock: its single_run_analysis.log, as single_run_analysis.sh holds it
     if [ -w "$1" ]; then echo "$1/single_run_analysis.log"; else echo "${1}_analysis/single_run_analysis.log"; fi
 }
+group_w() { [ -O "$1" ] && chmod g+w -- "$1" 2>/dev/null; return 0; }   # a lock file of ours: 664 (the group's
+                                                # other account can take it too)
 busy() { local f; f=$(lock_file "$1"); [ -e "$f" ] || return 1; ( exec 7<"$f"; ! flock -n -s 7 ); }
 
 # ---- what the combined results are made from (OUT in the order they are written; INP = the inputs)
@@ -325,8 +327,9 @@ outputs_of() {
         4) OUT=("$COMB/L1/constants_by_run.txt")
            for r in "${RUNS[@]}"; do f=$(res "$r" L1/calibration.json) && INP+=("$f"); done ;;
         5) OUT=("$COMB/LYSO/pqrs/channel_spectra.png" "$COMB/LYSO/pqrs/summary.txt")
-           for r in "${RUNS[@]}"; do
-               for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done
+           for r in "${RUNS[@]}"; do      # (a reduced run's root/ is not read again: its partials stay)
+               grep -qs '"state": "done"' "$r/reduction.json" ||
+                   for f in "$r"/root/*.root; do [ -f "$f" ] && INP+=("$f"); done
                f=$(res "$r" LYSO/pqrs/lyso_events.root) && INP+=("$f")     # a run's step 3 done again
            done
            f=$(idmap_of); [ -n "$f" ] && INP+=("$f")
@@ -358,7 +361,7 @@ outputs_of() {
     return 0
 }
 combined_state() {              # done | missing | unfinished | older N (N inputs newer than the results)
-    local k n
+    local k n f
     outputs_of "$1"
     for k in "${!OUT[@]}"; do
         [ -s "${OUT[$k]}" ] || { echo missing; return; }
@@ -368,7 +371,8 @@ combined_state() {              # done | missing | unfinished | older N (N input
         echo unfinished; return
     fi
     [ "$CHANGED" = 1 ] && { echo runs; return; }          # --add: runs join or leave the folder
-    n=0; [ ${#INP[@]} -gt 0 ] && n=$(find "${INP[@]}" -maxdepth 0 -newer "${OUT[0]}" 2>/dev/null | wc -l)
+    n=0; for f in "${INP[@]}"; do [ "$f" -nt "${OUT[0]}" ] && n=$((n + 1)); done   # (not find: so many arguments
+                                                    # fail beyond ARG_MAX at ~1000 runs, and it counted 0 = done)
     if [ "$n" -eq 0 ]; then echo done; else echo "older $n"; fi
 }
 step5_gib() {                   # step 5's memory, counted in the runs' LYSO summaries (records, files): with the setup's
@@ -508,6 +512,7 @@ fi
 mkdir -p -- "$COMB" || die "cannot make $COMB"
 LOG=$COMB/combine_run_analysis.log
 exec 9>>"$LOG" || die "cannot write $LOG"
+group_w "$LOG"
 flock -n 9 || die "combine_run_analysis.sh is already running on $TITLE (it holds $LOG)"
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >&9; }
 rlog() { printf '%s %s combine_run_analysis.sh (%s): %s\n' "$(date '+%F %T')" "$1" "${COMB##*/}" "$2" >&8; }
@@ -622,6 +627,7 @@ if [ "$FROM" -le 3 ]; then
             mkdir -p -- "$(dirname -- "$lf")" 2>/dev/null; exec 8>>"$lf" || die "cannot write $lf"; mode=-x
         elif [ -e "$lf" ]; then exec 8<"$lf" || continue; mode=-s     # nothing to make: wait while another works on it
         else continue; fi
+        group_w "$lf"
         waited=0
         until flock -n "$mode" 8; do
             [ $((waited % 300)) -eq 0 ] && echo "Waiting: another analysis works on $name (single_run_analysis.sh or a second combine; $(hms "$waited") so far, at most 2 h; Ctrl-C stops)"
@@ -697,6 +703,7 @@ if [ "$TO" -ge 4 ]; then
             mkdir -p -- "$COMB" || die "cannot make $COMB"
             exec 9>&-; LOG=$COMB/combine_run_analysis.log
             exec 9>>"$LOG" || die "cannot write $LOG"
+            group_w "$LOG"
             flock -n 9 || die "combine_run_analysis.sh is already running on $TITLE (it holds $LOG)"
             log "start: $TITLE (${ARGS[*]}), steps $(( FROM > 4 ? FROM : 4 ))-$TO$([ "$FORCE" = 1 ] && echo ', --force'), for the call on ${old##*/} with runs left out (see $old/combine_run_analysis.log)"
         fi

@@ -48,8 +48,10 @@ Can the Al lines show? The summary, the corner plot's text and the cut flow give
       kept track) x the LYSO's live share for muons (L2: tracks crossing the panel 2 cm inside its edges that have a
       prompt LYSO event; a muon always gives one when the LYSO records); after a cut, x the share of the
       simulation's signal it keeps (cuts on the variables the simulation has)
-  chance LYSO events expected (Lu-176 or noise in the prompt window): the tracks into the block (L2 keeps them all)
-      x the LYSO events recorded a second x the window; after a cut on a track variable, of the tracks it keeps
+  chance LYSO events expected (Lu-176 or noise in the prompt window): every accepted track in the block's area +
+      10 cm, LYSO event or not (L2's 'tracks' there and its tree 'area_rest'; 0.1.3, before only those into the
+      block: 40 % too few) x the LYSO events recorded a second x the window; after a cut on a track variable, of the
+      tracks it keeps
   (after a cut the simulation cannot take, or on the LYSO event, the later numbers are upper limits)
 
 Usage (ROOT's environment, /usr/bin/python3):
@@ -97,7 +99,7 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 sys.path.insert(0, HERE)
 import muonic_xray as mx  # noqa: E402  (the L2 file, the keV scale, the spectra)
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 OUT_DIR = "corner"                     # in L3/muonic_xray: this script's results
 CUTS_SUFFIX = "_muonic.cuts"           # setups/<setup>_muonic.cuts: the cuts, chosen by hand
 AREA_MARGIN_CM = 10.0                  # set 2: the block's area + 10 cm (L2 muonic's TOP_VIEW_MARGIN_CM)
@@ -188,6 +190,26 @@ def data_variables(T, info, E, block):
          "delayed": T["lyso_delayed_dt_ns"] / 1000.0,
          "corners": ((T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])).astype(float)}
     return {k: np.asarray(v, dtype=float) for k, v in V.items()}, np.where(sample)[0]
+
+
+def chance_base(path, T, info, E, block, V_all):
+    """The variables of every accepted track within the block's area + AREA_MARGIN_CM, LYSO event or not: the base of
+    the chance events (the sample: those of them with a prompt LYSO event). L2's 'tracks' keeps the tracks into the
+    block and those with a LYSO event, its tree 'area_rest' (muonic_select 0.4.8) the others. None for an older file."""
+    f = mc.ROOT.TFile.Open(path)
+    has = bool(f) and bool(f.GetListOfKeys().FindObject("area_rest"))
+    if f:
+        f.Close()
+    if not has:
+        return None
+    X = mc.read_tree(path, "area_rest")
+    n = len(X["into"])
+    X.update({k: np.full(n, v) for k, v in (("lyso_n", 0), ("lyso_q", np.nan), ("lyso_dt_ns", np.nan),
+                                             ("lyso_delayed_dt_ns", np.nan), ("lyso_complete", 0))})
+    V_rest = data_variables(X, info, E, block)[0]
+    t = (T["accepted"] == 1) & (T["edge_block_cm"] <= AREA_MARGIN_CM)
+    r = (X["accepted"] == 1) & (X["edge_block_cm"] <= AREA_MARGIN_CM)
+    return {k: np.concatenate([V_all[k][t], V_rest[k][r]]) for k in V_all}
 
 
 def read_sim(path, kev):
@@ -289,7 +311,7 @@ def outlook_line(F, steps):
     s = (f"Expected (rough, a factor 2): {num(first['sig'])} Al X-ray events in the sample (the simulation's "
          f"{num(F['per_day'])} a day with its LYSO always recording, × {F['expo_s'] / 3600:.1f} h of TOF data × the "
          f"LYSO's live share for muons, {100 * F['live']:.1f} %) and {num(first['chance'])} chance LYSO events "
-         "(Lu-176 or noise in the prompt window of a track into the block)")
+         "(Lu-176 or noise in the prompt window of any accepted track in the area)")
     if len(steps) > 1:
         s += (f"; after the cuts {num(last['sig'], last['sig_upper'])} and {num(last['chance'], last['chance_upper'])}")
     return s + "."
@@ -740,14 +762,17 @@ def run(path, out, T=None, info=None, E=None, cuts_file=None, sim=SIM_DEFAULT):
     U = {v["key"]: coords(v, axes[v["key"]], V[v["key"]]) for v in specs}
     sim_u = ({k: coords(by_key[k], axes[k], S_v[k]) for k in S_v if by_key[k]["sim"]} if S_v is not None else None)
     # the cuts: each alone (diagonal), in turn (cut flow, with the numbers expected), all
-    into = (T["accepted"] == 1) & (T["into"] == 1)     # L2 keeps every track into the block: the chance base
-    F["n_into"] = int(into.sum())
-    C_pass = into.copy()
+    C_v = chance_base(path, T, info, E, block, V_all)  # every accepted track of the area (0.1.2: those into it)
+    F["n_base"] = len(C_v["track"]) if C_v is not None else float("nan")
+    C_pass = np.ones(len(C_v["track"]), bool) if C_v is not None else None
+    if C_v is None:
+        print("  chance LYSO events unknown: this L2 muonic file has no tree 'area_rest' (muonic_select before 0.4.8): "
+              "make it again")
     P = np.ones(n, bool)
     S_pass = np.ones(S_notes["events"], bool) if S_v is not None else None
     alone, sim_alone, passes = {}, {}, {}
     steps = [{"label": "the sample", "n": n, "sig": F["expected"], "sig_upper": False,
-              "chance": int(into.sum()) * F["per_track"], "chance_upper": False}]
+              "chance": F["n_base"] * F["per_track"], "chance_upper": False}]
     sig_upper = chance_upper = False
     for k, c in cuts.items():
         var = by_key[k]
@@ -763,11 +788,12 @@ def run(path, out, T=None, info=None, E=None, cuts_file=None, sim=SIM_DEFAULT):
             sig_upper = True                # a cut the simulation cannot take: what follows is an upper limit
         if var.get("lyso"):
             chance_upper = True             # a cut on the LYSO event: the chance events left are at most these
-        else:
-            C_pass &= keep(V_all[k], c)
+        elif C_pass is not None:
+            C_pass &= keep(C_v[k], c)
         steps.append({"label": f"+ {cut_text(var, c)}", "n": int(P.sum()),
                       "sig": F["expected"] * float(S_pass.mean()) if S_v is not None else float("nan"),
-                      "sig_upper": sig_upper, "chance": int(C_pass.sum()) * F["per_track"],
+                      "sig_upper": sig_upper,
+                      "chance": (int(C_pass.sum()) if C_pass is not None else float("nan")) * F["per_track"],
                       "chance_upper": chance_upper})
     n_pass = int(P.sum())
     label = mc.combined_name(info.get("runs") or [])
@@ -817,8 +843,8 @@ def run(path, out, T=None, info=None, E=None, cuts_file=None, sim=SIM_DEFAULT):
                 f"({num(F['per_day'])}, its LYSO always recording) × {F['expo_s'] / 3600:.1f} h of TOF data × the "
                 f"LYSO's live share for muons ({100 * F['live']:.1f} %: of {F['core'] or 0:,} tracks crossing the panel "
                 f"2 cm inside its edges {F['core_live'] or 0:,} have a prompt LYSO event) × the share of its signal "
-                "the cuts keep. Grey: the chance LYSO events expected (Lu-176 or noise), the tracks into the block "
-                f"left by the cuts on track variables × {F['rate']:,.0f} LYSO events a second × the "
+                "the cuts keep. Grey: the chance LYSO events expected (Lu-176 or noise), the area's accepted tracks "
+                f"(LYSO event or not) left by the cuts on track variables × {F['rate']:,.0f} LYSO events a second × the "
                 f"{F['window_ns']:.1f} ns prompt window. Hollow: upper limits (after a cut the simulation cannot "
                 "take, or for the chance events after a cut on the LYSO event). Both rough, a factor 2.")
     plot_cutflow(ctx, steps, flow_cap)
@@ -920,8 +946,10 @@ def write_summary(out, path, info, specs, V, cuts, cpath, made, steps, alone, si
     else:
         L.append("  Al X-ray events expected: no simulation")
     L.append(f"  chance LYSO events (Lu-176 or noise) in the prompt window: {F['rate']:,.0f} LYSO events a second "
-             f"recorded x {F['window_ns']:.1f} ns = {F['per_track']:.2e} per track; x {F['n_into']:,} tracks into "
-             f"the block = {steps[0]['chance']:.2f}")
+             f"recorded x {F['window_ns']:.1f} ns = {F['per_track']:.2e} per track; x " +
+             (f"{F['n_base']:,} accepted tracks in the area (LYSO event or not) = {steps[0]['chance']:.2f}"
+              if np.isfinite(F["n_base"]) else "the area's accepted tracks: unknown (this L2 muonic file has no "
+              "tree 'area_rest', muonic_select before 0.4.8: make it again)"))
     L += ["", f"  {'step':40s} {'tracks':>8s} {'Al X-rays expected':>19s} {'chance expected':>16s}"]
     for s in steps:
         L.append(f"  {s['label'].translate(plain):40s} {s['n']:>8,} {num(s['sig'], s['sig_upper']).translate(plain):>19s} "

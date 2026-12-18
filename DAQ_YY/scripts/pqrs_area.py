@@ -179,7 +179,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -361,19 +361,25 @@ Long64_t read_dat(const char* path, const std::vector<int>& chans, F fn)
   std::vector<char> io(1 << 24);
   std::setvbuf(fp, io.data(), _IOFBF, io.size());
   std::fseek(fp, 0, SEEK_END);
-  const unsigned long long fsize = std::ftell(fp);
+  const long fend = std::ftell(fp);
+  if (fend < 0) { std::fclose(fp); return -1; }
+  const unsigned long long fsize = fend;
   std::fseek(fp, 0, SEEK_SET);
   std::vector<UShort_t> buf(1 << 23);                 // a record has at most (2^24 - 1 - 24) / 2 samples
   unsigned long long pos = 0;
   Long64_t n = 0;
+  bool ioerr = false;                                 // a read that failed (network, disk) is not the file's end
   while (pos + 24 <= fsize) {
     UInt_t hd[2]; ULong64_t tt = 0, tb = 0;
-    if (std::fread(hd, 4, 2, fp) != 2 || std::fread(&tt, 8, 1, fp) != 1 || std::fread(&tb, 8, 1, fp) != 1) break;
+    if (std::fread(hd, 4, 2, fp) != 2 || std::fread(&tt, 8, 1, fp) != 1 || std::fread(&tb, 8, 1, fp) != 1) {
+      ioerr = true;
+      break;
+    }
     const UInt_t proto = hd[0] >> 24, len = hd[0] & 0xFFFFFF;
     if ((proto != 0xB1 && proto != 0xB2) || len < 24 || pos + len > fsize) break;
     pos += len;
     const UInt_t size = len - 24;
-    if (std::fread(buf.data(), 1, size, fp) != size) break;
+    if (std::fread(buf.data(), 1, size, fp) != size) { ioerr = true; break; }
     const int board = (hd[1] - 10000) / 10;            // raw2root_new (and direct_run.py) stop at a bad channel id
     const int chn = (hd[1] - 10000) - (board * 10);
     if (!(chn >= 0 && chn <= 7)) break;
@@ -382,10 +388,10 @@ Long64_t read_dat(const char* path, const std::vector<int>& chans, F fn)
     if (j >= 0 && fn(j, DatRecord{tt, tb, size / 2, buf.data()})) ++n;
   }
   std::fclose(fp);
-  return n;
+  return ioerr ? -1 : n;
 }
 // The LYSO channels chans of a .dat file measured in one reading (out[j]: channel chans[j]); at most maxrec records
-// per channel (< 0: all). Returns the records measured, -1 if the file cannot be opened.
+// per channel (< 0: all). Returns the records measured, -1 if the file cannot be opened or read.
 Long64_t measure_dat(const char* path, const std::vector<int>& chans, const std::vector<int>& signs, Long64_t maxrec,
                      int ref, int nb, int p0, int p1, int mode, int g0, int g1, int longrec, std::vector<Cols>& out)
 {
@@ -2825,7 +2831,8 @@ def main_in_memory(runs, args):
                 res_all, charge_hists(chan_data), chans, args, en_how, combined=True)
 
 
-def main():
+def arg_parser():
+    """The options (also direct_run.py's: the key its LYSO results get with the defaults)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1], formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("runs", nargs="+", help="runs: numbers, ranges (102-107), comma lists or run folders")
     ap.add_argument("--channels", help="P,Q,R,S channel IDs (default: the LYSO detector of the run's setup)")
@@ -2853,7 +2860,11 @@ def main():
     ap.add_argument("--gate", choices=("return", "t50"), default="return",
                     help="charge gate: return = trigger - 20 .. back at the baseline + 20 samples (default);\n"
                          "t50 = t50 - 20 .. t50 + 95 samples (before 2026-12-12)")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = arg_parser().parse_args()
 
     try:
         runs = mc.parse_runs(args.runs)

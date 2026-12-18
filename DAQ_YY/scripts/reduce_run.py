@@ -72,7 +72,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, "common")))
 import muon_common as mc  # noqa: E402
 
 ROOT = mc.ROOT
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 WINDOW_NS = (-10_000, 20_000)               # LYSO time - kept TOF event time
 TICK_NS, BUSY_NS = int(mc.NS_PER_TICK), int(mc.NS_PER_BUSY_TICK)     # ttt counts 2 ns, tbusy 4 ns (integers here)
 CHUNK = 50_000                              # .dat records hashed at once
@@ -297,8 +297,8 @@ def lock_run(run):
         except OSError:
             unlock(held)
             return None, f"{busy}: next time"
-        if name == REDUCER_LOCK and os.fstat(fh.fileno()).st_uid == os.getuid():
-            os.fchmod(fh.fileno(), 0o664)          # (the other members of the run folder's group may reduce it too)
+        if os.fstat(fh.fileno()).st_uid == os.getuid():
+            os.fchmod(fh.fileno(), 0o664)          # (the other members of the run folder's group may lock it too)
     return held, ""
 
 
@@ -325,6 +325,8 @@ def write_json(path, data):
 def conditions(R, keep_full):
     """Problems that forbid the reduction (empty: go), the run's (.dat, .root) pairs, the progress record."""
     bad = []
+    if mc.run_number(R.run) in mc.keep_full_runs():
+        return ["a source or special run (setups/keep_full_runs.txt): it stays whole"], [], {}
     if mc.reduction_of(R.run) is not None:
         return ["already reduced (" + mc.REDUCTION_FILE + ")"], [], {}
     if mc.direct_of(R.run) is not None:          # its root/: the TOF channels only, the LYSO records in the .dat files

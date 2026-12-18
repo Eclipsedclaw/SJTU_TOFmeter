@@ -1,0 +1,11 @@
+# Source and special runs that stay whole (the user, 2026-12-17): never reduced (reduce_run.py and direct_run.py
+# refuse them; direct_run.py --full still converts them whole), their full ROOT files kept (remove_full_root.py) and
+# their .dat files kept (purge_dat.py). One run number at the start of a line; text after # is a note.
+# The scripts stop if this file is missing, so the protection cannot be lost by accident.
+108   # 0-byte false start (sequence 20261211_171605)
+133   # LYSO-only readout, PQRS 30 ADC, 282 s
+144   # 0-byte .dat
+182   # Am-241 source run (old supply: 50-70 MHz noise bursts)
+183   # Am-241 source run (old supply)
+186   # Am-241 source run (clean supply, 50 ADC); flood map of the LYSO crystal ID map
+187   # Am-241 source run (clean supply, 50 ADC)

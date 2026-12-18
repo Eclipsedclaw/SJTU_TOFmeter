@@ -63,7 +63,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -176,7 +176,9 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
   std::vector<char> io(1 << 24);
   std::setvbuf(fp, io.data(), _IOFBF, io.size());
   std::fseek(fp, 0, SEEK_END);
-  const uint64_t fsize = std::ftell(fp);
+  const long fend = std::ftell(fp);
+  if (fend < 0) { std::fclose(fp); out.damaged = "cannot read the size of the .dat file"; return false; }
+  const uint64_t fsize = fend;
   std::fseek(fp, 0, SEEK_SET);
   static std::vector<uint32_t> x_numb;
   if (x_numb.empty()) { x_numb.resize(10000000); for (uint32_t i = 0; i < x_numb.size(); ++i) x_numb[i] = i; }
@@ -195,9 +197,13 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
   std::vector<TTree*> made;
   std::map<int, size_t> slot;
   uint64_t tot2 = 0;
+  bool ioerr = false;                                 // a read that failed (network, disk): not the file's end
   while (true) {
     uint32_t header = 0;
-    if (std::fread(&header, 4, 1, fp) != 1) break;
+    if (std::fread(&header, 4, 1, fp) != 1) {         // a piece of a header at the end: the end; else an error
+      ioerr = std::ferror(fp) || tot2 + 4 <= fsize;
+      break;
+    }
     const int protocol = header >> 24;
     const uint32_t evtsize = header & 0xFFFFFF;
     if (protocol != 0xb1 && protocol != 0xb2) { out.damaged = Form("bad protocol 0x%x at byte %llu", protocol,
@@ -207,7 +213,7 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
     tot2 += 24 + (uint64_t)size;
     if (tot2 > fsize) break;                          // the last record is not complete
     if (std::fread(&id, 4, 1, fp) != 1 || std::fread(&ttt, 8, 1, fp) != 1 || std::fread(&tbusy, 8, 1, fp) != 1 ||
-        std::fread(buffer.data(), 1, size, fp) != size) { out.damaged = "read error"; break; }
+        std::fread(buffer.data(), 1, size, fp) != size) { ioerr = true; break; }
     const int board = (id - 10000) / 10;
     const int chn = (id - 10000) - (board * 10);
     if (!(chn >= 0 && chn <= 7)) { out.damaged = Form("unexpected channel id %u", id); break; }
@@ -278,6 +284,10 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
     if (tot2 >= fsize) break;
   }
   std::fclose(fp);
+  if (ioerr) {                                        // (the .dat is fine: try again later)
+    out.damaged = Form("read error near byte %llu of the .dat file (network or disk)", (unsigned long long)tot2);
+    return false;
+  }
   f->cd();
   auto graph = [](const std::map<int, double>& m, const char* name) {
     std::vector<double> x, y;
@@ -296,8 +306,9 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
     for (auto& kv : trees) kv.second->Write();
     graphs();
   }
-  const bool werr = f->TestBit(TFile::kWriteError);
-  f->Close();
+  bool werr = f->TestBit(TFile::kWriteError);
+  f->Close();                                         // (writes the keys and the header: may fail too)
+  werr = werr || f->TestBit(TFile::kWriteError);
   if (werr) { out.damaged = "error writing the ROOT file (disk full?)"; return false; }
   return true;
 }
@@ -365,6 +376,8 @@ def lock_run(R):
     if os.environ.get(LOCKED_ENV):
         return None
     fh = open(os.path.join(R.run, "single_run_analysis.log"), "a")
+    if os.fstat(fh.fileno()).st_uid == os.getuid():
+        os.fchmod(fh.fileno(), 0o664)              # (the group's other account can take the lock too)
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -385,6 +398,25 @@ def lyso_of(first):
     return setup, boards.pop(), chans
 
 
+def written_whole(path, what):
+    """Stop unless the ROOT file just written is on the disk whole: no write error held back by the network disk
+    (fsync reports it), and ROOT opens it without a recovery, its recorded end at the file's end."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Stop(f"{what}: writing the ROOT file failed ({e})")
+    f = ROOT.TFile.Open(path)
+    ok = bool(f) and not f.IsZombie() and not f.TestBit(ROOT.TFile.kRecovered) and f.GetEND() == os.path.getsize(path)
+    if f:
+        f.Close()
+    if not ok:
+        raise Stop(f"{what}: the ROOT file written is not whole (disk full or a network error?)")
+
+
 def run_convert(dat, dest, rules, raw_order):
     """One .dat file -> dest (written under another name first). Returns the C++ result as numpy arrays."""
     tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.{os.getpid()}.part")
@@ -392,6 +424,7 @@ def run_convert(dat, dest, rules, raw_order):
     try:
         if not ROOT.direct_run.convert(dat, tmp, COMPRESSION, rules, raw_order, out):
             raise Stop(f"{os.path.basename(dat)}: {out.damaged}")
+        written_whole(tmp, os.path.basename(dat))
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
@@ -523,17 +556,38 @@ def lyso_done(R, rec, stems):
     rec_p, ev_p = os.path.join(R.pqrs, "partial_records.npz"), os.path.join(R.pqrs, "partial_events.npz")
     if not all(os.path.isfile(x) for x in (R.lyso, rec_p, ev_p, os.path.join(R.pqrs, "summary.txt"))):
         return False
-    if rr.npz_key(rec_p, "key").get("files") != [rec["files"][s]["dat"] for s in stems]:
+    if rr.npz_key(rec_p, "key") != lyso_key(R, rec, stems):    # (1.1.2: the settings too, not only the files)
         return False
     st = os.stat(R.lyso)
     return rr.npz_key(rec_p, "events_file") == [os.path.basename(R.lyso), st.st_size, st.st_mtime_ns]
 
 
+def lyso_key(R, rec, stems):
+    """The key pqrs_area.py gives these .dat files' LYSO results now (its own defaults and functions: version,
+    gate, window, channels, the setup's crystal ID map); None without an ID map (no per-run results then)."""
+    import pqrs_area as pa                       # (its C++ is declared only when it measures)
+    files = root_files(R)                        # its first file, as it finds them (root/, step 1)
+    if not files:
+        return None
+    first = files[0]
+    args = pa.arg_parser().parse_args([R.run])
+    path = pa.id_map_path(args, argparse.Namespace(files=[first]))
+    if path is None:
+        return None
+    return pa.records_key(R.run, pa.lyso_channels(args, first)[0], args, pa.read_id_map(path),
+                          file_ids=[rec["files"][s]["dat"] for s in stems])
+
+
 def hist_done(R):
+    """The run's Lu-176 histograms have the key lyso_energy.py --partials-only gives them now (its own function:
+    lyso_events.root, the .conf threshold, the binning, its PARTIAL_VERSION)."""
     if not (os.path.isfile(R.hist) and os.path.isfile(R.lyso)):
         return False
-    st = os.stat(R.lyso)
-    return rr.npz_key(R.hist, "key").get("lyso") == [os.path.realpath(R.lyso), st.st_size, st.st_mtime_ns]
+    where = os.path.join(DAQ, "L3", "lyso_energy")
+    if where not in sys.path:
+        sys.path.insert(0, where)
+    import lyso_energy as le
+    return rr.npz_key(R.hist, "key") == le.partial_key(R.run, mc.read_info(R.lyso))
 
 
 def run_step(label, cmd):
@@ -801,6 +855,9 @@ def direct_locked(run, R, args):
         n = convert_full(R)
         print(f"{name}: {n} file(s) converted (every channel; the .dat files stay)", flush=True)
         return True
+    if mc.run_number(run) in mc.keep_full_runs() and not args.check:
+        raise Stop("a source or special run (setups/keep_full_runs.txt): it stays whole and is never reduced; "
+                   "convert it with --full")
     if rec is None:
         if not dats:
             raise Stop("no .dat file")

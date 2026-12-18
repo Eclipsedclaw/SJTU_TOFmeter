@@ -108,7 +108,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PARTIAL = "partial_hist.npz"    # a run's histograms (step 0), in its L3/lyso_energy folder
 PARTIAL_VERSION = 1             # raise when what the histograms hold changes: every run's are made again
 REDUCTION = "reduction.json"    # in a run folder whose raw data ../../scripts/reduce_run.py reduced
@@ -261,9 +261,21 @@ def partial_key(run, info):
     threshold needs the events: 'estimated'), the binning and PARTIAL_VERSION."""
     T, _, T_from = thresholds(run, info, np.zeros(0))
     return {"partial_version": PARTIAL_VERSION, "lyso": file_id(lyso_path(run)),
-            "threshold": T if T_from == ".conf" else "estimated",
-            "bins": [S_BIN, S_NBIN, float(U_EDGES[0]), float(U_EDGES[-1]), len(U_EDGES), float(R_EDGES[0]),
-                     float(R_EDGES[-1]), len(R_EDGES)]}
+            "threshold": T if T_from == ".conf" else "estimated", "bins": bins_key()}
+
+
+def bins_key():
+    return [S_BIN, S_NBIN, float(U_EDGES[0]), float(U_EDGES[-1]), len(U_EDGES), float(R_EDGES[0]),
+            float(R_EDGES[-1]), len(R_EDGES)]
+
+
+def kept_partial_ok(name, old):
+    """A reduced run's histograms (of its full data, never made again) must have this version's form to be added."""
+    k = old["key"]
+    if k.get("partial_version") != PARTIAL_VERSION or k.get("bins") != bins_key():
+        sys.exit(f"ERROR: {name} is reduced and its {PARTIAL} (made from the full data) has another form: partial "
+                 f"version {k.get('partial_version')} (now {PARTIAL_VERSION}), bins {k.get('bins')} (now {bins_key()}); "
+                 "it cannot be made again: keep the binning it was made with, or leave the run out")
 
 
 def read_partial(path, arrays=()):
@@ -327,6 +339,7 @@ def partials(runs, remake=False):
             if old is None:
                 sys.exit(f"ERROR: {name} is reduced ({REDUCTION}: its lyso_events.root holds only the LYSO events near "
                          f"TOF events) and has no {PARTIAL}: its histograms can only come from the full data")
+            kept_partial_ok(name, old)
             if remake:
                 notes.append(f"{name}: reduced, its histograms of the full data kept (not made again)")
         else:
@@ -338,6 +351,7 @@ def partials(runs, remake=False):
                 if old is None:
                     sys.exit(f"ERROR: {src} is shrunk (only the LYSO events near TOF events) and {name} has no "
                              f"{PARTIAL}: its histograms can only come from the full data")
+                kept_partial_ok(name, old)
                 paths.append(p)
                 bar.update(note=name)
                 continue

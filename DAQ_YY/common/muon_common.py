@@ -2432,6 +2432,14 @@ def run_multi(script, runs, options, jobs, level):
     import time
     cmd = [sys.executable, os.path.abspath(script)]
     finished = []
+    env = None
+    if jobs > 1:            # (2026-12-18) each run's own processes (L1's forked plots) share the cores: as the combine
+        per = max(1, max_parallel() // jobs - 1)          # --parallel N gives each run 90 % of the cores / N - 1
+        try:
+            per = min(per, int(os.environ.get("DAQYY_PQRS_THREADS", per)))
+        except ValueError:
+            pass
+        env = dict(os.environ, DAQYY_PQRS_THREADS=str(per))
     if jobs <= 1:
         for k, run in enumerate(runs, 1):
             print(f"\n######## run {k} of {len(runs)}: {run} " + "#" * 20, flush=True)
@@ -2459,7 +2467,7 @@ def run_multi(script, runs, options, jobs, level):
                 log = level_of(run, level) + ".log"
                 os.makedirs(os.path.dirname(log), exist_ok=True)
                 fh = open(log, "w", encoding="utf-8")
-                running[run] = (subprocess.Popen(cmd + [run] + options, stdout=fh, stderr=subprocess.STDOUT),
+                running[run] = (subprocess.Popen(cmd + [run] + options, stdout=fh, stderr=subprocess.STDOUT, env=env),
                                 time.monotonic(), log, fh)
                 print(f"{time.strftime('%H:%M')}  {os.path.basename(run)} started ({free:.0f} GiB free); log {log}",
                       flush=True)

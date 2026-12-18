@@ -33,6 +33,7 @@ import fcntl  # noqa: E402
 import glob  # noqa: E402
 import json  # noqa: E402
 import multiprocessing as mp  # noqa: E402
+import pwd  # noqa: E402
 import re  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
@@ -45,7 +46,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its record-by-record check of a .dat file against its ROOT file)
 
 ROOT = mc.ROOT
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 KEEP = {108, 133, 144, 182, 183, 186, 187}  # source and special runs: ROOT files kept (the user, 2026-12-17)
 RECORD = mc.FULL_ROOT_FILE                  # runNNNNN/full_root_removal.json
 RECENT_S = 600                              # a file changed less long ago is left (still written?)
@@ -144,6 +145,16 @@ def check_file(job):
     return run, stem, res
 
 
+def lock_owner(run):
+    """The account owning the run's lock file (single_run_analysis.log; the run folder's when it has none)."""
+    for p in (os.path.join(run, "single_run_analysis.log"), run):
+        try:
+            return pwd.getpwuid(os.stat(p).st_uid).pw_name
+        except (OSError, KeyError):
+            continue
+    return "?"
+
+
 def read_record(run):
     p = os.path.join(run, RECORD)
     if not os.path.isfile(p):
@@ -160,11 +171,16 @@ def finish_run(run, files, results, delete, rec):
     if delete:
         try:
             lock = open(os.path.join(run, "single_run_analysis.log"), "a")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            if lock:
+        except OSError as e:                # (1.0.2) not "busy": this account cannot write the run's lock file
+            delete = False
+            note = (f"cannot open its lock file single_run_analysis.log for writing ({e.strerror}; it belongs to "
+                    f"{lock_owner(run)}): nothing deleted; run this script as {lock_owner(run)}")
+        else:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
                 lock.close()
-            lock, delete, note = None, False, "an analysis works on it now: nothing deleted (next time)"
+                lock, delete, note = None, False, "an analysis works on it now: nothing deleted (next time)"
     try:
         for stem, dat, root in files:
             res = results.get(stem)

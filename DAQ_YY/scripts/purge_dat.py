@@ -17,6 +17,7 @@ Usage (/usr/bin/python3; e.g. once a day from your crontab):
     python3 purge_dat.py 102-207              # these runs only
     python3 purge_dat.py --delete             # delete them; one line per file in the run's purge_dat.log
     crontab:  30 6 * * *  /usr/bin/python3 <this folder>/purge_dat.py --delete >> <log file> 2>&1
+Run it (and its crontab line) as the account that runs the analysis (claude): --delete must write each run's lock file.
 """
 
 import os
@@ -28,10 +29,11 @@ import argparse
 import fcntl
 import glob
 import json
+import pwd
 import sys
 import time
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 DAYS = 3                                    # reduce_run.DAT_KEEP_DAYS (not imported: no ROOT needed here)
 DATA_ROOT = os.environ.get("DAQYY_DATA", "/data/data/jiancheng/DAQ_yy_data")
 LOG = "purge_dat.log"
@@ -61,6 +63,16 @@ def file_id(path):
     return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
 
 
+def lock_owner(run):
+    """The account owning the run's lock file (single_run_analysis.log; the run folder's when it has none)."""
+    for p in (os.path.join(run, "single_run_analysis.log"), run):
+        try:
+            return pwd.getpwuid(os.stat(p).st_uid).pw_name
+        except (OSError, KeyError):
+            continue
+    return "?"
+
+
 def purge_run(run, delete, now):
     """Returns (deleted or to delete: [(name, bytes)], kept: {reason: count}, note for the whole run or "")."""
     rec_path = os.path.join(run, "reduction.json")
@@ -80,10 +92,13 @@ def purge_run(run, delete, now):
             return [], {}, "dat/ cannot be written by this account (its owner can run this script)"
         try:
             lock = open(os.path.join(run, "single_run_analysis.log"), "a")
+        except OSError as e:                # (1.0.2) not "busy": this account cannot write the run's lock file
+            return [], {}, (f"cannot open its lock file single_run_analysis.log for writing ({e.strerror}; it "
+                            f"belongs to {lock_owner(run)}): nothing deleted; run this script as {lock_owner(run)}")
+        try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            if lock:
-                lock.close()
+            lock.close()
             return [], {}, "an analysis works on it now: next time"
     gone, kept = [], {}
     try:

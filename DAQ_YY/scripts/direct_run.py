@@ -9,13 +9,19 @@ from the .dat files with the same results:
              records, with raw2root_new's branches (computed here as there, record by record: ttt, tbusy, nsamps,
              x_numb, chdata, t2prev, xmin, xmax, rms, baseline, area) and its bw_vs_time graphs, for L0.
              direct_run.json keeps per file and channel the records and the first and last ttt and tbusy.
+             1.2.0: each .dat file is read ONCE over the network. While it is still in the page cache, a second
+             thread reads it again for pqrs_area.py's measurement of the LYSO corners (direct_work/<name>.measured.npz,
+             for step 3) and for the LYSO board's records within the reduction's window of any TOF record of the file
+             or its neighbours (direct_work/<name>.cand.root, a superset of what step 5 keeps). direct_work/ is
+             deleted once the run is reduced.
   2 L0       L0/run_l0.py <run> --keep-work (it counts the LYSO records from direct_run.json, as from full files)
-  3 LYSO     scripts/pqrs_area.py <run> (it reads the LYSO records from the .dat files, with the same code)
+  3 LYSO     scripts/pqrs_area.py <run> (it takes step 1's measurements; a .dat file without one: read there)
   4 Lu-176   L3/lyso_energy/lyso_energy.py <run> --partials-only (the run's histograms of the full data)
   5 reduce   reduce_run.py's rules: per .dat file its reduced ROOT file (the TOF records of the L0 events with a
              two-end hit and the LYSO records within -10 .. +20 us of them; the same trees, branches and values as
              reduce_run.py takes from a full ROOT file), read back and compared with the records taken from the .dat
-             file (ttt, tbusy, nsamps, a checksum of the samples), then the .dat file deleted if older than 3 days (else
+             file (ttt, tbusy, nsamps, a checksum of the samples), copied from root/ and the candidates of step 1 (from
+             the .dat file only where those are missing), then the .dat file deleted if older than 3 days (else
              purge_dat.py deletes it later; the user's rule); at
              the end reduction_entries.npz, the shrunk lyso_events.root, reduction.json and root/ <- root_reduced/.
 Afterwards the run is a reduced run, as if reduce_run.py had reduced it: L1 and the later steps run as usual.
@@ -34,8 +40,9 @@ Usage (ROOT's environment, /usr/bin/python3):
                                               # lyso_events.root and reduction.json go to root_reduced/ and nothing
                                               # is deleted (root/ keeps the TOF-only files)
 Several runs go one after the other (a run that fails is reported, the next one goes on; exit code 1 if any failed).
-Memory: as the steps (L0 ~1.5 GiB, LYSO ~2.5 GiB); this script ~0.2 GiB. Time: the .dat files are read three times
-(convert, LYSO, reduce), ~20 s per 2 GB file each over the 1 Gbit/s NFS link, plus L0 (~2 min).
+Memory: as the steps (L0 ~1.5 GiB, LYSO ~2.5 GiB); this script ~1.1 GiB. Time for a 30-min run (22 files, 47 GB):
+~29 min: step 1 ~12 min (each file read once over the 1 Gbit/s NFS link, ~32 s per 2 GB file; 1.1.x read them three
+times: 47 min in all), L0 ~8 min, LYSO ~5 min, histograms ~1 min, reduction ~3 min. Two threads in step 1.
 """
 
 import os
@@ -52,6 +59,7 @@ import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -63,7 +71,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -158,7 +166,7 @@ struct Out {
   ULong64_t records = 0, kept = 0;
   std::vector<int> chans;                             // in the order they came first
   std::vector<int> rule;
-  std::vector<ULong64_t> n, nkept, ttt_first, tbusy_first, ttt_last, tbusy_last;
+  std::vector<ULong64_t> n, nkept, ttt_first, tbusy_first, ttt_last, tbusy_last, ttt_min, ttt_max;
   std::vector<ULong64_t> s_hash, s_ttt, s_tbusy;      // per channel over EVERY record (wrapping sums): two readings
   std::vector<int> k_chan;                            // the kept records in file order: channel, entry, ttt, tbusy,
   std::vector<Long64_t> k_entry;                      // nsamps and reduce_run::read's checksum of the samples
@@ -180,8 +188,11 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
   if (fend < 0) { std::fclose(fp); out.damaged = "cannot read the size of the .dat file"; return false; }
   const uint64_t fsize = fend;
   std::fseek(fp, 0, SEEK_SET);
-  static std::vector<uint32_t> x_numb;
-  if (x_numb.empty()) { x_numb.resize(10000000); for (uint32_t i = 0; i < x_numb.size(); ++i) x_numb[i] = i; }
+  static std::vector<uint32_t> x_numb = [] {         // (made once, also when two threads convert: C++11 statics)
+    std::vector<uint32_t> v(10000000);
+    for (uint32_t i = 0; i < v.size(); ++i) v[i] = i;
+    return v;
+  }();
   std::vector<uint16_t> buffer(8388607, 0);          // raw2root_new's buffer, as fresh as in its own process
   std::unique_ptr<TFile> f(TFile::Open(root, "RECREATE", "", comp));
   if (!f || f->IsZombie()) { std::fclose(fp); out.damaged = "cannot write the ROOT file"; return false; }
@@ -223,7 +234,7 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
       out.chans.push_back(id);
       out.rule.push_back(rules.rule_of(id));
       for (auto v : {&out.n, &out.nkept, &out.ttt_first, &out.tbusy_first, &out.ttt_last, &out.tbusy_last,
-                     &out.s_hash, &out.s_ttt, &out.s_tbusy})
+                     &out.ttt_min, &out.ttt_max, &out.s_hash, &out.s_ttt, &out.s_tbusy})
         v->push_back(0);
       if (out.rule.back() != 0) {
         f->cd();
@@ -248,15 +259,8 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
     time_bw[nsec] += evtsize * 1.0 / (1024 * 1024);
     ch_time_bw[chn][nsec] += evtsize * 1.0 / (1024 * 1024);
     nsamps = size / 2;
-    rms = rms_of(buffer.data(), 20);
-    baseline = get_baseline(buffer.data(), 20);
     t2prev = (ttt - ttt_raw[id]) * 2E-9;
-    area = 0;
-    for (int x = 35; x <= 100; x++) {
-      area += (baseline - buffer[x]);
-    }
     ttt_raw[id] = ttt;
-    xmin = get_min_xnumb(buffer.data(), 10, nsamps - 10, xmax);
     const Long64_t entry = out.n[s];
     bool keep = false;
     switch (out.rule[s]) {
@@ -270,11 +274,19 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
     for (UInt_t k = 0; k < nsamps; ++k)
       h += (ULong64_t(buffer[k]) + 1ULL) * ((ULong64_t(k) + 1ULL) * 0x9E3779B97F4A7C15ULL);
     out.s_hash[s] += h; out.s_ttt[s] += ttt; out.s_tbusy[s] += tbusy;
-    if (out.n[s] == 0) { out.ttt_first[s] = ttt; out.tbusy_first[s] = tbusy; }
+    if (out.n[s] == 0) { out.ttt_first[s] = ttt; out.tbusy_first[s] = tbusy; out.ttt_min[s] = out.ttt_max[s] = ttt; }
+    out.ttt_min[s] = std::min(out.ttt_min[s], ttt); out.ttt_max[s] = std::max(out.ttt_max[s], ttt);
     out.ttt_last[s] = ttt; out.tbusy_last[s] = tbusy;
     ++out.n[s];
     ++out.records;
-    if (keep) {
+    if (keep) {                                       // (raw2root_new's values of the record: only when it is kept)
+      rms = rms_of(buffer.data(), 20);
+      baseline = get_baseline(buffer.data(), 20);
+      area = 0;
+      for (int x = 35; x <= 100; x++) {
+        area += (baseline - buffer[x]);
+      }
+      xmin = get_min_xnumb(buffer.data(), 10, nsamps - 10, xmax);
       trees[id]->Fill();
       ++out.nkept[s];
       ++out.kept;
@@ -311,6 +323,45 @@ bool convert(const char* dat, const char* root, int comp, const Rules& rules, bo
   werr = werr || f->TestBit(TFile::kWriteError);
   if (werr) { out.damaged = "error writing the ROOT file (disk full?)"; return false; }
   return true;
+}
+// Step 5 from step 1's files (1.2.0): each channel's listed rows of its tree in root/ (src 0) or in the LYSO
+// candidates (src 1) into dest, the trees by channel, then root/'s graphs (as reduce_run.py's reduced files).
+std::string copy_reduced(const char* tofroot, const char* candroot, const char* dest, int comp, size_t nchan,
+                         const void* chans_p, const void* src_p, const void* starts_p, const void* rows_p)
+{
+  auto chans = static_cast<const Long64_t*>(chans_p), src = static_cast<const Long64_t*>(src_p);
+  auto starts = static_cast<const Long64_t*>(starts_p), rows = static_cast<const Long64_t*>(rows_p);
+  std::unique_ptr<TFile> a(TFile::Open(tofroot, "READ")), b(TFile::Open(candroot, "READ"));
+  if (!a || a->IsZombie() || !b || b->IsZombie()) return "cannot open the files of step 1";
+  std::unique_ptr<TFile> f(TFile::Open(dest, "RECREATE", "", comp));
+  if (!f || f->IsZombie()) return "cannot write the reduced file";
+  for (size_t j = 0; j < nchan; ++j) {
+    TFile* in = src[j] ? b.get() : a.get();
+    TTree* t = nullptr;
+    in->GetObject(Form("ch%lld", (long long)chans[j]), t);
+    if (!t) return Form("no tree ch%lld in %s", (long long)chans[j], in->GetName());
+    f->cd();
+    TTree* o = t->CloneTree(0);
+    for (Long64_t k = starts[j]; k < starts[j + 1]; ++k) {
+      if (t->GetEntry(rows[k]) <= 0) return Form("ch%lld: entry %lld cannot be read", (long long)chans[j],
+                                                 (long long)rows[k]);
+      o->Fill();
+    }
+    o->Write();
+    delete o;
+  }
+  std::vector<std::string> names{"bw_vs_time"};
+  for (int j = 0; j < 8; ++j) names.push_back(Form("bw_vs_time_ch%d", j));
+  for (auto& nm : names) {
+    std::unique_ptr<TObject> g(a->Get(nm.c_str()));
+    if (!g) return "no graph " + nm + " in root/";
+    f->cd();
+    g->Write(nm.c_str());
+  }
+  bool werr = f->TestBit(TFile::kWriteError);
+  f->Close();
+  werr = werr || f->TestBit(TFile::kWriteError);
+  return werr ? "error writing the reduced file (disk full?)" : "";
 }
 }
 """)
@@ -437,7 +488,8 @@ def run_convert(dat, dest, rules, raw_order):
                   ("ttt_first", np.uint64), ("tbusy_first", np.uint64), ("ttt_last", np.uint64),
                   ("tbusy_last", np.uint64), ("s_hash", np.uint64), ("s_ttt", np.uint64), ("s_tbusy", np.uint64),
                   ("k_chan", np.int64), ("k_entry", np.int64), ("k_ttt", np.uint64),
-                  ("k_tbusy", np.uint64), ("k_hash", np.uint64), ("k_ns", np.int64)):
+                  ("k_tbusy", np.uint64), ("k_hash", np.uint64), ("k_ns", np.int64), ("ttt_min", np.uint64),
+                  ("ttt_max", np.uint64)):
         setattr(res, k, arr(getattr(out, k), dt))
     return res
 
@@ -464,7 +516,8 @@ def converted(R, f, dat):
     if not f or f.get("dat") != file_id(dat):
         return False
     root = os.path.join(R.root, os.path.basename(dat)[:-4] + ".root")
-    return os.path.isfile(root) and f.get("root") == file_id(root)
+    return os.path.isfile(root) and f.get("root") == file_id(root) and \
+        npz_json(work_file(R, os.path.basename(dat)[:-4], "tof")).get("root") == f["root"]
 
 
 def convert_tof(R, rec, setup, lyso_board):
@@ -476,50 +529,244 @@ def convert_tof(R, rec, setup, lyso_board):
     os.makedirs(R.root, exist_ok=True)
     clean_parts(R.root)
     todo = [s for s, d in dats.items() if not converted(R, files.get(s), d)]
-    if not todo:
+    stems = list(dats)
+    M = lyso_measuring(R, dats)
+    if not todo and all(work_done(R, s, files[s], M) for s in stems):
         return 0
     rec["state"] = "converting"
     write_record(R, rec)
-    for i, stem in enumerate(todo):
-        if not memory_ok(f"converting {stem}"):
-            raise Stop("memory")
-        if shutil.disk_usage(R.run).free < rr.FREE_MIN:
-            raise Stop(f"less than {rr.FREE_MIN / 1e9:.0f} GB free on the run's disk")
-        t0 = time.time()
-        before = file_id(dats[stem])
-        rules = ROOT.direct_run.Rules()
-        rules.fallback = 1
-        rules.set_board(int(lyso_board), 0)
-        for c in setup.channels:                 # a paddle end on the LYSO board (none so far) stays
-            if mc.channel_board(c) == lyso_board:
-                rules.set_chan(int(c), 1)
-        dest = os.path.join(R.root, stem + ".root")
-        out = run_convert(dats[stem], dest, rules, raw_order=False)
-        if file_id(dats[stem]) != before:
-            os.remove(dest)
-            raise Stop(f"{stem}.dat changed while it was converted (still being written?)")
-        fin = ROOT.TFile.Open(dest)                   # read back: every converted channel with all its records
-        bad = [int(c) for c, r, n in zip(out.chans, out.rule, out.n) if r and
-               (not fin or not fin.Get(f"ch{int(c)}") or fin.Get(f"ch{int(c)}").GetEntries() != n)]
-        if fin:
-            fin.Close()
-        if bad:
-            os.remove(dest)
-            raise Stop(f"{stem}: root/ file read back without all records of ch{bad[0]} (disk full?)")
-        files[stem] = {"dat": before, "root": file_id(dest), "records": out.records,
-                       "damaged": out.damaged, "converted": sorted(int(c) for c, r in zip(out.chans, out.rule) if r),
-                       "channels": {str(int(c)): [int(out.n[j]), int(out.ttt_first[j]), int(out.tbusy_first[j]),
-                                                  int(out.ttt_last[j]), int(out.tbusy_last[j])]
-                                    for j, c in enumerate(out.chans)},
-                       "sums": {str(int(c)): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])]
-                                for j, c in enumerate(out.chans)}}
-        rec["files"] = dict(sorted(files.items(), key=lambda kv: mc.run_key(kv[0])[1]))
-        write_record(R, rec)
-        files = rec["files"]
-        n_tof = int(sum(out.n[j] for j, r in enumerate(out.rule) if r))
-        print(f"  [{i + 1}/{len(todo)}] {stem}: {out.records:,} records, {n_tof:,} of them TOF -> root/"
-              f"{'  WARNING: ' + out.damaged if out.damaged else ''}  ({time.time() - t0:.0f} s)", flush=True)
+    os.makedirs(os.path.join(R.run, mc.DIRECT_WORK), exist_ok=True)
+    clean_parts(os.path.join(R.run, mc.DIRECT_WORK))
+    pool, pending = ThreadPoolExecutor(1), [None]
+
+    def queue(j):              # the work of file j (its neighbours' TOF lists are there), one at a time
+        stem = stems[j]
+        if work_done(R, stem, rec["files"][stem], M):
+            return
+        if pending[0] is not None:
+            pending[0].result()
+        M.pa.declare()                           # (its C++; and ROOT's thread safety, before the first thread)
+        ROOT.direct_run.convert.__release_gil__ = True     # (pass A and pass B convert at the same time)
+        times = np.sort(np.concatenate([npz_array(work_file(R, stems[k], "tof"), "k_ttt").astype(np.int64)
+                                        for k in range(max(j - 1, 0), min(j + 2, len(stems)))])) * rr.TICK_NS
+        pending[0] = pool.submit(file_work, R, stem, dats[stem], rec["files"][stem], times, M, lyso_board)
+    try:
+        for i, stem in enumerate(stems):
+            if stem in todo:
+                convert_one(R, rec, setup, lyso_board, dats, stem, todo.index(stem), len(todo))
+            if i:
+                queue(i - 1)
+        queue(len(stems) - 1)
+        if pending[0] is not None:
+            pending[0].result()
+    finally:
+        pool.shutdown(wait=True)
     return len(todo)
+
+
+def convert_one(R, rec, setup, lyso_board, dats, stem, i, n_todo):
+    """Pass A of one .dat file (its one reading over the network): the TOF channels into root/, every TOF record's
+    entry, time and checksum into direct_work/<stem>.tof.npz."""
+    files = rec["files"]
+    if not memory_ok(f"converting {stem}"):
+        raise Stop("memory")
+    if shutil.disk_usage(R.run).free < rr.FREE_MIN:
+        raise Stop(f"less than {rr.FREE_MIN / 1e9:.0f} GB free on the run's disk")
+    t0 = time.time()
+    before = file_id(dats[stem])
+    rules = ROOT.direct_run.Rules()
+    rules.fallback = 1
+    rules.set_board(int(lyso_board), 0)
+    for c in setup.channels:                 # a paddle end on the LYSO board (none so far) stays
+        if mc.channel_board(c) == lyso_board:
+            rules.set_chan(int(c), 1)
+    dest = os.path.join(R.root, stem + ".root")
+    out = run_convert(dats[stem], dest, rules, raw_order=False)
+    if file_id(dats[stem]) != before:
+        os.remove(dest)
+        raise Stop(f"{stem}.dat changed while it was converted (still being written?)")
+    fin = ROOT.TFile.Open(dest)                   # read back: every converted channel with all its records
+    bad = [int(c) for c, r, n in zip(out.chans, out.rule, out.n) if r and
+           (not fin or not fin.Get(f"ch{int(c)}") or fin.Get(f"ch{int(c)}").GetEntries() != n)]
+    if fin:
+        fin.Close()
+    if bad:
+        os.remove(dest)
+        raise Stop(f"{stem}: root/ file read back without all records of ch{bad[0]} (disk full?)")
+    files[stem] = {"dat": before, "root": file_id(dest), "records": out.records,
+                   "damaged": out.damaged, "converted": sorted(int(c) for c, r in zip(out.chans, out.rule) if r),
+                   "channels": {str(int(c)): [int(out.n[j]), int(out.ttt_first[j]), int(out.tbusy_first[j]),
+                                              int(out.ttt_last[j]), int(out.tbusy_last[j])]
+                                for j, c in enumerate(out.chans)},
+                   "sums": {str(int(c)): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])]
+                            for j, c in enumerate(out.chans)}}
+    save_npz(work_file(R, stem, "tof"), {"dat": before, "root": files[stem]["root"]},
+             **{k: getattr(out, k) for k in ("k_chan", "k_entry", "k_ttt", "k_tbusy", "k_hash", "k_ns")})
+    rec["files"] = dict(sorted(files.items(), key=lambda kv: mc.run_key(kv[0])[1]))
+    write_record(R, rec)
+    n_tof = int(sum(out.n[j] for j, r in enumerate(out.rule) if r))
+    print(f"  [{i + 1}/{n_todo}] {stem}: {out.records:,} records, {n_tof:,} of them TOF -> root/"
+          f"{'  WARNING: ' + out.damaged if out.damaged else ''}  ({time.time() - t0:.0f} s)", flush=True)
+
+
+def work_file(R, stem, kind):
+    """direct_work/<stem>.<kind>.npz (tof, cand: pass A and B) or .cand.root (the LYSO candidates)."""
+    return os.path.join(R.run, mc.DIRECT_WORK, f"{stem}.{kind}" + ("" if kind.endswith(".root") else ".npz"))
+
+
+def save_npz(path, key, **arrays):
+    tmp = f"{path[:-4]}.{os.getpid()}.tmp.npz"
+    np.savez(tmp, key=np.array(json.dumps(key)), **arrays)
+    os.replace(tmp, path)
+
+
+def npz_json(path, name="key"):
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            return json.loads(str(z[name]))
+    except (OSError, ValueError, KeyError, EOFError):
+        return {}
+
+
+def npz_array(path, name):
+    with np.load(path, allow_pickle=False) as z:
+        return z[name]
+
+
+def npz_all(path):
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+def work_done(R, stem, f, M=None):
+    """Pass B of a file done for the .dat file step 1 converted: its LYSO candidates (step 5) and, with M, its
+    measurement with the key pqrs_area.py gives it now (step 3)."""
+    k = npz_json(work_file(R, stem, "cand"))
+    cand = work_file(R, stem, "cand.root")
+    if not f or k.get("dat") != f.get("dat") or not os.path.isfile(cand) or k.get("cand_root") != file_id(cand):
+        return False
+    dat = os.path.join(R.dat, stem + ".dat")
+    return M is None or (os.path.isfile(dat) and npz_json(M.pa.measured_path(dat)) == M.key(dat))
+
+
+def lyso_measuring(R, dats):
+    """pqrs_area.py's measuring of the LYSO corners for this run (its own defaults and functions)."""
+    import pqrs_area as pa
+    args = pa.arg_parser().parse_args([R.run])
+    try:
+        _, ref, nb, chans, _, signs = pa.measure_setup(next(iter(dats.values())), args)
+    except SystemExit as err:
+        raise Stop(f"the LYSO measuring of pqrs_area.py: {err}")
+    return argparse.Namespace(pa=pa, args=args, ref=ref, nb=nb, chans=chans, signs=signs,
+                              key=lambda dat: pa.measured_key(dat, chans, signs, ref, nb, args))
+
+
+def file_work(R, stem, dat, f, times, M, lyso_board):
+    """Pass B of one .dat file, read again while it is in the page cache (no second reading over the network):
+    its LYSO corners measured as pqrs_area.py measures them, and the LYSO board's records within the reduction's
+    window of a TOF record of this file or its neighbours (a superset of what step 5 keeps) into the candidates."""
+    pa = M.pa
+    t_start = time.time()
+    path, key = pa.measured_path(dat), M.key(dat)
+    try:
+        try:
+            if npz_json(path) != key:
+                pa.save_measured(path, key, pa.measure_file(dat, M.chans, M.signs, M.ref, M.nb, M.args))
+        except SystemExit as err:
+            raise Stop(f"{stem}: measuring the LYSO corners: {err}")
+        rules = ROOT.direct_run.Rules()
+        rules.fallback = 0
+        rules.set_board(int(lyso_board), 3)
+        rules.set_times(times if len(times) else np.zeros(1, np.int64), len(times), int(rr.WINDOW_NS[0]),
+                        int(rr.WINDOW_NS[1]))
+        cand = work_file(R, stem, "cand.root")
+        out = run_convert(dat, cand, rules, raw_order=False)
+    finally:
+        drop_cache(dat)
+    n = {str(int(c)): int(v) for c, v in zip(out.chans, out.n)}
+    sums = {str(int(c)): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])] for j, c in enumerate(out.chans)}
+    if file_id(dat) != f["dat"] or n != {c: v[0] for c, v in f["channels"].items()} or sums != f["sums"] or \
+            out.damaged != f["damaged"]:
+        os.remove(cand)
+        raise Stop(f"{stem}: its second reading (page cache) differs from the first: the .dat file changed?")
+    reach = {str(int(c)): [int(out.ttt_min[j]), int(out.ttt_max[j])] for j, c in enumerate(out.chans) if out.rule[j] == 3}
+    save_npz(work_file(R, stem, "cand"), {"dat": f["dat"], "cand_root": file_id(cand), "n": n, "sums": sums,
+                                          "records": out.records, "damaged": out.damaged, "ttt_range": reach},
+             times=times, **{k: getattr(out, k) for k in ("k_chan", "k_entry", "k_ttt", "k_tbusy", "k_hash", "k_ns")})
+    n_lyso = sum(v for c, v in n.items() if mc.channel_board(int(c)) == lyso_board)
+    print(f"      {stem}: LYSO measured, {out.kept:,} of {n_lyso:,} LYSO-board records near a TOF record "
+          f"(second reading, page cache: {time.time() - t_start:.0f} s)", flush=True)
+
+
+def drop_cache(path):
+    """The page cache of a .dat file both readings are done with: read twice, its pages count as in use and would push
+    out the next files (read once so far), which the second reading then takes over the network again."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+class Missing(Stop):
+    """Step 1's LYSO candidates of a file may lack a record step 5 keeps: that file is reduced from its .dat."""
+
+
+def reduce_from_work(R, s, f, dest, tev, want, lyso_board):
+    """Step 5 of one file from step 1's files (1.2.0: no second reading of the .dat over the network): root/'s TOF
+    records of L0's kept events and the LYSO candidates within the window of a kept event; returns what run_convert
+    returns for the .dat way (the checks of step 5 are the same)."""
+    T, C = npz_all(work_file(R, s, "tof")), npz_all(work_file(R, s, "cand"))
+    key = json.loads(str(C["key"]))
+    lo, hi = rr.WINDOW_NS
+    chans, src, rows, parts = [], [], [], []
+    for c in sorted(int(x) for x in key["n"]):
+        if mc.channel_board(c) == lyso_board:            # the LYSO board: the candidates near a kept event
+            t0, t1 = (int(v) * rr.TICK_NS for v in key["ttt_range"][str(c)])
+            reach = tev[(tev >= t0 - hi) & (tev <= t1 - lo)]  # every kept event a record of this file can be near
+            if not np.isin(reach, C["times"]).all():      # (then each record kept is a candidate: near such a time)
+                raise Missing(f"ch{c} has records near a kept event out of the candidates' reach")
+            km = C["k_chan"] == c
+            t = C["k_ttt"][km].astype(np.int64) * rr.TICK_NS
+            j = np.minimum(np.searchsorted(tev, t - hi), max(len(tev) - 1, 0))
+            r = np.nonzero((tev[j] >= t - hi) & (tev[j] <= t - lo))[0] if len(tev) else np.zeros(0, np.int64)
+            chans.append(c); src.append(1); rows.append(r); parts.append((C, km, r))
+        else:                                            # TOF: L0's kept entries (every record is in root/)
+            loc = want[c][0] if c in want else np.zeros(0, np.int64)
+            km = T["k_chan"] == c
+            chans.append(c); src.append(0); rows.append(loc); parts.append((T, km, loc))
+    tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.{os.getpid()}.part")
+    try:
+        err = ROOT.direct_run.copy_reduced(
+            os.path.join(R.root, s + ".root"), work_file(R, s, "cand.root"), tmp, COMPRESSION, len(chans),
+            np.array(chans, np.int64), np.array(src, np.int64),
+            np.concatenate([[0], np.cumsum([len(x) for x in rows])]).astype(np.int64),
+            np.concatenate(rows + [np.zeros(1, np.int64)]).astype(np.int64))
+        if str(err):
+            raise Stop(f"{s}: {err}")
+        written_whole(tmp, s)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    out = argparse.Namespace(chans=np.array(chans, np.int64), n=np.array([key["n"][str(c)] for c in chans], np.int64),
+                             records=int(key["records"]), damaged=str(key["damaged"]))
+    for k in ("k_chan", "k_entry", "k_ttt", "k_tbusy", "k_hash", "k_ns"):
+        setattr(out, k, np.concatenate([Z[k][km][r] for Z, km, r in parts]) if parts else np.zeros(0))
+    for i, k in enumerate(("s_hash", "s_ttt", "s_tbusy")):
+        setattr(out, k, np.array([key["sums"][str(c)][i] for c in chans], np.uint64))
+    out.kept = int(len(out.k_chan))
+    return out
+
+
+def drop_work(R):
+    """direct_work/ once the run is reduced (its files served steps 3 and 5 only)."""
+    w = os.path.join(R.run, mc.DIRECT_WORK)
+    if os.path.isdir(w):
+        shutil.rmtree(w)
 
 
 def convert_full(R):
@@ -613,7 +860,8 @@ def reduce_direct(R, rec, keep_dat):
     dats = dat_files(R)
     prog = rr.read_progress(R)
     done = prog.setdefault("files", {})
-    bad = [f"{s}.dat is gone and was not reduced before" for s in stems if s not in dats and s not in done]
+    bad = [f"{s}.dat is gone and was not reduced before" for s in stems
+           if s not in dats and s not in done and not work_done(R, s, rec["files"][s])]
     bad += [f"{s}.dat changed since its conversion" for s in stems if s in dats and file_id(dats[s]) !=
             rec["files"][s]["dat"]]
     bad += [f"{s}.dat was not converted" for s in dats if s not in rec["files"]]
@@ -666,7 +914,8 @@ def reduce_direct(R, rec, keep_dat):
                            "ok": True, "problems": [], "dat_check": f"before ({done[s].get('checked', '?')})",
                            "dat_damaged": f.get("damaged", ""), "dat_id": f["dat"]})
         else:
-            if s not in dats:
+            work = work_done(R, s, f)                    # 1.2.0: from step 1's files, else from the .dat
+            if s not in dats and not work:
                 raise Stop(f"{s}.dat is gone, but its reduced file is not complete")
             if not memory_ok(f"reducing {s}"):
                 raise Stop("memory")
@@ -683,7 +932,17 @@ def reduce_direct(R, rec, keep_dat):
                 loc = np.ascontiguousarray(ent[sel] - base[c], dtype=np.int64)
                 want[c] = (loc, ltt[sel])
                 rules.set_entries(int(c), loc if len(loc) else np.zeros(1, np.int64), len(loc))
-            out = run_convert(dats[s], dest, rules, raw_order=False)
+            out = None
+            if work:
+                try:
+                    out = reduce_from_work(R, s, f, dest, tev, want, lyso_board)
+                except Missing as err:
+                    if s not in dats:
+                        raise Stop(f"{s}: {err}, and its .dat file is gone")
+                    print(f"  {s}: {err}: reduced from its .dat file", flush=True)
+                    work = False
+            if out is None:
+                out = run_convert(dats[s], dest, rules, raw_order=False)
             problems = []
             got = {int(c): int(n) for c, n in zip(out.chans, out.n)}
             if got != counts or out.damaged != f.get("damaged", ""):
@@ -712,7 +971,8 @@ def reduce_direct(R, rec, keep_dat):
                                 "lost; it is kept for you to decide")
             checks.append({"file": s, "records": int(out.records), "kept": int(out.kept), "ok": not problems,
                            "problems": problems, "dat_check": "direct (taken from the .dat file)",
-                           "dat_damaged": out.damaged, "dat_id": f["dat"]})
+                           "dat_damaged": out.damaged, "dat_id": f["dat"],
+                           "from": "step 1's files (one reading)" if work else "the .dat file (second reading)"})
             if problems:
                 os.remove(dest)
                 rr.write_json(os.path.join(R.run, "reduction_failed.json"),
@@ -727,7 +987,7 @@ def reduce_direct(R, rec, keep_dat):
                 done[s] = {"checked": mc.now_text(), "dat_bytes": int(f["dat"][1]), "dat_id": f["dat"],
                            "records": int(out.records), "kept": int(out.kept)}
                 rr.write_json(R.progress, prog)
-                if rr.dat_old(dats[s]):                   # the user's rule: only a .dat older than 3 days
+                if s in dats and rr.dat_old(dats[s]):     # the user's rule: only a .dat older than 3 days
                     os.remove(dats[s])
                     note += ", .dat deleted"
                 else:
@@ -793,6 +1053,7 @@ def reduce_direct(R, rec, keep_dat):
         rr.write_json(R.record, record)                  # from here on the run counts as reduced
         drop_kept(R)
         rr.finish(R, record)
+        drop_work(R)
     sz = record["sizes_bytes"]
     print(f"{name}: .dat {sz['dat'] / 1e9:.2f} GB -> reduced .root {sz['root_reduced'] / 1e9:.3f} GB; "
           f"lyso_events.root {n_lyso:,} -> {n_lyso_kept:,} events; "
@@ -838,6 +1099,8 @@ def direct_locked(run, R, args):
         if rec is not None and rec.get("state") != "done" and not args.check:
             rec.update(state="done", finished=mc.now_text())
             write_record(R, rec)
+        if not args.check:
+            drop_work(R)
         print(f"{name}: reduced ({red.get('finished') or red.get('created', '?')}): nothing to do", flush=True)
         return True
     dats = dat_files(R)

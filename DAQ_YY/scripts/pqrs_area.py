@@ -179,19 +179,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
 CHUNK = 200_000            # tree entries per C++ call (one progress step)
-READ_THREADS = 4           # the four corners' trees are read side by side, one thread each (own TFile)
-PLOT_PROCS = 4             # the plots are drawn side by side in this many forked processes (make_plots)
+
+def _threads(most=4):      # combine_run_analysis.sh --parallel N: DAQYY_PQRS_THREADS = 10/N - 1 (N runs share the cores)
+    try:
+        return max(1, min(most, int(os.environ.get("DAQYY_PQRS_THREADS", most))))
+    except ValueError:
+        return most
+
+
+READ_THREADS = _threads()  # the four corners' trees are read side by side, one thread each (own TFile)
+PLOT_PROCS = _threads()    # the plots are drawn side by side in this many forked processes (make_plots)
 # waveforms, in samples (2 ns) from the trigger sample ref = 2 x pulse_pre
 BASE_END = -30             # baseline: samples 0 .. ref + BASE_END - 1
 PEAK_FROM, PEAK_TO = -10, 80
 GATE_FROM, GATE_TO = -20, 95       # --gate t50: charge gate around t50, both ends included
 RETURN_FROM, RETURN_AFTER = -20, 20  # --gate return: trigger sample - 20 .. back at the baseline + 20, both included
 LONG_RECORD = 1000         # a longer record: the channel stayed over its threshold (a pile-up train)
+MEASURE_VERSION = 1        # raise when measure_one changes: direct_run.py's saved measurements are made again
 WINDOW_NS = 100.0
 # PQRS_area.m
 FLAT_SIGMA, FLAT_RADIUS = 160.0, 320   # imgaussfilt(M, 160): 2 ceil(2 sigma) + 1 = 641 taps
@@ -555,18 +564,7 @@ def run_meta(folder, args):
                      f"{len(gone)} .dat file(s) are gone ({', '.join(gone[:2])}...): the LYSO records cannot be read")
         print(f"LYSO records from the {len(dats)} .dat file(s) ({mc.DIRECT_FILE}: root/ holds the TOF channels only)")
     file_ids = [file_id(p) for p in (dats or rf.files)]  # the key of partial_records: the files as they were read
-    conf = mc.read_conf(rf.first)
-    if conf is None or conf.pulse_pre is None:
-        sys.exit(f"ERROR: no .conf with pulse_pre for {rf.first}")
-    ref = 2 * conf.pulse_pre
-    nb = ref + BASE_END
-    if nb < 4:
-        sys.exit(f"ERROR: pulse_pre {conf.pulse_pre} leaves no baseline before the LYSO pulses")
-    chans, chan_source = lyso_channels(args, rf.first)
-    signs = []
-    for c in chans:
-        pos = conf.positive(c)
-        signs.append(-1 if pos is False else 1)
+    conf, ref, nb, chans, chan_source, signs = measure_setup(rf.first, args)
     counts, firsts = [], []
     for fi, path in enumerate(rf.files):
         if dats is not None:
@@ -591,6 +589,72 @@ def run_meta(folder, args):
                               files=list(rf.files), counts=counts, first_ttt=firsts, conf=conf, ref=ref, nb=nb,
                               chans=chans, chan_source=chan_source, signs=signs, file_ids=file_ids, dats=dats,
                               dat_lock=[threading.Lock() for _ in rf.files], dat_got={})
+
+
+def measure_setup(first, args):
+    """What the measuring needs for a run (its first raw file): .conf, reference and baseline samples, the four
+    channels (and where they come from) and their pulse signs (also direct_run.py's, which measures the .dat files
+    while it converts them)."""
+    conf = mc.read_conf(first)
+    if conf is None or conf.pulse_pre is None:
+        sys.exit(f"ERROR: no .conf with pulse_pre for {first}")
+    ref = 2 * conf.pulse_pre
+    nb = ref + BASE_END
+    if nb < 4:
+        sys.exit(f"ERROR: pulse_pre {conf.pulse_pre} leaves no baseline before the LYSO pulses")
+    chans, chan_source = lyso_channels(args, first)
+    signs = [-1 if conf.positive(c) is False else 1 for c in chans]
+    return conf, ref, nb, chans, chan_source, signs
+
+
+def measured_path(dat):
+    """direct_run.py's measurement of a .dat file's LYSO channels: <run>/direct_work/<name>.measured.npz."""
+    run = os.path.dirname(os.path.dirname(dat))
+    return os.path.join(run, mc.DIRECT_WORK, os.path.basename(dat)[:-4] + ".measured.npz")
+
+
+def measured_key(dat, chans, signs, ref, nb, args):
+    """Everything a .dat file's measured LYSO columns depend on (a change: measured again)."""
+    return {"version": MEASURE_VERSION, "dat": file_id(dat), "chans": [int(c) for c in chans],
+            "signs": [int(x) for x in signs], "ref": int(ref), "nb": int(nb), "max_records": args.max_records,
+            "gate": args.gate, "consts": [PEAK_FROM, PEAK_TO, GATE_FROM, GATE_TO, RETURN_FROM, RETURN_AFTER,
+                                          LONG_RECORD]}
+
+
+def measure_file(dat, chans, signs, ref, nb, args):
+    """The four channels of a .dat file measured in one reading: {channel: {column: array}} (pqrs::measure_dat)."""
+    declare()
+    mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
+    out = ROOT.std.vector["pqrs::Cols"]()
+    if ROOT.pqrs.measure_dat(dat, ROOT.std.vector["int"]([int(c) for c in chans]),
+                             ROOT.std.vector["int"]([int(x) for x in signs]), args.max_records or -1, int(ref),
+                             int(nb), PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD, out) < 0:
+        sys.exit(f"ERROR: cannot read {dat}")
+    got = {int(ch): {k: as_array(getattr(out[j], k), MEASURED[k]) for k in MEASURED} for j, ch in enumerate(chans)}
+    del out
+    return got
+
+
+def save_measured(path, key, got):
+    tmp = f"{path[:-4]}.{os.getpid()}.tmp.npz"
+    np.savez(tmp, key=np.array(json.dumps(key)), **{f"ch{c}.{k}": v for c, d in got.items() for k, v in d.items()})
+    os.replace(tmp, path)
+
+
+def load_measured(path, key):
+    """The saved measurement if it was made with this key, else None."""
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            if json.loads(str(z["key"])) != key:
+                return None
+            got = {}
+            for name in z.files:
+                if name != "key":
+                    c, k = name[2:].split(".", 1)
+                    got.setdefault(int(c), {})[k] = z[name]
+            return got
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+        return None
 
 
 def dat_of(root_path):
@@ -623,21 +687,16 @@ def dat_job(meta, args, fi, c):
     reads it; the others take their part)."""
     with meta.dat_lock[fi]:
         got = meta.dat_got.get(fi)
-        if got is None:
-            mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
-            out = ROOT.std.vector["pqrs::Cols"]()
-            if ROOT.pqrs.measure_dat(meta.dats[fi], ROOT.std.vector["int"](meta.chans), ROOT.std.vector["int"](meta.signs),
-                                     args.max_records or -1, meta.ref, meta.nb, PEAK_FROM, PEAK_TO, mode, g0, g1,
-                                     LONG_RECORD, out) < 0:
-                sys.exit(f"ERROR: cannot read {meta.dats[fi]}")
-            got = {}
-            for j, ch in enumerate(meta.chans):
-                if meta.counts[fi][ch]:              # a channel without records here has no job
-                    got[ch] = {k: as_array(getattr(out[j], k), MEASURED[k]) for k in MEASURED}
-                    if len(got[ch]["ttt"]) != meta.counts[fi][ch]:
-                        sys.exit(f"ERROR: {os.path.basename(meta.dats[fi])}: ch{ch} has {len(got[ch]['ttt']):,} "
-                                 f"records, {meta.counts[fi][ch]:,} expected (the .dat file changed?)")
-            del out
+        if got is None:                            # 1.9.0: measured by direct_run.py in its one reading, or now
+            dat = meta.dats[fi]
+            got = load_measured(measured_path(dat), measured_key(dat, meta.chans, meta.signs, meta.ref, meta.nb, args))
+            if got is None:
+                got = measure_file(dat, meta.chans, meta.signs, meta.ref, meta.nb, args)
+            got = {ch: d for ch, d in got.items() if meta.counts[fi][ch]}   # a channel without records: no job
+            for ch, d in got.items():
+                if len(d["ttt"]) != meta.counts[fi][ch]:
+                    sys.exit(f"ERROR: {os.path.basename(dat)}: ch{ch} has {len(d['ttt']):,} records, "
+                             f"{meta.counts[fi][ch]:,} expected (the .dat file changed?)")
             meta.dat_got[fi] = got
         res = got.pop(c)
         if not got:

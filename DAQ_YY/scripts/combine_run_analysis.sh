@@ -38,6 +38,8 @@
 #   sh combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs 135-140 to that combined folder
 #   sh combine_run_analysis.sh --add run00102-0XXXX --force    # the folder's own runs again (steps 4-8 from the
 #                                                              # runs' partial files, see above)
+#   sh combine_run_analysis.sh 225-240 --parallel 2  # steps 0-3 of two runs at a time (two direct passes fill the
+#                                                    # 1 Gbit/s link to the data disk; up to 4)
 # <runs> as for --multi: numbers, ranges (109-118), comma lists (109,111-113), run folders or anything inside them.
 # --add <folder>: a combined folder that keeps growing (a path, or a name in <data>/combined/; made if missing). Its
 # runs.txt lists the runs it holds; the runs given join them and steps 4-8 are made again for them all (the runs'
@@ -50,6 +52,12 @@
 # their results are missing or older than one of their inputs (a run's L1 done again, ...), or with --force (after a
 # change of the combined code, which the file times do not show; the runs' partial files are used again).
 # Python: /usr/bin/python3 (or $PYTHON), one thread per step; step 3 reads the four LYSO corners in four threads.
+# --parallel N (1-4, default 1): steps 0-3 of N runs at the same time, each run in the background (its own lock,
+# as before) with its messages in <combined folder>/parallel/<run>.out; the terminal shows a line when a run starts
+# and when it ends (and the last lines of a run that fails). The threads are shared (90 % of the cores, 10 here):
+# step 3 then reads with 10/N - 1 threads (DAQYY_PQRS_THREADS); a direct pass uses 2. A further run starts only
+# while the memory in use plus 3 GiB for each run in progress (and the new one) stays below 85 %. Steps 4-8 stay
+# one at a time. Ctrl-C stops the runs in progress too (what is finished is kept).
 # The script waits while the DAQ still records or converts a run (at most 1 h), and while single_run_analysis.sh
 # works on a run (at most 2 h). Before each step the memory is checked: at 85 % or more in use (step 5: with its own
 # estimate added) it stops. A run whose step 1-3 fails, whose raw data are not ready, or that another analysis holds
@@ -84,7 +92,7 @@ hms() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 in_range() { [ "$1" -ge "$FROM" ] && [ "$1" -le "$TO" ]; }
 
 # ---- options
-WORDS=() FROM=1 TO=8 DRY=0 FORCE=0 ADD="" JOIN=1
+WORDS=() FROM=1 TO=8 DRY=0 FORCE=0 ADD="" JOIN=1 PAR=1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
@@ -98,6 +106,9 @@ while [ $# -gt 0 ]; do
             shift 2 ;;
         --force) FORCE=1; shift ;;
         --dry-run) DRY=1; shift ;;
+        --parallel)
+            [ $# -ge 2 ] && [[ $2 =~ ^[1-4]$ ]] || die "--parallel needs the number of runs at a time: 1 to 4"
+            PAR=$2; shift 2 ;;
         -*) die "unknown option $1 (see --help)" ;;
         *) WORDS+=("$1"); shift ;;
     esac
@@ -125,6 +136,12 @@ fi
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} NUMEXPR_NUM_THREADS=${NUMEXPR_NUM_THREADS:-1}
 export ROOT_HIST=0 PYTHONUNBUFFERED=1
+LIMIT=$(( $(lscpu -p=Core,Socket 2>/dev/null | grep -v '^#' | sort -u | wc -l) * 9 / 10 ))   # 90 % of the cores
+[ "$LIMIT" -ge 1 ] || LIMIT=1
+if [ "$PAR" -gt 1 ]; then       # the threads of N runs at a time: a direct pass 2, pqrs_area.py 10/N - 1 + 1
+    [ $(( LIMIT / PAR )) -ge 2 ] || die "--parallel $PAR: a run needs 2 threads, and this computer allows $LIMIT in all (90 % of its physical cores)"
+    export DAQYY_PQRS_THREADS=$(( LIMIT / PAR - 1 ))
+fi
 
 # ---- the runs (as --multi reads them), the runs without data, the combined folder, the words for the commands
 IFS= read -r -d '' FIND_RUNS <<'PYEOF'
@@ -487,6 +504,7 @@ if [ "$DRY" = 1 ]; then
     absent_line
     echo "Combined : $COMB"; add_lines
     echo "Steps    : $FROM-$TO, dry run (nothing is started)"
+    [ "$PAR" -gt 1 ] && echo "Parallel : steps 0-3 of up to $PAR runs at a time (step 3 with $DAQYY_PQRS_THREADS thread(s) each)"
     if [ "$FROM" -le 3 ]; then echo; run_table; fi
     echo
     for i in "${!RUNS[@]}"; do
@@ -527,19 +545,33 @@ echo "Combined : $COMB"; add_lines
 echo "Steps    : $FROM-$TO  (per run, only what is missing: 1 L0, 2 L1, 3 LYSO; all runs together: 4 L1 table,"
 echo "           5 LYSO all runs, 6 L2 muonic, 7 L3 muonic_xray, 8 L2 muons)"
 echo "Python   : $PY;  code in $DAQ"
+[ "$PAR" -gt 1 ] && echo "Parallel : steps 0-3 of up to $PAR runs at a time (step 3 with $DAQYY_PQRS_THREADS thread(s) each; messages per run in $COMB/parallel/)"
 echo "Log      : $LOG"
-log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --force')$([ -n "$ADD" ] && echo ", --add (holds $MEMBERS; joining: ${NEW[*]:-none})"), code in $DAQ"
+log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --force')$([ "$PAR" -gt 1 ] && echo ", --parallel $PAR")$([ -n "$ADD" ] && echo ", --add (holds $MEMBERS; joining: ${NEW[*]:-none})"), code in $DAQ"
 if [ "$FROM" -le 3 ]; then echo; run_table; fi
 notes
 
 CUR="" GO=$FROM
-trap 'echo; log "interrupted${CUR:+ during $CUR}";
+declare -A WORKER=() WSTART=()  # --parallel: WORKER[<pid>] = the index of the run it works on; WSTART[<pid>] = start
+stop_workers() {                # the runs in the background ignore Ctrl-C (as background jobs do): each stops its step
+    local p
+    for p in "${!WORKER[@]}"; do kill -TERM "$p" 2>/dev/null; done
+    [ ${#WORKER[@]} -eq 0 ] || wait 2>/dev/null
+    for p in "${!WORKER[@]}"; do keep_out "${NAMES[${WORKER[$p]}]}"; done
+    return 0
+}
+keep_out() {                    # keep_out <run>: its worker's messages as <run>.out (if any: a call with nothing to do
+    local tmp=$PARDIR/.$1.out.tmp   # keeps the messages of the call before)
+    if [ -s "$tmp" ]; then mv -f -- "$tmp" "$PARDIR/$1.out"; else rm -f -- "${PARDIR:?}/.${1:?}.out.tmp"; fi
+}
+trap 'echo; log "interrupted${CUR:+ during $CUR}"; stop_workers;
       echo "Interrupted${CUR:+ during $CUR}. Go on with (what is finished is kept):" >&2; again "$GO" >&2; exit 130' INT TERM
 
 declare -A DID=()               # DID[<run>,<step>]: what was made for a run;  DID[all,<step>]: for the combined steps
 declare -A FAILED=()            # FAILED[<run>]: why the run is left out of the combined steps
+note() { [ -n "${STATUS:-}" ] && printf '%s\t%s\t%s\t%s\n' "$@" >> "$STATUS"; return 0; }   # a worker's result
 drop() {                        # drop <run> <why>: report the run and leave it out; the other runs go on
-    FAILED[$1]=$2
+    FAILED[$1]=$2; note FAILED "$1" "$2" ""
     log "$1: LEFT OUT of the combined steps: $2"
     echo "LEFT OUT: $1: $2. The other runs go on." >&2
 }
@@ -595,12 +627,17 @@ step() {                        # step <step> <name> <folders for RETIRED...>: r
     [ "$s" -le 3 ] && rlog "$name" "step $s ${SHORT[$s]} start ($memtxt)"
     for f in "$@"; do retire "$s" "$f"; done
     CUR="step $s ${SHORT[$s]} ($name)"; t=$(date +%s)
-    (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&-
-    rc=$?
+    if [ -n "${STATUS:-}" ]; then   # a worker of --parallel: the step in the background, so that TERM reaches it
+        (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&- &
+        CHILD=$!; wait "$CHILD"; rc=$?; CHILD=""
+    else
+        (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&-
+        rc=$?
+    fi
     CUR=""; dt=$(hms $(( $(date +%s) - t )))
     if [ "$s" -le 3 ]; then f=$name; else f=all; fi
     if [ "$rc" -ne 0 ]; then
-        DID[$f,$s]="FAILED ($rc)"
+        DID[$f,$s]="FAILED ($rc)"; note DID "$f" "$s" "${DID[$f,$s]}"
         log "$name: step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
         if [ "$s" -le 3 ]; then
             rlog "$name" "step $s ${SHORT[$s]} FAILED, exit code $rc, after $dt"
@@ -612,21 +649,20 @@ step() {                        # step <step> <name> <folders for RETIRED...>: r
         echo "(what is finished is kept):" >&2; again "$GO" >&2
         exit "$rc"
     fi
-    DID[$f,$s]="made, $dt"
+    DID[$f,$s]="made, $dt"; note DID "$f" "$s" "${DID[$f,$s]}"
     log "$name: step $s ${SHORT[$s]} ok, $dt"
     [ "$s" -le 3 ] && rlog "$name" "step $s ${SHORT[$s]} ok, $dt"
     return 0
 }
 
-# ---- steps 1-3: each run, only what it lacks
-if [ "$FROM" -le 3 ]; then
-    for i in "${!RUNS[@]}"; do
-        r=${RUNS[$i]} name=${NAMES[$i]}
+# ---- steps 1-3: each run, only what it lacks (--parallel N: N runs at a time, each in a background worker)
+run_steps() {                   # run_steps <i>: steps 0-3 of run i, as far as it lacks them
+        r=${RUNS[$1]} name=${NAMES[$1]}
         todo=$(missing "$r"); lf=$(lock_file "$r")
         if [ -n "$todo" ]; then             # something to make: the run's lock is ours (single_run_analysis.sh waits)
             mkdir -p -- "$(dirname -- "$lf")" 2>/dev/null; exec 8>>"$lf" || die "cannot write $lf"; mode=-x
-        elif [ -e "$lf" ]; then exec 8<"$lf" || continue; mode=-s     # nothing to make: wait while another works on it
-        else continue; fi
+        elif [ -e "$lf" ]; then exec 8<"$lf" || return 0; mode=-s     # nothing to make: wait while another works on it
+        else return 0; fi
         group_w "$lf"
         waited=0
         until flock -n "$mode" 8; do
@@ -634,14 +670,14 @@ if [ "$FROM" -le 3 ]; then
             if [ "$waited" -ge 7200 ]; then drop "$name" "another analysis has worked on it for 2 h (see $lf)"; break; fi
             sleep 20; waited=$((waited + 20))
         done
-        [ -n "${FAILED[$name]:-}" ] && { exec 8>&-; continue; }
+        [ -n "${FAILED[$name]:-}" ] && { exec 8>&-; return 0; }
         [ "$waited" -gt 0 ] && log "$name: waited $(hms "$waited") for the other analysis to finish"
         todo=$(missing "$r")                # what it still lacks now
-        if [ -z "$todo" ]; then exec 8>&-; continue; fi
+        if [ -z "$todo" ]; then exec 8>&-; return 0; fi
         if [ "$mode" = -s ]; then
             exec 8>&-; exec 8>>"$lf" && flock -w 7200 -x 8 || die "cannot lock $lf (held for 2 h)"
             todo=$(missing "$r")            # made meanwhile by the other analysis?
-            if [ -z "$todo" ]; then exec 8>&-; continue; fi
+            if [ -z "$todo" ]; then exec 8>&-; return 0; fi
         fi
         if [[ " $todo " == *" 1 "* || " $todo " == *" 3 "* ]]; then   # L0 and LYSO read the raw data
             st=$(raw_state "$r") waited=0
@@ -654,8 +690,8 @@ if [ "$FROM" -le 3 ]; then
                 sleep 20; waited=$((waited + 20)); st=$(raw_state "$r")
             done
             if [[ $st == dat* || $st == direct ]]; then      # .dat files only, or a direct pass that stopped
-                cmd_of 0 "$r"; step 0 "$name" "$r" || { exec 8>&-; continue; }
-                for s in 1 3; do in_range "$s" && DID[$name,$s]="step 0, ${DID[$name,0]#made, }"; done
+                cmd_of 0 "$r"; step 0 "$name" "$r" || { exec 8>&-; return 0; }
+                for s in 1 3; do in_range "$s" && { DID[$name,$s]="step 0, ${DID[$name,0]#made, }"; note DID "$name" "$s" "${DID[$name,$s]}"; }; done
                 todo=$(missing "$r") st=ready             # L0 and LYSO made by it; L1 still to do
             fi
             if [ "$st" != ready ]; then
@@ -664,13 +700,75 @@ if [ "$FROM" -le 3 ]; then
                     empty) why="no raw data" ;;
                     *) why="${st#missing } .dat file(s) without a ROOT file, and none is being recorded or converted (a DAQ conversion that failed or was stopped?): convert those first, the .dat files staying: $PY $DAQ/scripts/direct_run.py $(printf %q "$r") --full" ;;
                 esac
-                drop "$name" "$why"; exec 8>&-; continue
+                drop "$name" "$why"; exec 8>&-; return 0
             fi
             [ "$waited" -gt 0 ] && log "$name: raw data ready after $(hms "$waited") of waiting"
         fi
         for s in $todo; do cmd_of "$s" "$r"; step "$s" "$name" "$r" "${r}_analysis" || break; done
         exec 8>&-
-    done
+        return 0
+}
+room() {                        # --parallel: room for one more run: in use + 3 GiB per run in progress < 85 %
+    awk -v n=$(( ${#WORKER[@]} + 1 )) '/^MemTotal/{t=$2} /^MemAvailable/{a=$2}
+        END{exit !(100 * (t - a + n * 3 * 1048576) < 85 * t)}' /proc/meminfo
+}
+reap() {                        # --parallel: waits until a worker ends; its run's results into DID and FAILED
+    local pid="" rc kind a b c name txt="" s
+    wait -n -p pid; rc=$?
+    [ -n "$pid" ] && [ -n "${WORKER[$pid]+x}" ] || return 0
+    name=${NAMES[${WORKER[$pid]}]}
+    while IFS=$'\t' read -r kind a b c; do
+        case $kind in DID) DID[$a,$b]=$c ;; FAILED) FAILED[$a]=$b ;; esac
+    done < "$PARDIR/$name.status"
+    rm -f -- "${PARDIR:?}/${name:?}.status"
+    keep_out "$name"
+    for s in 0 1 2 3; do [ -n "${DID[$name,$s]:-}" ] && txt+="${txt:+; }$s ${SHORT[$s]} ${DID[$name,$s]}"; done
+    [ -n "${FAILED[$name]:-}" ] && txt+="${txt:+; }LEFT OUT: ${FAILED[$name]}"
+    [ "$rc" -eq 0 ] || txt+="${txt:+; }its worker stopped (exit code $rc)"
+    [ -n "$txt" ] && echo "  $name: $txt  ($(hms $(( $(date +%s) - WSTART[$pid] ))); messages: $PARDIR/$name.out)"
+    if [ -n "${FAILED[$name]:-}" ] || [ "$rc" -ne 0 ]; then
+        echo "  ---- the last lines of $name's messages:"; tail -n 15 -- "$PARDIR/$name.out" | sed 's/^/  | /'
+    fi
+    unset "WORKER[$pid]" "WSTART[$pid]"
+    case $rc in 0) ;; 3) STOP=3 ;; *) [ -n "$STOP" ] || STOP=$rc ;; esac
+    return 0
+}
+if [ "$FROM" -le 3 ]; then
+    if [ "$PAR" -le 1 ]; then
+        for i in "${!RUNS[@]}"; do run_steps "$i"; done
+    else
+        PARDIR=$COMB/parallel STOP=""
+        mkdir -p -- "$PARDIR" || die "cannot make $PARDIR"
+        echo; echo "Steps 0-3: up to $PAR runs at a time in the background; each run's messages in $PARDIR/<run>.out"
+        CUR="steps 0-3 of the runs in the background"
+        for i in "${!RUNS[@]}"; do
+            r=${RUNS[$i]} name=${NAMES[$i]}
+            todo=$(missing "$r")
+            [ -z "$todo" ] && [ ! -e "$(lock_file "$r")" ] && continue     # nothing to make (as run_steps finds)
+            waitmem=0
+            while [ -z "$STOP" ] && { [ ${#WORKER[@]} -ge "$PAR" ] || { [ ${#WORKER[@]} -gt 0 ] && ! room; }; }; do
+                if [ ${#WORKER[@]} -lt "$PAR" ] && [ "$waitmem" = 0 ]; then
+                    waitmem=1; log "$name: waits for memory ($(mem | cut -d' ' -f2-); 3 GiB per run in progress)"
+                    echo "  $name: waits until a run ends (memory: $(mem | cut -d' ' -f2-); 3 GiB per run in progress)"
+                fi
+                reap
+            done
+            [ -n "$STOP" ] && break
+            : > "$PARDIR/$name.status"
+            ( trap '[ -n "${CHILD:-}" ] && kill -TERM "$CHILD" 2>/dev/null; exit 143' TERM
+              STATUS=$PARDIR/$name.status; run_steps "$i" ) > "$PARDIR/.$name.out.tmp" 2>&1 < /dev/null &
+            WORKER[$!]=$i WSTART[$!]=$(date +%s)
+            [ -n "$todo" ] && echo "  $name: started (lacks steps ${todo// /, }; $(mem | cut -d' ' -f2-))"
+        done
+        while [ ${#WORKER[@]} -gt 0 ]; do reap; done
+        CUR=""
+        if [ -n "$STOP" ]; then
+            table
+            if [ "$STOP" = 3 ]; then echo "STOP: a run's step found 85 % or more of the memory in use (see above). Go on when there is room again (what is finished is kept):" >&2
+            else echo "STOP: a run in the background stopped with exit code $STOP (see above). When it is fixed, go on with (what is finished is kept):" >&2; fi
+            again "$GO" >&2; exit "$STOP"
+        fi
+    fi
 fi
 
 # ---- runs left out: a step 1-3 failed, or a run lacks what the combined steps read; the others go on

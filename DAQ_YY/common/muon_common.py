@@ -825,6 +825,7 @@ def refuse_reduced(path, what):
 
 
 DIRECT_FILE = "direct_run.json"     # in a run folder that ../scripts/direct_run.py analyses from its .dat files
+DIRECT_WORK = "direct_work"     # direct_run.py 1.2.0: per .dat file what its one reading gave (until reduced)
 FULL_ROOT_FILE = "full_root_removal.json"     # in a run folder whose full ROOT files ../scripts/remove_full_root.py deleted
 
 

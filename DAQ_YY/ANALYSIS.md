@@ -47,7 +47,15 @@ sh scripts/combine_run_analysis.sh 109-118          # --from N --to N, --force, 
 sh scripts/combine_run_analysis.sh 102-107 109-118  # runs that are not continuous: several words ...
 sh scripts/combine_run_analysis.sh 102,105,109-111  # ... or one comma list (no spaces); folder runAAAAA-BBBBB_<n>runs
 sh scripts/combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs to a folder that keeps growing
+sh scripts/combine_run_analysis.sh 225-240 --parallel 2   # steps 0-3 of two runs at a time (up to 4)
 ```
+
+With `--parallel N` (1-4; 2026-12-18) the per-run steps 0-3 of N runs go on at the same time, each run in the
+background with its own lock and its messages in `<combined folder>/parallel/<run>.out` (the terminal shows a line when
+a run starts and ends, and the last lines of a run that fails). The cores are shared (step 3 reads with 10/N - 1
+threads) and a further run starts only while the memory in use plus 3 GiB per run in progress stays below 85 %.
+Two direct passes at a time fill the 1 Gbit/s link to the data disk, so `--parallel 2` is the useful choice for new
+runs; steps 4-8 stay one at a time. Ctrl-C stops the runs in progress too.
 
 With `--add <folder>` (a path, or a name in `combined/`) the folder keeps its name: its `runs.txt` lists the runs it
 holds, the runs given join them (a run left out does not), and steps 4-8 are made again for all of them from the
@@ -84,10 +92,14 @@ python3 scripts/reduce_run.py 109-118           # one run after the other
 Runs without ROOT files (2026-12-17; the DAQ no longer converts by default since Web9694DAQ 1.0.34):
 [`scripts/direct_run.py`](scripts/direct_run.py) makes the same results straight from the `.dat` files, with no full
 conversion. It writes `root/` files with the TOF channels only, computed record by record as raw2root_new does, for
-L0. Then it runs L0, `pqrs_area.py` (which reads the LYSO records from the `.dat` files with the same per-record code)
-and the `lyso_energy` histograms. Last, it reduces the run by the rules of `reduce_run.py`: each reduced file is read
+L0. Since 1.2.0 (2026-12-18) each `.dat` file is read only once over the network: while it is still in the page cache,
+a second thread measures its LYSO corners as `pqrs_area.py` does and keeps the LYSO records near any TOF record (in
+`runNNNNN/direct_work/`, deleted once the run is reduced). Then it runs L0, `pqrs_area.py` (from those measurements)
+and the `lyso_energy` histograms. Last, it reduces the run by the rules of `reduce_run.py`, copying the kept records
+from `root/` and the LYSO candidates (from the `.dat` only where those could miss one): each reduced file is read
 back and compared with the records taken from its `.dat`, and a checked `.dat` older than 3 days is deleted (younger
-ones stay for `purge_dat.py`). The run then looks
+ones stay for `purge_dat.py`). A 30-min run (22 files, 47 GB): ~29 min, of it ~12 min reading (1.1.x: 47 min, the
+files read three times); the results are bit-identical to 1.1.x (checked on run 225). The run then looks
 like any run that `reduce_run.py` reduced. `single_run_analysis.sh` and `combine_run_analysis.sh` run it by themselves
 for a run that has `.dat` files and no ROOT files. To keep a run whole (a source run, ...), convert it first with
 `--full` (every channel, as raw2root_new; the `.dat` files stay), or switch the conversion on in the DAQ before it.
@@ -104,7 +116,8 @@ be made again. [`scripts/purge_dat.py`](scripts/purge_dat.py) deletes it later: 
 and no analysis holds the run's lock. Run it by hand or once a day from your crontab.
 [`scripts/remove_full_root.py`](scripts/remove_full_root.py) deletes the DAQ's full ROOT files of runs that keep their
 `.dat` files (the paddle runs), each only after the same record-by-record check as `reduce_run.py`. It leaves alone
-the source and special runs (its `KEEP` list), the runs for `reduce_run.py` (L0 work files and LYSO partials there),
+the source and special runs (`setups/keep_full_runs.txt`, which `direct_run.py`, `reduce_run.py` and `purge_dat.py`
+respect too), the runs for `reduce_run.py` (L0 work files and LYSO partials there),
 reduced runs and runs being reduced; a ROOT file without its `.dat`, or one that differs from it, stays. The results
 are in `runNNNNN/full_root_removal.json`. `direct_run.py <run> --full` converts the files again (checked identical on
 runs 70 and 207); do that before analysing such a run again (`direct_run.py` without `--full` stops on it, and L0

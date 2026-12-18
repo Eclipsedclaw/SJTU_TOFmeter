@@ -83,6 +83,7 @@ pb_step() {                     # pb_step <file>: SF (per mille), SLEFT (s), SNO
             wait) SF=0 SNOTE="waits: another run reads its .dat files" ;;
             convert) SF=$(( n > 0 ? 500 * k / n : 0 )) SNOTE="convert, file $k of $n" S_REAL=1 ;;
             L0) w0=500 w1=200 u=360 SNOTE="L0" ;;
+            L0+LYSO) w0=500 w1=350 u=300 SNOTE="L0 and LYSO at the same time" ;;    # (direct_run.py 1.5.0)
             LYSO) w0=700 w1=150 u=300 SNOTE="LYSO" ;;
             hist) w0=850 w1=30 u=60 SNOTE="Lu-176 histograms" ;;
             reduce) SF=$(( 880 + (n > 0 ? 120 * k / n : 0) )) SNOTE="reduce, file $k of $n" S_REAL=1 ;;

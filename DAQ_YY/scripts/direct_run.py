@@ -14,9 +14,15 @@ from the .dat files with the same results:
              for step 3) and for the LYSO board's records within the reduction's window of any TOF record of the file
              or its neighbours (direct_work/<name>.cand.root, a superset of what step 5 keeps). direct_work/ is
              deleted once the run is reduced.
+             1.4.0: the next .dat file is read ahead into the page cache in two parallel streams (one NFS stream
+             gets ~66 MB/s of the 1 Gbit/s link, two fill it) while the current one is converted and the one before
+             measured, so a file takes ~20 s instead of ~45 s.
   2 L0       L0/run_l0.py <run> --keep-work (it counts the LYSO records from direct_run.json, as from full files)
   3 LYSO     scripts/pqrs_area.py <run> (it takes step 1's measurements; a .dat file without one: read there)
-  4 Lu-176   L3/lyso_energy/lyso_energy.py <run> --partials-only (the run's histograms of the full data)
+             1.5.0: steps 2 and 3 run at the same time (other files, other outputs); their messages come each whole
+             when it ends.
+  4 Lu-176   L3/lyso_energy/lyso_energy.py <run> --partials-only (the run's histograms of the full data); 1.5.0:
+             beside step 5, ending before the full lyso_events.root is replaced by the reduced one
   5 reduce   reduce_run.py's rules: per .dat file its reduced ROOT file (the TOF records of the L0 events with a
              two-end hit and the LYSO records within -10 .. +20 us of them; the same trees, branches and values as
              reduce_run.py takes from a full ROOT file), read back and compared with the records taken from the .dat
@@ -40,9 +46,12 @@ Usage (ROOT's environment, /usr/bin/python3):
                                               # lyso_events.root and reduction.json go to root_reduced/ and nothing
                                               # is deleted (root/ keeps the TOF-only files)
 Several runs go one after the other (a run that fails is reported, the next one goes on; exit code 1 if any failed).
-Memory: as the steps (L0 ~1.5 GiB, LYSO ~2.5 GiB); this script ~1.1 GiB. Time for a 30-min run (22 files, 47 GB):
-~29 min: step 1 ~12 min (each file read once over the 1 Gbit/s NFS link, ~32 s per 2 GB file; 1.1.x read them three
-times: 47 min in all), L0 ~8 min, LYSO ~5 min, histograms ~1 min, reduction ~3 min. Two threads in step 1.
+Memory: as the steps (L0 ~1.2 GiB and LYSO ~2.2 GiB at the same time); this script ~1.1 GiB, and the page cache
+holds up to 3 .dat files (read ahead only while 3 fit into the memory available). Time for a 30-min run (22 files,
+47 GB), 1.2.0: ~29 min: step 1 ~12 min (each file read once over the 1 Gbit/s NFS link, ~32 s per 2 GB file; 1.1.x
+read them three times: 47 min in all), L0 ~8 min, LYSO ~5 min, histograms ~1 min, reduction ~3 min. Since 1.5.0
+(with L0's C++ reader and the ZSTD lyso_events.root): step 1 ~8 min, steps 2 + 3 ~4 min, steps 4 + 5 ~3 min.
+Threads: step 1 two (+ two reading ahead, waiting on the network); steps 2 + 3: L0 one + pqrs_area.py's own.
 """
 
 import os
@@ -57,6 +66,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -71,7 +81,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.3.0"
+VERSION = "1.5.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -584,9 +594,18 @@ def convert_tof(R, rec, setup, lyso_board):
         times = np.sort(np.concatenate([npz_array(work_file(R, stems[k], "tof"), "k_ttt").astype(np.int64)
                                         for k in range(max(j - 1, 0), min(j + 2, len(stems)))])) * rr.TICK_NS
         pending[0] = pool.submit(file_work, R, stem, dats[stem], rec["files"][stem], times, M, lyso_board)
+    def needs(j):              # file j is still to be read: its pass A or pass B to do
+        return stems[j] in todo or not work_done(R, stems[j], rec["files"].get(stems[j]), M)
+    ROOT.direct_run.convert.__release_gil__ = True         # (the read-ahead threads go on during pass A, file 0 too)
+    ahead = None
     try:
         for i, stem in enumerate(stems):
             report("convert", i, len(stems))
+            if ahead is not None:
+                ahead.wait()                   # file i is in memory: read ahead while file i - 1 was converted
+                ahead = None
+            if i + 1 < len(stems) and needs(i + 1) and cache_room(dats[stems[i + 1]]):
+                ahead = ReadAhead(dats[stems[i + 1]])
             if stem in todo:
                 convert_one(R, rec, setup, lyso_board, dats, stem, todo.index(stem), len(todo))
             if i:
@@ -596,6 +615,8 @@ def convert_tof(R, rec, setup, lyso_board):
             pending[0].result()
         report("convert", len(stems), len(stems))
     finally:
+        if ahead is not None:
+            ahead.stop()
         pool.shutdown(wait=True)
         if gate:
             gate.close()
@@ -734,6 +755,64 @@ def file_work(R, stem, dat, f, times, M, lyso_board):
     n_lyso = sum(v for c, v in n.items() if mc.channel_board(int(c)) == lyso_board)
     print(f"      {stem}: LYSO measured, {out.kept:,} of {n_lyso:,} LYSO-board records near a TOF record "
           f"(second reading, page cache: {time.time() - t_start:.0f} s)", flush=True)
+
+
+READ_AHEAD_STREAMS = 2        # 1.4.0: the next .dat file is read into the page cache in this many parallel streams
+READ_AHEAD_CHUNK = 8 << 20    # bytes per read
+READ_AHEAD_ROOM = 3           # only while the memory available holds 3 such files (the cache holds up to 3 at once)
+
+
+class ReadAhead:
+    """A .dat file read into the page cache in the background, in READ_AHEAD_STREAMS parallel streams, each a part of
+    the file: one NFS stream gets ~66 MB/s over the 1 Gbit/s link, two fill it (~124 MB/s). While pass A converts file
+    i (from memory) and pass B measures file i - 1, file i + 1 comes in at the link's full speed. Only the page cache
+    changes: the bytes read are thrown away."""
+
+    def __init__(self, path):
+        self.halt, self.threads = threading.Event(), []
+        size = os.path.getsize(path)
+        step = max(-(-size // READ_AHEAD_STREAMS), 1)
+        for a in range(0, size, step):
+            t = threading.Thread(target=self._read, args=(path, a, min(size, a + step)), daemon=True)
+            t.start()
+            self.threads.append(t)
+
+    def _read(self, path, a, b):
+        buf = memoryview(bytearray(READ_AHEAD_CHUNK))
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            pos = a
+            while pos < b and not self.halt.is_set():
+                n = os.preadv(fd, [buf[:min(READ_AHEAD_CHUNK, b - pos)]], pos)     # (the GIL is free meanwhile)
+                if n <= 0:
+                    break
+                pos += n
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def wait(self):
+        for t in self.threads:
+            t.join()
+
+    def stop(self):
+        self.halt.set()
+        self.wait()
+
+
+def cache_room(path):
+    """Room in memory to read a file ahead: MemAvailable holds READ_AHEAD_ROOM files of its size."""
+    try:
+        size = os.path.getsize(path)
+        with open("/proc/meminfo") as f:
+            avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+        return avail >= READ_AHEAD_ROOM * size
+    except (OSError, StopIteration, ValueError):
+        return False
 
 
 def drop_cache(path):
@@ -875,23 +954,82 @@ def hist_done(R):
     return rr.npz_key(R.hist, "key") == le.partial_key(R.run, mc.read_info(R.lyso))
 
 
+STEP_ENV = dict(ROOT_HIST="0", PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
+
+
 def run_step(label, cmd):
     if not memory_ok(label):
         raise Stop("memory")
-    env = dict(os.environ, ROOT_HIST="0", PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
     print(f"\n---- {label}: {' '.join(cmd)}  ({memory()[1]})", flush=True)
     t0 = time.time()
-    rc = subprocess.run(cmd, cwd=DAQ, env=env).returncode
+    rc = subprocess.run(cmd, cwd=DAQ, env=dict(os.environ, **STEP_ENV)).returncode
     if rc:
         raise Stop(f"{label} failed (exit code {rc}; its messages are above)")
     print(f"---- {label}: done in {mc.clock(time.time() - t0)}", flush=True)
 
 
+class Step:
+    """A step's script started now beside others (1.5.0: L0 with LYSO, the histograms with the reduction; they read
+    other files, and one after the other they took half of a run's pass): its messages are kept (a thread reads them)
+    and shown whole when it ends, so the log reads step by step as before."""
+
+    def __init__(self, label, cmd):
+        self.label, self.lines, self.t0 = label, [], time.time()
+        self.t_end = None
+        self.head = f"\n---- {label}: {' '.join(cmd)}  ({memory()[1]})"
+        self.proc = subprocess.Popen(cmd, cwd=DAQ, env=dict(os.environ, **STEP_ENV), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        for line in iter(self.proc.stdout.readline, b""):
+            self.lines.append(line.decode("utf-8", "replace"))
+        self.proc.stdout.close()
+        self.t_end = time.time()                 # (its own time, not when its messages are shown)
+
+    def finish(self):
+        """Wait for its end, show its messages and time; Stop if it failed."""
+        rc = self.proc.wait()
+        self.reader.join()
+        print(self.head, flush=True)
+        sys.stdout.write("".join(self.lines))
+        self.lines = []
+        if rc:
+            raise Stop(f"{self.label} failed (exit code {rc}; its messages are above)")
+        print(f"---- {self.label}: done in {mc.clock((self.t_end or time.time()) - self.t0)}", flush=True)
+
+
+def run_together(steps):
+    """The steps [(label, cmd)] at the same time (one alone: as run_step); each one's messages when it ends, the first
+    to end first. Stop for a step that failed once all have ended (a step that worked keeps its results)."""
+    if len(steps) == 1:
+        return run_step(*steps[0])
+    if not memory_ok(" and ".join(label for label, _ in steps)):
+        raise Stop("memory")
+    print(f"\n---- {' and '.join(label for label, _ in steps)}: at the same time (they read other files); the "
+          "messages of each follow when it ends", flush=True)
+    running, failed = [Step(label, cmd) for label, cmd in steps], None
+    while running:
+        done = next((s for s in running if s.proc.poll() is not None), None)
+        if done is None:
+            time.sleep(0.5)
+            continue
+        running.remove(done)
+        try:
+            done.finish()
+        except Stop as err:
+            failed = failed or err
+    if failed:
+        raise failed
+
+
 # ---- step 5: reduce ----
 
-def reduce_direct(R, rec, keep_dat):
-    """reduce_run.py's reduction, from the .dat files (see the top)."""
+def reduce_direct(R, rec, keep_dat, before_swap=None):
+    """reduce_run.py's reduction, from the .dat files (see the top). before_swap(): called once the reduced
+    lyso_events.root is written, before the run counts as reduced (1.5.0: the histograms made beside it end there)."""
     t0 = time.time()
     name = os.path.basename(R.run)
     stems = list(rec["files"])
@@ -1062,6 +1200,8 @@ def reduce_direct(R, rec, keep_dat):
     os.chmod(tmp, 0o664)
     lyso_dest = os.path.join(R.reduced, "lyso_events.root") if keep_dat else R.lyso_tmp
     n_lyso, n_lyso_kept = rr.shrink_lyso(R, t_ev, lyso_dest)
+    if before_swap is not None:
+        before_swap()
     size = lambda paths: int(sum(os.path.getsize(p) for p in paths if os.path.isfile(p)))     # noqa: E731
     record = {"script": f"direct_run.py {VERSION}", "created": mc.now_text(), "run": R.run, "state": "swapping",
               "rules": {"dat": "its reduced file read back and compared with the records taken from it (ttt, tbusy, "
@@ -1203,34 +1343,52 @@ def direct_locked(run, R, args):
     if not any(f["converted"] for f in rec["files"].values()):
         raise Stop("no TOF channel in the .dat files (a LYSO-only run): nothing to reduce it by; "
                    "convert it whole with --full")
-    if reducing and not (l0_done(R, stems) and lyso_done(R, rec, stems) and hist_done(R)):
-        raise Stop("the run's L0, LYSO or Lu-176 results changed while it was being reduced: they cannot be made "
-                   "again from the .dat files already deleted")
+    if reducing and not (l0_done(R, stems) and lyso_done(R, rec, stems)):    # (the histograms: from the full
+        raise Stop("the run's L0 or LYSO results changed while it was being reduced: they cannot be made "   # lyso_
+                   "again from the .dat files already deleted")             # events.root, there until the swap)
+    steps = []                                   # 1.5.0: L0 and LYSO at the same time (other files, other outputs)
     if not l0_done(R, stems):
-        report("L0")
-        run_step("2 L0", [sys.executable, os.path.join(DAQ, "L0", "run_l0.py"), run, "--keep-work"])
+        steps.append(("2 L0", [sys.executable, os.path.join(DAQ, "L0", "run_l0.py"), run, "--keep-work"]))
     else:
         print("\n---- 2 L0: done before", flush=True)
-    if not lyso_done(R, rec, stems):
-        report("LYSO")
-        run_step("3 LYSO", [sys.executable, os.path.join(DAQ, "scripts", "pqrs_area.py"), run])
-        if not lyso_done(R, rec, stems):
-            raise Stop("pqrs_area.py did not make the LYSO results of these .dat files")
+    lyso_todo = not lyso_done(R, rec, stems)
+    if lyso_todo:
+        steps.append(("3 LYSO", [sys.executable, os.path.join(DAQ, "scripts", "pqrs_area.py"), run]))
     else:
         print("\n---- 3 LYSO: done before", flush=True)
+    if steps:
+        report("+".join(label.split()[1] for label, _ in steps))      # L0, LYSO or L0+LYSO (the bars)
+        run_together(steps)
+        if lyso_todo and not lyso_done(R, rec, stems):
+            raise Stop("pqrs_area.py did not make the LYSO results of these .dat files")
+    hist = []                                    # 1.5.0: the histograms beside the reduction, done before the swap
     if not hist_done(R):
-        report("hist")
-        run_step("4 Lu-176 histograms", [sys.executable, os.path.join(DAQ, "L3", "lyso_energy", "lyso_energy.py"),
-                                         run, "--partials-only"])
-        if not hist_done(R):
-            raise Stop("lyso_energy.py did not make the run's histograms of this lyso_events.root")
+        if not memory_ok("4 Lu-176 histograms"):
+            raise Stop("memory")
+        print("\n---- 4 Lu-176 histograms: beside step 5 (they read lyso_events.root only); their messages follow "
+              "when they end", flush=True)
+        hist.append(Step("4 Lu-176 histograms", [sys.executable, os.path.join(DAQ, "L3", "lyso_energy",
+                                                                              "lyso_energy.py"), run, "--partials-only"]))
     else:
         print("\n---- 4 Lu-176 histograms: done before", flush=True)
-    rec["state"] = "reducing"
-    write_record(R, rec)
-    report("reduce", 0, len(stems))
-    print("\n---- 5 reduce (the rules of reduce_run.py)", flush=True)
-    reduce_direct(R, rec, args.keep_dat)
+
+    def hist_end():                              # before the full lyso_events.root is replaced by the reduced one
+        if hist:
+            hist.pop().finish()
+            if not hist_done(R):
+                raise Stop("lyso_energy.py did not make the run's histograms of this lyso_events.root")
+    try:
+        rec["state"] = "reducing"
+        write_record(R, rec)
+        report("reduce", 0, len(stems))
+        print("\n---- 5 reduce (the rules of reduce_run.py)", flush=True)
+        reduce_direct(R, rec, args.keep_dat, before_swap=hist_end)
+    finally:
+        if hist:                                 # step 5 stopped: the histograms still end (they stay valid)
+            try:
+                hist_end()
+            except Stop as err:
+                print(f"  {err}", flush=True)
     if args.keep_dat:
         rec["state"] = "test (--keep-dat): reduced files in root_reduced/, nothing deleted"
     else:

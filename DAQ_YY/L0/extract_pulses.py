@@ -103,6 +103,80 @@ def window_length(ref, ps):
 
 lowpass = mc.lowpass      # the low-pass filter (also used by the event pictures)
 
+# The records of a chunk read in C++ (2026-12-18): the Python loop (GetEntry + 4 attributes per record) took ~330 us
+# a record, half of step 1 (a 30-min run: ~5 of its ~6.5 min). Same values: the first min(nsamps, L) samples as
+# float64, ttt, tbusy and nsamps of every record.
+_READ_CPP = r"""
+#pragma cling optimize(2)
+#include "TTree.h"
+#include "TBranch.h"
+#include "TLeaf.h"
+#include <vector>
+#include <algorithm>
+namespace l0read {
+// Entries [first, last) of a raw2root_new channel tree or chain (ttt, tbusy: ULong64_t; nsamps: UInt_t; chdata:
+// UShort_t[nsamps]) into W (row-major (last - first) x L, NaN-filled by the caller), ttt, tbusy and ns. Each file of
+// a chain gets its branches' addresses when it is loaded; a record longer than the buffer grows it. Returns the
+// entries read (fewer: an entry that could not be loaded).
+Long64_t read_chunk(TTree* t, Long64_t first, Long64_t last, int L, double* W, long* ttt, long* tbusy, long* ns)
+{
+  ULong64_t tt = 0, tb = 0; UInt_t n = 0;
+  std::vector<UShort_t> buf(1 << 12);
+  TBranch *btt = nullptr, *btb = nullptr, *bn = nullptr, *bc = nullptr;
+  TTree* cur = nullptr;
+  int tree_no = -1;
+  Long64_t i = first;
+  for (; i < last; ++i) {
+    const Long64_t local = t->LoadTree(i);
+    if (local < 0) break;
+    if (t->GetTreeNumber() != tree_no || !cur) {     // a new file of the chain (by number: the next file's tree
+      tree_no = t->GetTreeNumber();                  // may get the old one's address), or the first entry
+      cur = t->GetTree();
+      btt = cur->GetBranch("ttt"); btb = cur->GetBranch("tbusy");
+      bn = cur->GetBranch("nsamps"); bc = cur->GetBranch("chdata");
+      if (!btt || !btb || !bn || !bc) break;
+      Int_t maxn = 0;
+      if (TLeaf* lc = cur->GetLeaf("nsamps")) maxn = (Int_t)lc->GetMaximum();
+      if ((Long64_t)buf.size() < (Long64_t)maxn + 8) buf.assign(maxn + 8, 0);
+      btt->SetAddress(&tt); btb->SetAddress(&tb); bn->SetAddress(&n); bc->SetAddress(buf.data());
+    }
+    if (bn->GetEntry(local) <= 0) break;
+    if ((Long64_t)n + 8 > (Long64_t)buf.size()) {    // longer than its file's maximum said: grow, address again
+      buf.assign((size_t)n + 8, 0);
+      bc->SetAddress(buf.data());
+    }
+    if (bc->GetEntry(local) < 0 || btt->GetEntry(local) <= 0 || btb->GetEntry(local) <= 0) break;
+    const Long64_t r = i - first;
+    const int m = std::min((int)n, L);
+    double* w = W + r * (Long64_t)L;
+    for (int k = 0; k < m; ++k) w[k] = buf[k];
+    ttt[r] = (long)tt; tbusy[r] = (long)tb; ns[r] = (long)n;      // (long: numpy's int64 on Linux)
+  }
+  if (cur) cur->ResetBranchAddresses();                // the buffer goes with this call
+  return i - first;
+}
+}
+"""
+_read_declared = False
+
+
+def read_chunk(tree, start, stop, L):
+    """W (NaN past the end of each record), ttt, tbusy, nsamps of entries [start, stop) of a channel's tree/chain."""
+    global _read_declared
+    if not _read_declared:
+        if not mc.ROOT.gInterpreter.Declare(_READ_CPP):
+            sys.exit("ERROR: the C++ record reader of extract_pulses.py did not compile")
+        _read_declared = True
+    n = stop - start
+    W = np.full((n, L), np.nan)
+    ttt = np.zeros(n, dtype=np.int64)
+    tbusy = np.zeros(n, dtype=np.int64)
+    ns = np.zeros(n, dtype=np.int64)
+    got = int(mc.ROOT.l0read.read_chunk(tree, start, stop, L, W.reshape(-1), ttt, tbusy, ns))
+    if got != n:
+        sys.exit(f"ERROR: entry {start + got} of {tree.GetName()} could not be read (a damaged ROOT file?)")
+    return W, ttt, tbusy, ns
+
 
 def measure(W, nsamps, ref, sign, ps):
     """Measure a chunk of waveforms. W: (n, L) float64, NaN past the end of a record.
@@ -329,18 +403,7 @@ def process_channel(tree, chid, ref, sign, ps, max_waveforms, bar):
     fit_y, tmpl_y, tmpl_fx, noise = [], [], [], []
     for start in range(0, n, CHUNK):
         stop = min(start + CHUNK, n)
-        W = np.full((stop - start, L), np.nan)
-        ttt = np.zeros(stop - start, dtype=np.int64)
-        tbusy = np.zeros(stop - start, dtype=np.int64)
-        ns = np.zeros(stop - start, dtype=np.int64)
-        for i in range(start, stop):
-            tree.GetEntry(i)
-            m = min(int(tree.nsamps), L)
-            if m:
-                W[i - start, :m] = np.frombuffer(tree.chdata, dtype=np.uint16, count=m)
-            ttt[i - start] = tree.ttt
-            tbusy[i - start] = tree.tbusy
-            ns[i - start] = tree.nsamps
+        W, ttt, tbusy, ns = read_chunk(tree, start, stop, L)
         res = measure(W, ns, ref, sign, ps)
         y, y_time = res.pop("y"), res.pop("y_time")
         noise.append(res.pop("noise_used"))

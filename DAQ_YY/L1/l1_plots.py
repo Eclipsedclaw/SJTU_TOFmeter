@@ -34,8 +34,11 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
 import argparse
+import json
 import math
+import selectors
 import sys
+import traceback
 
 import numpy as np
 import matplotlib
@@ -49,6 +52,10 @@ from muon_common import (INK, INK2, MUTED, GRID, AXIS, SURFACE, CATEGORICAL, FIT
                          note, stairs, points, figure, fmt_err)
 
 DATA_COLOR = INK
+try:                # the plots are drawn side by side in this many forked processes (draw_jobs); in
+    PLOT_PROCS = max(1, min(4, int(os.environ.get("DAQYY_PQRS_THREADS", 4))))   # combine_run_analysis.sh
+except ValueError:  # --parallel N: 10/N - 1 (N runs share the cores)
+    PLOT_PROCS = 4
 
 
 class Context(mc.PlotContext):
@@ -792,13 +799,66 @@ def run(folder, l0, setup_path=None):
         for layer in s.layers:
             jobs.append((f"{layer.name} heat map", lambda layer=layer: plot_heatmap(c, layer)))
     bar = mc.Progress("L1 plots", len(jobs))
-    for name, job in jobs:
-        job()
-        bar.update(1, name)
+    draw_jobs(c, jobs, bar)
     bar.close()
     path = write_summary(c)
     print(f"Saved {len(c.made)} plots in {c.plots} and {path}")
     return c.made
+
+
+def draw_jobs(c, jobs, bar):
+    """The plot jobs [(name, function)] in PLOT_PROCS forked processes, every PLOT_PROCS-th job in each (one after the
+    other they took ~1.5 min of a run's ~2.5-min L1; the plots only read c): the same files, and c.made in the order
+    of the jobs. Each process tells the parent through its pipe which files a job made, one line per job."""
+    procs = min(PLOT_PROCS, len(jobs))
+    if procs <= 1:
+        for name, job in jobs:
+            job()
+            bar.update(1, name)
+        return
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sel, pids = selectors.DefaultSelector(), []
+    for w in range(procs):
+        r, wr = os.pipe()
+        pid = os.fork()
+        if pid == 0:                                 # the child: its jobs, then out without ROOT's exit handlers
+            os.close(r)
+            code = 0
+            try:
+                for k in range(w, len(jobs), procs):
+                    before = len(c.made)
+                    jobs[k][1]()
+                    os.write(wr, (json.dumps([k, c.made[before:]]) + "\n").encode())
+            except BaseException:                    # noqa: BLE001 - printed; the parent stops
+                traceback.print_exc()
+                code = 1
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+        os.close(wr)
+        pids.append(pid)
+        sel.register(r, selectors.EVENT_READ, [b""])
+    made = {}
+    while sel.get_map():
+        for key, _ in sel.select():
+            chunk = os.read(key.fd, 65536)
+            if not chunk:                            # the child is done (or died)
+                sel.unregister(key.fd)
+                os.close(key.fd)
+                continue
+            lines = (key.data[0] + chunk).split(b"\n")
+            key.data[0] = lines.pop()
+            for line in lines:
+                k, paths = json.loads(line)
+                made[k] = paths
+                bar.update(1, jobs[k][0])
+    sel.close()
+    failed = sum(1 for pid in pids if os.waitpid(pid, 0)[1] != 0)
+    if failed or len(made) != len(jobs):
+        sys.exit(f"ERROR: {failed} of the {len(pids)} plot processes failed, {len(jobs) - len(made)} plot(s) not made "
+                 "(see above)")
+    c.made.extend(path for k in sorted(made) for path in made[k])
 
 
 if __name__ == "__main__":

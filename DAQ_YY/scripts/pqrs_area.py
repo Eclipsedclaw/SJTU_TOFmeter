@@ -179,7 +179,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -2037,7 +2037,9 @@ def events_info(run, args, en, crystal_analysis, kind, map_text, pitch):
 POOL = ("t", "ttt", "charge", "height", "flags")     # what build_events takes of a record
 STREAM_MARGIN_NS = 1000.0      # analyse_run: room left below the earliest time the next file's records can have
 TREE_SLICE = 250_000           # events per slice handed to the C++ writer of lyso_events.root
-EVENTS_COMPRESSION = 101       # lyso_events.root: zlib level 1, as the RDataFrame snapshot of mc.write_tree
+EVENTS_COMPRESSION = 501       # lyso_events.root: ZSTD level 1 (1.10.0; zlib level 1 before): the same values, a
+                               # file ~6 % smaller, written in 2/3 of the time and read ~2.5 x faster (run 225:
+                               # 35 million events, 2.1 GB); reduce_run.py shrinks it with the same setting
 
 
 class TreeWriter:

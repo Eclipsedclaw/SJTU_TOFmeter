@@ -57,7 +57,11 @@
 # and when it ends (and the last lines of a run that fails). The threads are shared (90 % of the cores, 10 here):
 # step 3 then reads with 10/N - 1 threads (DAQYY_PQRS_THREADS); a direct pass uses 2. A further run starts only
 # while the memory in use plus 3 GiB for each run in progress (and the new one) stays below 85 %. Steps 4-8 stay
-# one at a time. Ctrl-C stops the runs in progress too (what is finished is kept).
+# one at a time. Ctrl-C stops the runs in progress too (what is finished is kept). Only one direct pass at a time
+# reads its .dat files over the network (DAQYY_READ_GATE; two at once fill the link and push each other's files out
+# of the page cache); the other runs do their L0, LYSO, L1 and reduction meanwhile.
+# On a terminal, bars stay at its bottom (scripts/progress_bars.sh): the step in progress, its run and the whole
+# combination (--parallel: one line per run); DAQYY_NO_BARS=1: none.
 # The script waits while the DAQ still records or converts a run (at most 1 h), and while single_run_analysis.sh
 # works on a run (at most 2 h). Before each step the memory is checked: at 85 % or more in use (step 5: with its own
 # estimate added) it stops. A run whose step 1-3 fails, whose raw data are not ready, or that another analysis holds
@@ -83,6 +87,8 @@ WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms
       "tracks, angles, 1/beta, event pages")
 SUMMARY=("" "" "" "" L1/constants_by_run.txt LYSO/pqrs/summary.txt L2/muonic/muonic_summary.txt
          L3/muonic_xray/muonic_xray_summary.txt L2/muons/muons_summary.txt)
+USUAL=(1800 150 160 120 10 300 120 60 180)    # a step's time (s) for the bars when the logs have none yet
+. "$(dirname -- "$SELF")/progress_bars.sh"
 # plots no longer made (2026-12-11): removed before the step that made them, in a run (L0) or the combined folder
 RETIRED=("" "L0/plots/event_quality.png" "L1/plots/hitmap_*.png L1/plots/position_P*.png L1/plots/tdiff_vs_ratio_P*.png" "" "" "" "" "" "L2/muons/plots/track_tdiff.png L2/muons/plots/tracks_3d.gif")
 
@@ -551,6 +557,29 @@ log "start: $TITLE (${ARGS[*]}), steps $FROM-$TO$([ "$FORCE" = 1 ] && echo ', --
 if [ "$FROM" -le 3 ]; then echo; run_table; fi
 notes
 
+# ---- the bars: each step's usual time (last runs' logs, the combined folders' logs), what there is to do
+HLOGS=(); while IFS= read -r f; do HLOGS+=("$f"); done < <(ls -1 "$(dirname -- "${RUNS[0]}")"/run*/single_run_analysis.log 2>/dev/null | tail -n 8)
+CLOGS=(); while IFS= read -r f; do CLOGS+=("$f"); done < <(ls -1t "$(dirname -- "$COMB")"/*/combine_run_analysis.log 2>/dev/null | head -n 4)
+declare -a E; declare -A RTOT=(); PB_SLOT=1 PB_RDONE=0 PB_RTOTAL=0
+for s in 0 1 2 3; do E[$s]=$(pb_expect "${USUAL[$s]}" "${SHORT[$s]}" "${HLOGS[@]}"); done
+for s in 4 5 6 7 8; do E[$s]=$(pb_expect "${USUAL[$s]}" "${SHORT[$s]}" "${CLOGS[@]}"); done
+if [ "$PAR" -gt 1 ] && [ "$FROM" -le 3 ]; then pb_begin "$COMB/.progress_bars.$$" $(( PAR + 1 )) compact
+else pb_begin "$COMB/.progress_bars.$$" 3 full; fi
+trap 'pb_end' EXIT
+if [ "$PB_ON" = 1 ]; then
+    tot=0 nrun=0
+    if [ "$FROM" -le 3 ]; then
+        for i in "${!RUNS[@]}"; do
+            todo=$(missing "${RUNS[$i]}"); [ -n "$todo" ] || continue
+            direct_todo "${RUNS[$i]}" "$todo" && todo="0 ${todo//[13]/}"
+            RTOT[$i]=0; for s in $todo; do RTOT[$i]=$(( RTOT[$i] + E[s] )); done
+            tot=$(( tot + RTOT[$i] )) nrun=$(( nrun + 1 ))
+        done
+    fi
+    CTOT=0; for s in 4 5 6 7 8; do in_range "$s" && CTOT=$(( CTOT + E[s] )); done
+    pb_all "$nrun" $(( tot + CTOT ))
+fi
+
 CUR="" GO=$FROM
 declare -A WORKER=() WSTART=()  # --parallel: WORKER[<pid>] = the index of the run it works on; WSTART[<pid>] = start
 stop_workers() {                # the runs in the background ignore Ctrl-C (as background jobs do): each stops its step
@@ -627,14 +656,17 @@ step() {                        # step <step> <name> <folders for RETIRED...>: r
     [ "$s" -le 3 ] && rlog "$name" "step $s ${SHORT[$s]} start ($memtxt)"
     for f in "$@"; do retire "$s" "$f"; done
     CUR="step $s ${SHORT[$s]} ($name)"; t=$(date +%s)
+    pf=""; [ "$PB_ON" = 1 ] && [ "$s" -eq 0 ] && pf=$PB_DIR/step0_$name      # the direct pass reports its files there
+    pb_slot "$PB_SLOT" "$([ "$s" -le 3 ] && echo "$name" || echo combined)" "$s" "${SHORT[$s]}" "${E[$s]}" "$PB_RDONE" "$PB_RTOTAL" "${pf:--}"
     if [ -n "${STATUS:-}" ]; then   # a worker of --parallel: the step in the background, so that TERM reaches it
-        (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&- &
+        (cd "$DAQ" && export DAQYY_PROGRESS_FILE="$pf" && exec "${CMD[@]}") 8>&- 9>&- &
         CHILD=$!; wait "$CHILD"; rc=$?; CHILD=""
     else
-        (cd "$DAQ" && exec "${CMD[@]}") 8>&- 9>&-
+        (cd "$DAQ" && export DAQYY_PROGRESS_FILE="$pf" && exec "${CMD[@]}") 8>&- 9>&-
         rc=$?
     fi
     CUR=""; dt=$(hms $(( $(date +%s) - t )))
+    PB_RDONE=$(( PB_RDONE + E[s] )); pb_done "${E[$s]}"
     if [ "$s" -le 3 ]; then f=$name; else f=all; fi
     if [ "$rc" -ne 0 ]; then
         DID[$f,$s]="FAILED ($rc)"; note DID "$f" "$s" "${DID[$f,$s]}"
@@ -659,6 +691,7 @@ step() {                        # step <step> <name> <folders for RETIRED...>: r
 run_steps() {                   # run_steps <i>: steps 0-3 of run i, as far as it lacks them
         r=${RUNS[$1]} name=${NAMES[$1]}
         todo=$(missing "$r"); lf=$(lock_file "$r")
+        PB_RDONE=0 PB_RTOTAL=${RTOT[$1]:-0}
         if [ -n "$todo" ]; then             # something to make: the run's lock is ours (single_run_analysis.sh waits)
             mkdir -p -- "$(dirname -- "$lf")" 2>/dev/null; exec 8>>"$lf" || die "cannot write $lf"; mode=-x
         elif [ -e "$lf" ]; then exec 8<"$lf" || return 0; mode=-s     # nothing to make: wait while another works on it
@@ -729,16 +762,20 @@ reap() {                        # --parallel: waits until a worker ends; its run
     if [ -n "${FAILED[$name]:-}" ] || [ "$rc" -ne 0 ]; then
         echo "  ---- the last lines of $name's messages:"; tail -n 15 -- "$PARDIR/$name.out" | sed 's/^/  | /'
     fi
-    unset "WORKER[$pid]" "WSTART[$pid]"
+    pb_free "${SLOT[$pid]:-0}"; [ -n "${RTOT[${WORKER[$pid]}]+x}" ] && pb_done 0 R
+    unset "WORKER[$pid]" "WSTART[$pid]" "SLOT[$pid]"
     case $rc in 0) ;; 3) STOP=3 ;; *) [ -n "$STOP" ] || STOP=$rc ;; esac
     return 0
 }
 if [ "$FROM" -le 3 ]; then
     if [ "$PAR" -le 1 ]; then
-        for i in "${!RUNS[@]}"; do run_steps "$i"; done
+        for i in "${!RUNS[@]}"; do run_steps "$i"; [ -n "${RTOT[$i]+x}" ] && pb_done 0 R; done
+        pb_free 1
     else
         PARDIR=$COMB/parallel STOP=""
         mkdir -p -- "$PARDIR" || die "cannot make $PARDIR"
+        export DAQYY_READ_GATE=$PARDIR/.read_gate     # one direct pass at a time reads its .dat files (direct_run.py)
+        declare -A SLOT=()      # SLOT[<pid>]: its line among the bars
         echo; echo "Steps 0-3: up to $PAR runs at a time in the background; each run's messages in $PARDIR/<run>.out"
         CUR="steps 0-3 of the runs in the background"
         for i in "${!RUNS[@]}"; do
@@ -755,15 +792,16 @@ if [ "$FROM" -le 3 ]; then
             done
             [ -n "$STOP" ] && break
             : > "$PARDIR/$name.status"
+            k=1; while printf '%s\n' "${SLOT[@]}" | grep -qx "$k"; do k=$((k + 1)); done    # a free line for its bar
             ( trap '[ -n "${CHILD:-}" ] && kill -TERM "$CHILD" 2>/dev/null; exit 143' TERM
-              STATUS=$PARDIR/$name.status; run_steps "$i" ) > "$PARDIR/.$name.out.tmp" 2>&1 < /dev/null &
-            WORKER[$!]=$i WSTART[$!]=$(date +%s)
+              STATUS=$PARDIR/$name.status PB_SLOT=$k; run_steps "$i" ) > "$PARDIR/.$name.out.tmp" 2>&1 < /dev/null &
+            WORKER[$!]=$i WSTART[$!]=$(date +%s) SLOT[$!]=$k
             [ -n "$todo" ] && echo "  $name: started (lacks steps ${todo// /, }; $(mem | cut -d' ' -f2-))"
         done
         while [ ${#WORKER[@]} -gt 0 ]; do reap; done
         CUR=""
         if [ -n "$STOP" ]; then
-            table
+            pb_end; table
             if [ "$STOP" = 3 ]; then echo "STOP: a run's step found 85 % or more of the memory in use (see above). Go on when there is room again (what is finished is kept):" >&2
             else echo "STOP: a run in the background stopped with exit code $STOP (see above). When it is fixed, go on with (what is finished is kept):" >&2; fi
             again "$GO" >&2; exit "$STOP"
@@ -816,11 +854,13 @@ if [ -n "$ADD" ] && [ "$TO" -ge 4 ] && [ "$CHANGED" = 1 ]; then   # --add: these
 fi
 export DAQYY_COMBINED=$COMB     # the Python steps write there (muon_common.combined_out), whatever its name
 GO=4; [ "$FROM" -gt 4 ] && GO=$FROM
+PB_SLOT=1 PB_RDONE=0 PB_RTOTAL=${CTOT:-0}
 for s in 4 5 6 7 8; do
     in_range "$s" || continue
     GO=$s
     st=$(combined_state "$s")
     if [ "$st" = done ] && [ "$FORCE" = 0 ]; then
+        PB_RDONE=$(( PB_RDONE + E[s] )); pb_done "${E[$s]}"
         DID[all,$s]="kept (up to date)"; echo; echo "==== step $s ${SHORT[$s]}: up to date, kept"; continue
     fi
     if [ "$s" -eq 5 ]; then                 # reads every run's raw data and keeps their LYSO records in memory
@@ -854,7 +894,7 @@ for s in 4 5 6 7 8; do
 done
 
 # ---- the end: what ran, the main numbers, where to look
-table
+pb_end; table
 log "done: steps $FROM-$TO in $(hms $(( $(date +%s) - T0 )))"
 first_line() { [ -f "$1" ] || return 0; grep -m1 -E -- "$2" "$1" | sed -E 's/^ +//; s/ {2,}/ /g' | cut -c1-150; }
 last_word() { [ -f "$1" ] || return 0; grep -m1 -- "$2" "$1" | awk '{ print $NF }'; }

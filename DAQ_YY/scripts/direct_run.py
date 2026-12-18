@@ -71,7 +71,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -438,6 +438,39 @@ def lock_run(R):
     return fh
 
 
+def report(phase, k=0, n=0):
+    """The pass's progress for the bars of single_run_analysis.sh / combine_run_analysis.sh: one line "phase k n" in
+    $DAQYY_PROGRESS_FILE (they set it; nothing without it)."""
+    path = os.environ.get("DAQYY_PROGRESS_FILE")
+    if not path:
+        return
+    try:
+        with open(path + ".tmp", "w") as fh:
+            fh.write(f"{phase} {k} {n}\n")
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+
+
+def read_gate():
+    """combine_run_analysis.sh --parallel: one direct pass at a time reads its .dat files over the network (two at
+    once share the 1 Gbit/s link and push each other's files out of the page cache, so the second reading of each
+    file goes over the network again). The lock file is $DAQYY_READ_GATE; None without it."""
+    path = os.environ.get("DAQYY_READ_GATE")
+    if not path:
+        return None
+    fh = open(path, "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        report("wait")
+        print("  waiting: another run's direct pass reads its .dat files now (one at a time: --parallel)", flush=True)
+        t0 = time.time()
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        print(f"  ... its turn after {mc.clock(time.time() - t0)} of waiting", flush=True)
+    return fh
+
+
 def lyso_of(first):
     """The setup of the run, the board of its LYSO corners (None without a LYSO) and their channels."""
     setup = mc.choose_setup(None, first)
@@ -533,6 +566,7 @@ def convert_tof(R, rec, setup, lyso_board):
     M = lyso_measuring(R, dats)
     if not todo and all(work_done(R, s, files[s], M) for s in stems):
         return 0
+    gate = read_gate()                          # (--parallel: one reading pass at a time)
     rec["state"] = "converting"
     write_record(R, rec)
     os.makedirs(os.path.join(R.run, mc.DIRECT_WORK), exist_ok=True)
@@ -552,6 +586,7 @@ def convert_tof(R, rec, setup, lyso_board):
         pending[0] = pool.submit(file_work, R, stem, dats[stem], rec["files"][stem], times, M, lyso_board)
     try:
         for i, stem in enumerate(stems):
+            report("convert", i, len(stems))
             if stem in todo:
                 convert_one(R, rec, setup, lyso_board, dats, stem, todo.index(stem), len(todo))
             if i:
@@ -559,8 +594,11 @@ def convert_tof(R, rec, setup, lyso_board):
         queue(len(stems) - 1)
         if pending[0] is not None:
             pending[0].result()
+        report("convert", len(stems), len(stems))
     finally:
         pool.shutdown(wait=True)
+        if gate:
+            gate.close()
     return len(todo)
 
 
@@ -897,6 +935,7 @@ def reduce_direct(R, rec, keep_dat):
     tev = np.ascontiguousarray(t_ev, dtype=np.int64)
     offset, kept_entries, checks = {}, {}, []
     for i, s in enumerate(stems):
+        report("reduce", i, len(stems))
         ts = time.time()
         f = rec["files"][s]
         counts = {int(c): int(v[0]) for c, v in f["channels"].items()}
@@ -1168,16 +1207,19 @@ def direct_locked(run, R, args):
         raise Stop("the run's L0, LYSO or Lu-176 results changed while it was being reduced: they cannot be made "
                    "again from the .dat files already deleted")
     if not l0_done(R, stems):
+        report("L0")
         run_step("2 L0", [sys.executable, os.path.join(DAQ, "L0", "run_l0.py"), run, "--keep-work"])
     else:
         print("\n---- 2 L0: done before", flush=True)
     if not lyso_done(R, rec, stems):
+        report("LYSO")
         run_step("3 LYSO", [sys.executable, os.path.join(DAQ, "scripts", "pqrs_area.py"), run])
         if not lyso_done(R, rec, stems):
             raise Stop("pqrs_area.py did not make the LYSO results of these .dat files")
     else:
         print("\n---- 3 LYSO: done before", flush=True)
     if not hist_done(R):
+        report("hist")
         run_step("4 Lu-176 histograms", [sys.executable, os.path.join(DAQ, "L3", "lyso_energy", "lyso_energy.py"),
                                          run, "--partials-only"])
         if not hist_done(R):
@@ -1186,6 +1228,7 @@ def direct_locked(run, R, args):
         print("\n---- 4 Lu-176 histograms: done before", flush=True)
     rec["state"] = "reducing"
     write_record(R, rec)
+    report("reduce", 0, len(stems))
     print("\n---- 5 reduce (the rules of reduce_run.py)", flush=True)
     reduce_direct(R, rec, args.keep_dat)
     if args.keep_dat:

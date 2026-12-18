@@ -54,8 +54,17 @@ With `--parallel N` (1-4; 2026-12-18) the per-run steps 0-3 of N runs go on at t
 background with its own lock and its messages in `<combined folder>/parallel/<run>.out` (the terminal shows a line when
 a run starts and ends, and the last lines of a run that fails). The cores are shared (step 3 reads with 10/N - 1
 threads) and a further run starts only while the memory in use plus 3 GiB per run in progress stays below 85 %.
-Two direct passes at a time fill the 1 Gbit/s link to the data disk, so `--parallel 2` is the useful choice for new
-runs; steps 4-8 stay one at a time. Ctrl-C stops the runs in progress too.
+Only one direct pass at a time reads its `.dat` files over the network (its convert part, the lock file
+`parallel/.read_gate`; 2026-12-18): two at once filled the 1 Gbit/s link and pushed each other's files out of the page
+cache, so each file went over the network twice. The other run does its L0, LYSO, histograms, reduction and L1
+meanwhile, so `--parallel 2` is the useful choice for new runs; steps 4-8 stay one at a time. Ctrl-C stops the runs in
+progress too.
+
+Progress bars (both scripts, on a terminal; `scripts/progress_bars.sh`): the bottom lines of the terminal stay fixed and
+show the step in progress, its run and (combine) all the runs together; `--parallel` shows one line per run. The direct
+pass reports its own progress (files converted, files reduced); the other steps compare their time so far with their
+usual time (median of the last 5 in the runs' logs). Not drawn into a file, a pipe or cron, nor with `DAQYY_NO_BARS=1`.
+A script killed with `kill -9` may leave the terminal scrolling in its top part: type `reset`.
 
 With `--add <folder>` (a path, or a name in `combined/`) the folder keeps its name: its `runs.txt` lists the runs it
 holds, the runs given join them (a run left out does not), and steps 4-8 are made again for all of them from the

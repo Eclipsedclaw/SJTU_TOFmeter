@@ -30,6 +30,8 @@
 # Plots the code no longer makes (2026-12-11, see RETIRED) are removed before the step that made them, so a run
 # done again holds only what the current code makes.
 # Python: /usr/bin/python3 (or $PYTHON), one thread per step.
+# On a terminal, two bars stay at its bottom (scripts/progress_bars.sh): the step in progress and the whole run (step
+# 0 counts its files; the other steps compare their time with their usual time in the runs' logs). DAQYY_NO_BARS=1: none.
 
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"          # started with sh (dash): go on in bash
 set -u
@@ -44,6 +46,8 @@ WHAT=("from the .dat files: TOF channels into root/, L0, LYSO, Lu-176 histograms
       "LYSO spectrum of the stop candidates (seconds)" "tracks, angles, 1/beta, event pages (~2 min)")
 SUMMARY=("" L0/l0_summary.txt L1/l1_summary.txt LYSO/pqrs/summary.txt L2/muonic/muonic_summary.txt
          L3/muonic_xray/muonic_xray_summary.txt L2/muons/muons_summary.txt)
+USUAL=(1800 150 160 120 60 20 150)      # a step's time (s) for the bars when the runs' logs have none yet
+. "$(dirname -- "$SELF")/progress_bars.sh"
 
 # plots no longer made (2026-12-11), per step: removed from the run's results before that step runs
 RETIRED=("" "L0/plots/event_quality.png" "L1/plots/hitmap_*.png L1/plots/position_P*.png L1/plots/tdiff_vs_ratio_P*.png" "" "" "" "L2/muons/plots/track_tdiff.png L2/muons/plots/tracks_3d.gif")
@@ -221,7 +225,12 @@ table() {
     done
 }
 
-# ---- the steps
+# ---- the steps (the bars: each step's usual time from the last runs' logs)
+HLOGS=(); while IFS= read -r f; do HLOGS+=("$f"); done < <(ls -1 "$(dirname -- "$RUN")"/run*/single_run_analysis.log 2>/dev/null | tail -n 8)
+declare -a E; RTOTAL=0 RDONE=0
+for s in $(steps); do E[$s]=$(pb_expect "${USUAL[$s]}" "${SHORT[$s]}" "${HLOGS[@]}"); RTOTAL=$(( RTOTAL + E[s] )); done
+pb_begin "$LOGDIR/.progress_bars.$$" 2 full
+trap 'pb_end' EXIT
 for s in $(steps); do
     cmd_of "$s"
     if [ "$s" -eq 4 ] && ! res LYSO/pqrs/lyso_events.root >/dev/null; then
@@ -242,12 +251,15 @@ for s in $(steps); do
     log "step $s ${SHORT[$s]} start ($memtxt)"
     retire "$s"
     CUR=$s; t=$(date +%s)
-    (cd "$DAQ" && exec "${CMD[@]}") 9>&-
+    pf=""; [ "$PB_ON" = 1 ] && [ "$s" -eq 0 ] && pf=$PB_DIR/step0      # the direct pass reports its files there
+    pb_slot 1 "$NAME" "$s" "${SHORT[$s]}" "${E[$s]}" "$RDONE" "$RTOTAL" "${pf:--}"
+    (cd "$DAQ" && export DAQYY_PROGRESS_FILE="$pf" && exec "${CMD[@]}") 9>&-
     rc=$?
     CUR=""; TIME[$s]=$(hms $(( $(date +%s) - t )))
+    RDONE=$(( RDONE + E[s] ))
     if [ "$rc" -ne 0 ]; then
         STATUS[$s]="FAILED ($rc)"; log "step $s ${SHORT[$s]} FAILED, exit code $rc, after ${TIME[$s]}"
-        table
+        pb_end; table
         echo "Step $s (${SHORT[$s]}) failed with exit code $rc: its messages are above. When it is fixed, go on with:" >&2
         echo "  sh $SELF $RUN --from $(from_of "$s") --to $TO" >&2
         exit "$rc"
@@ -257,7 +269,7 @@ for s in $(steps); do
 done
 
 # ---- the end: what ran, the main numbers, where to look
-table
+pb_end; table
 log "done: steps $FROM-$TO in $(hms $(( $(date +%s) - T0 )))"
 first_line() { local f; f=$(res "$1") || return 0; grep -m1 -E -- "$2" "$f" | sed -E 's/^ +//; s/ {2,}/ /g' | cut -c1-150; }
 last_word() { local f; f=$(res "$1") || return 0; grep -m1 -- "$2" "$f" | awk '{ print $NF }'; }

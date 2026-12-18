@@ -129,6 +129,8 @@ DetectorConstruction::DetectorConstruction()
       fStepLimit(nullptr),
       fCheckOverlaps(true),
       fBuildStations(true),
+      fBarPitch(4.0 * cm),      // the bars edge to edge (the lab's paddles: 4.2 cm, 2 mm gaps; /tof/det/barPitch)
+      fBottomAlongY(false),     // the bottom bars along x (the lab since 2026-12-09: along y; /tof/det/bottomAlongY)
       fBuildFrame(true),
       fBuildStack(true),
       fBuildAbsorber(true),
@@ -711,10 +713,20 @@ struct ScintStation {
 std::vector<ScintStation> scintStations = {
     {0, true,  0, "Al1"},  // Al1: bars long along X
     {1, false, 1, "Al2"},  // Al2: bars long along Y
-    {3, true,  2, "Al4"}   // Al4: bars long along X, perpendicular to Al2
+    {3, !fBottomAlongY, 2, "Al4"}   // Al4: bars long along X, perpendicular to Al2 (/tof/det/bottomAlongY: along Y)
 };
 
-const G4double stationWidth = nBarsPerStation * scintWidth;
+// the bars' centres fBarPitch apart (default 4 cm: edge to edge; more leaves gaps between them)
+if (fBarPitch < scintWidth) {
+    G4ExceptionDescription msg;
+    msg << "/tof/det/barPitch " << fBarPitch / cm << " cm is less than the bars' width (" << scintWidth / cm << " cm)";
+    G4Exception("DetectorConstruction::Construct", "BarPitch", FatalErrorInArgument, msg);
+}
+const G4double stationWidth = (nBarsPerStation - 1) * fBarPitch + scintWidth;
+G4cout << "\nTOF stations: " << nBarsPerStation << " bars of " << scintLong / cm << " x " << scintWidth / cm << " x "
+       << scintThickness / cm << " cm on a " << fBarPitch / cm << " cm pitch ("
+       << (fBarPitch - scintWidth) / mm << " mm gaps); top along x, middle along y, bottom along "
+       << (fBottomAlongY ? "y" : "x") << G4endl;
 
 for (const auto& station : scintStations) {
     const G4double zScint = scintillatorCenterZ(alPositions[station.alIndex]);
@@ -726,9 +738,9 @@ for (const auto& station : scintStations) {
     logic_Station->SetVisAttributes(G4VisAttributes::GetInvisible());
 
     for (G4int ibar = 0; ibar < nBarsPerStation; ++ibar) {
-        // -16, -12, ..., +16 cm
+        // -4, ..., +4 pitches (-16, -12, ..., +16 cm at the default 4 cm)
         const G4double transverse =
-            (-16.0 + 4.0 * static_cast<G4double>(ibar)) * cm;
+            (static_cast<G4double>(ibar) - 0.5 * (nBarsPerStation - 1)) * fBarPitch;
 
         G4ThreeVector pos;
         G4LogicalVolume* scintLV = nullptr;
@@ -1252,6 +1264,12 @@ void DetectorConstruction::DefineCommands()
     det->DeclareProperty("worldMaterial", fWorldMaterialName, "World material (G4_AIR or G4_Galactic, ...)");
     det->DeclarePropertyWithUnit("worldSize", "cm", fWorldSize, "Full world size x y z");
     det->DeclareProperty("stations", fBuildStations, "Build the three 9-bar plastic stations");
+    det->DeclarePropertyWithUnit("barPitch", "cm", fBarPitch,
+        "Centre-to-centre distance of the 9 bars of every station (default 4 cm: edge to edge; the lab's paddles "
+        "4.2 cm, 2 mm gaps)");
+    det->DeclareProperty("bottomAlongY", fBottomAlongY,
+        "The bottom station's bars long along y, as the middle station's (the lab since 2026-12-09); default false: "
+        "along x");
     det->DeclareProperty("frame", fBuildFrame, "Build the Al plates, the steel plate and the corner beams");
     det->DeclareProperty("stack", fBuildStack, "Build the Si/YSO stack");
     det->DeclareProperty("absorber", fBuildAbsorber, "Build the lead layer on top (90x90 cm, out to the lead walls)");

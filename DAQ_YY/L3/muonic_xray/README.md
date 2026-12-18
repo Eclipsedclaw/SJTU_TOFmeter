@@ -85,6 +85,7 @@ python3 scripts/pqrs_area.py 102-107                          # LYSO events and 
 python3 L2/muonic/muonic_select.py --multi 102-107            # stop selection, LYSO matching
 python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # -> combined/run00102-00107/L3/muonic_xray
 python3 L3/muonic_xray/muonic_xray.py --multi 102-107 --scale muon   # the spectra on the muon-peak scale instead
+python3 L3/muonic_xray/muonic_xray.py --multi 102-107 --sim /data/data/jiancheng/SJTU_TOFmeter-work/output/lyso/analysis/al_60d_newskim   # another simulation (or --sim none)
 ```
 
 One run from its raw data through every step (L0, L1, LYSO, L2 muonic, this L3, then L2 muons), one after the other:
@@ -111,6 +112,23 @@ range and the muon peak in one view),
 `stop_crystals` (since 0.10.0: the 20 × 20 panel with the number of the candidates' four-corner prompt events in
 each crystal, rows down and columns across as on the flood map; blank: no spot in the setup's ID map; the events
 outside every crystal cell or without four clean corners are counted in the note).
+**The simulation on `stop_spectrum_xray` (0.13.0, 2026-12-18).** In orange, what the TOFmeter simulation of the
+lab setup expects in the same plot: `output/lyso/analysis/al_lab` of the work folder (`SIM_DEFAULT`; the Condor run
+`--detector lyso --lab`: the block and the panel where they are, the paddles on a 4.2 cm pitch with the bottom ones
+along y; nothing is drawn until that folder holds its skims, `--sim DIR` takes another, `--sim none` none). Its
+skims go through the same selection, one row per event: the TOF trigger, one group of neighbouring bars in the top
+and in the middle layer (one particle), the line through their points into the block and onto the bottom layer
+inside its outer edges, no bottom hit (−5 to +50 ns of the middle TOF), the LYSO energy within half the prompt window
+of the middle TOF with every pixel added (as the four corners) and smeared on to the data's resolution (L3
+lyso_energy's σ/E at 662 keV); its own Lu-176 is left out (the chance expectation stands for it). Each band (muons
+below and above 1 GeV) is scaled to the runs' TOF data (every run's first to last kept track) × the LYSO's live
+share. Dashed: its events with a muonic X-ray of the block. Its panel is ideal: every event above 20 keV is
+recorded with all its pixels, so compare its shape with the blue line; the real panel needs a corner above its
+trigger threshold and misses many low-energy events. A preview with the earlier geometry (al_60d skimmed again with
+the bar groups, `al_60d_newskim`, on runs 102–216, 2.02 days × 14.0 %): 155.5 events expected at 20–500 keV (11.5 of
+them with an Al X-ray of the block) against 27 measured; above ~300 keV the two agree within a factor 2, below
+200 keV the simulation is 5–10 times higher (the trigger threshold).
+
 Dropped in 0.10.0 (the user, 2026-12-16; old files are deleted when the script runs): `lyso_sum_spectrum_full`
 (= `LYSO/pqrs/sum_spectrum_full` in keV), `stop_spectrum_missing_corners` and `stop_spectrum_all` (the black lines
 of `stop_spectrum_xray` and `stop_spectrum_logx`; why events lack corners is listed in the summary).
@@ -129,7 +147,8 @@ X-ray events are chosen by hand: [`corner_select.py`](corner_select.py) draws te
 block (L2 muonic's set 2: accepted tracks within the block's area + 10 cm, with a prompt LYSO event) in pairs and
 alone, `corner/plots/corner`: the track at the block, the zenith angle, the top- and middle-layer signals (× the
 paddle's muon peak), 1/β, the LYSO energy, LYSO time − track time, the bottom-layer hits, the delayed LYSO event and
-four clean corners, with the al_60d simulation's signal (its events with a muonic X-ray of the target) in orange. It
+four clean corners, with the simulation's signal (its events with a muonic X-ray of the target; the lab setup's
+run al_lab when it is there, else al_60d) in orange. It
 applies the cuts of [`setups/<setup>_muonic.cuts`](../../setups/README.md#muonic-x-ray-cuts) (written with every cut
 open; edit it) and makes `corner/plots/cutflow` (tracks left after each cut, with the Al X-ray events expected from
 the simulation and the chance LYSO events expected), `spectrum_before` and `spectrum_after` (20–500 keV, the Al lines

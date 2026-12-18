@@ -50,6 +50,8 @@ target=$(cat "$dir"/slow/log/job*.mac "$dir"/fast/log/job*.mac 2> /dev/null | se
 target=${target:-G4_Al}
 detector=czt   # or lyso (submit --detector lyso): the main macro its job macros execute
 cat "$dir"/slow/log/job*.mac "$dir"/fast/log/job*.mac 2> /dev/null | grep -qx "/control/execute macro/muonic_xray_lyso.mac" && detector=lyso
+lab=   # submit --lab: the lab setup's geometry (the target's centre at 35.5 cm, the panel 2 cm below it)
+cat "$dir"/slow/log/job*.mac "$dir"/fast/log/job*.mac 2> /dev/null | grep -qx "/control/alias tgtZ 35.5" && lab=" --lab"
 # the CZT with fluorescence (submit --fluo): its job macros' pre-initialisation line
 cat "$dir"/slow/log/job*.mac "$dir"/fast/log/job*.mac 2> /dev/null | grep -qx "# preinit macro/preinit_fluo.mac" && detector="czt with fluorescence"
 
@@ -75,7 +77,7 @@ if [ -n "$latest" ]; then
     muonsused=$(sed -n 's/.* processes of \([0-9]*\) muons.*/\1/p' "$latest" | head -n 1)
     tgtopt=
     [ "$target" != G4_Al ] && tgtopt=" --target $target"
-    [ "$detector" = lyso ] && tgtopt=" --detector lyso$tgtopt"
+    [ "$detector" = lyso ] && tgtopt=" --detector lyso$lab$tgtopt"
     [ "$detector" = "czt with fluorescence" ] && tgtopt=" --fluo$tgtopt"
     resub="sh condor/muonic_xray_czt_submit.sh$tgtopt --dir $dir${muonsused:+ --muons $muonsused}${setupused:+ --setup $setupused}${osused:+ --os-major $osused}"
   fi
@@ -115,7 +117,7 @@ errors='EEEE|FatalException|\*\*\* Break \*\*\*|[Ss]egmentation (violation|fault
   printf '%s\n' "$queue" | awk 'NF >= 3 { r = ""; for (i = 4; i <= NF; ++i) r = r (i > 4 ? " " : "") $i
                                           printf "Q\t%s\t%s\t%s\t%s\n", $1, $2, $3, r }'
   printf '%s\n' "$factories" | awk 'NF { printf "A\t%s\n", $1 }'
-} | awk -F '\t' -v dir="$dir" -v name="$name" -v target="$target" -v detector="$detector" -v qok="$qok" -v all="$all" -v resub="$resub" \
+} | awk -F '\t' -v dir="$dir" -v name="$name" -v target="$target" -v detector="$detector${lab:+ (lab setup)}" -v qok="$qok" -v all="$all" -v resub="$resub" \
         -v date="$(date '+%F %T')" '
   function add(s, t) { return s == "" ? t : s "; " t }
   function bar(f, w,   i, n, s) { n = int(f * w + 0.5); s = ""; for (i = 0; i < w; ++i) s = s (i < n ? "#" : "."); return s }

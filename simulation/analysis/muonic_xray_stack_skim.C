@@ -26,6 +26,10 @@
 // its earliest hit bar with tofFwhmT (FWHM, 300 ps); both ends of every bar read out, so a station gives a point: across
 // the bars the centre of its largest bar (4 cm pitch), along it the energy-weighted point with sigma vEff x sigma_t (the
 // mean time of the two ends has sigma_t, half their difference times vEff the position; vEff 15 cm/ns by default).
+// The stations' bar pitch and the bottom bars' direction come from each process's log (its last "TOF stations:" line
+// before the run, DetectorConstruction.cc since 2026-12-18: e.g. the lab's 4.2 cm pitch, bottom along y, condor
+// --lab); without that line the earlier stations (4 cm, bottom along x). nGrpTop, nGrpMid, nGrpBot: groups of
+// neighbouring bars above 0.2 MeV (measured) in each station, 1 = one particle (the lab data's track selection).
 // trig: the top and the middle station hit within 20 ns, the trigger. With it the track, the straight line through
 // the two points, with its length between the planes, the speed beta = length / (c x time of flight) and the kinetic
 // energy of a muon of that speed (tkin), and the point where the track crosses z = targetZ (the target's centre plane,
@@ -65,7 +69,28 @@ int VolumeCode(const std::string& v)
 // 4 cm wide with their centres at -16 ... +16 cm across them, the middle ones along y and the others along x
 const double kStationZ[3] = {70.1, 40.1, 2.6};
 const double kBarHalfLength = 20.;
-double BarCentre(int bar) { return -16. + 4. * bar; }
+double BarCentre(int bar, double pitch) { return (bar - 4) * pitch; }   // -16 ... +16 cm at the default 4 cm pitch
+// the TOF stations as a process's log prints them, its last "TOF stations: 9 bars of 40 x 4 x 0.6 cm on a 4.2 cm pitch
+// (2 mm gaps); top along x, middle along y, bottom along y" before the run (2026-12-18); false, 4 cm and the bottom
+// along x (the stations of every earlier run) without one
+bool StationGeometry(const char* dir, int k, double& pitch, bool& bottomAlongY)
+{
+  pitch = 4.;
+  bottomAlongY = false;
+  std::ifstream log(Form("%s/log/job%d.log", dir, k));
+  std::string line;
+  bool found = false;
+  while (std::getline(log, line)) {
+    if (line.rfind("/run/beamOn", 0) == 0) break;
+    const auto at = line.find("TOF stations: ");
+    const auto on = at == std::string::npos ? at : line.find(" cm on a ", at);
+    if (on == std::string::npos) continue;
+    pitch = std::atof(line.c_str() + on + 9);
+    bottomAlongY = line.find("bottom along y", at) != std::string::npos;
+    found = true;
+  }
+  return found;
+}
 const double kMuonMass = 105.6584;   // MeV
 const double kLightSpeed = 29.9792458;   // cm/ns
 // the Geant4 version a process ran with: the banner of its log ("Geant4 version Name: geant4-11-02-patch-02 [MT] ...")
@@ -127,7 +152,7 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   auto info = new TTree("info", "exposure of the skimmed processes");
   int proc, event, n, layers, topLayer, src, pdg, endVol, endProc, tofTop, tofMid, barTop, barMid;
   float e, etrue, emax, rmax, t, tTop, tMid, eTop, eMid, botFirst, ekin, endT, endX, endY, endZ, pbKe;
-  int pix, npix, trig, primSt, barBotM;
+  int pix, npix, trig, primSt, barBotM, nGrpTop, nGrpMid, nGrpBot;
   float eOther, tTopM, tMidM, eTopM, eMidM, xTop, yTop, xMid, yMid, tof, pathL, beta, tkin, xTgt, yTgt, slopeX, slopeY,
       botM, xBot, yBot, keTop;
   cand->Branch("proc", &proc); cand->Branch("event", &event);
@@ -155,6 +180,8 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   cand->Branch("botM", &botM);         // time of the earliest bottom-TOF hit (ns), -1 if none
   cand->Branch("barBotM", &barBotM);   // the bottom station's largest bar (0-8), -1 if none
   cand->Branch("xBot", &xBot); cand->Branch("yBot", &yBot);       // and its point (cm)
+  cand->Branch("nGrpTop", &nGrpTop); cand->Branch("nGrpMid", &nGrpMid); cand->Branch("nGrpBot", &nGrpBot);   // groups of
+                                       // neighbouring bars above 0.2 MeV (measured) per station: 1 = one particle
   cand->Branch("tof", &tof);           // top-to-middle time of flight (ns), -1 without a trigger
   cand->Branch("pathL", &pathL);       // track length between the top and middle planes (cm)
   cand->Branch("beta", &beta);         // pathL / (c x tof)
@@ -172,6 +199,8 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   long long muons = 0;
   int files = 0;
   int pixelsPerSide = 0;   // of the pixel panel, from the first process's log
+  double barPitch = 4.;    // the TOF stations, from the processes' logs (all the same)
+  bool bottomAlongY = false, stationsFromLog = false;
   std::map<std::string, std::vector<int>> versions;   // the processes of every Geant4 version
   info->Branch("live_time", &liveTime); info->Branch("muons", &muons); info->Branch("files", &files);
 
@@ -193,6 +222,16 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
     ++files;
     versions[Geant4Version(dir, k)].push_back(k);
     if (pixelsPerSide == 0) pixelsPerSide = PanelPixelsPerSide(dir, k);   // the panel's size, from its log (2026-11-04)
+    double pitchK = 4.;
+    bool bottomK = false;
+    const bool logged = StationGeometry(dir, k, pitchK, bottomK);
+    if (files == 1) {
+      barPitch = pitchK; bottomAlongY = bottomK; stationsFromLog = logged;
+    } else if (std::abs(pitchK - barPitch) > 1e-6 || bottomK != bottomAlongY) {
+      printf("ERROR: process %d has TOF bars on a %g cm pitch with the bottom ones along %s, the first process %g cm along %s:"
+             " skim one geometry at a time\n", k, pitchK, bottomK ? "y" : "x", barPitch, bottomAlongY ? "y" : "x");
+      gSystem->Exit(1);
+    }
     int eventID = 0, primary = 0, primStations = 0;
     double kin = 0., tEnd = 0., xEnd = 0., yEnd = 0., zEnd = 0., keEnd = 0., kePb = -1., keTopBar = -1.;
     char vol[128] = "", process[128] = "";
@@ -237,20 +276,30 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
       bool sHit[3] = {false, false, false};
       double sT[3] = {1e9, 1e9, 1e9}, sE[3] = {0., 0., 0.}, sAlong[3] = {0., 0., 0.}, px[3] = {0., 0., 0.}, py[3] = {0., 0., 0.};
       int sBar[3] = {-1, -1, -1};
+      std::vector<int> barsHit[3];
+      auto alongY = [&](int st) { return st == 1 || (st == 2 && bottomAlongY); };   // the bars long along y
       for (std::size_t b = 0; b < be->size(); ++b) {
         const int st = (*barSt)[b];
         const double measured = (*be)[b] * (1. + tofSigmaE * tofRandom.Gaus());
         if (st < 0 || st > 2 || measured <= 0.2) continue;
         sHit[st] = true;
+        barsHit[st].push_back((*barId)[b]);
         sT[st] = std::min(sT[st], (*bt)[b]);
-        if (measured > sE[st]) { sE[st] = measured; sBar[st] = (*barId)[b]; sAlong[st] = st == 1 ? (*by)[b] : (*bx)[b]; }
+        if (measured > sE[st]) { sE[st] = measured; sBar[st] = (*barId)[b]; sAlong[st] = alongY(st) ? (*by)[b] : (*bx)[b]; }
       }
+      int groups[3] = {0, 0, 0};       // runs of neighbouring bar numbers
+      for (int st = 0; st < 3; ++st) {
+        std::sort(barsHit[st].begin(), barsHit[st].end());
+        for (std::size_t i = 0; i < barsHit[st].size(); ++i)
+          if (i == 0 || barsHit[st][i] > barsHit[st][i - 1] + 1) ++groups[st];
+      }
+      nGrpTop = groups[0]; nGrpMid = groups[1]; nGrpBot = groups[2];
       for (int st = 0; st < 3; ++st) {
         if (!sHit[st]) continue;
         sT[st] += tofSigmaT * tofRandom.Gaus();
         const double along = std::max(-kBarHalfLength, std::min(kBarHalfLength, sAlong[st] + tofSigmaX * tofRandom.Gaus()));
-        px[st] = st == 1 ? BarCentre(sBar[st]) : along;
-        py[st] = st == 1 ? along : BarCentre(sBar[st]);
+        px[st] = alongY(st) ? BarCentre(sBar[st], barPitch) : along;
+        py[st] = alongY(st) ? along : BarCentre(sBar[st], barPitch);
       }
       trig = sHit[0] && sHit[1] && std::abs(sT[1] - sT[0]) < 20.;
       tTopM = sHit[0] ? sT[0] : -1.; tMidM = sHit[1] ? sT[1] : -1.; botM = sHit[2] ? sT[2] : -1.;
@@ -338,8 +387,11 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   c << "TOF timing: a station's time that of its earliest hit bar, sigma " << tofSigmaT << " ns (FWHM " << 1000. * tofFwhmT
     << " ps); time of flight top to middle sigma " << std::sqrt(2.) * tofSigmaT << " ns\n";
   c << "TOF points: both bar ends read out; along the bar sigma vEff x sigma_t = " << tofSigmaX << " cm (vEff " << vEff
-    << " cm/ns); across the bars the centre of the station's largest bar (4 cm pitch); planes at z = " << kStationZ[0] << ", "
-    << kStationZ[1] << ", " << kStationZ[2] << " cm; the bottom station's bar and point in barBotM, xBot, yBot\n";
+    << " cm/ns); across the bars the centre of the station's largest bar (" << barPitch << " cm pitch, the bottom bars along "
+    << (bottomAlongY ? "y" : "x") << (stationsFromLog ? ", from the logs' TOF stations line" : ", the earlier stations: no TOF"
+    " stations line in the logs") << "); planes at z = " << kStationZ[0] << ", " << kStationZ[1] << ", " << kStationZ[2]
+    << " cm; the bottom station's bar and point in barBotM, xBot, yBot; nGrpTop, nGrpMid, nGrpBot: groups of neighbouring"
+       " bars above 0.2 MeV per station\n";
   c << "trigger (trig): the top and the middle station hit within 20 ns; track: the straight line through their points; "
        "beta = its length / (c x time of flight); tkin: kinetic energy of a muon (" << kMuonMass << " MeV) of that speed, "
        "1e5 if beta >= 1; xTgt, yTgt: the track at z = " << targetZ << " cm\n";
@@ -357,6 +409,8 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   TParameter<double>("vEff", vEff, 'f').Write();
   TParameter<double>("targetZ", targetZ, 'f').Write();
   TParameter<double>("pixelPitch", pixelPitch, 'f').Write();
+  TParameter<double>("barPitch", barPitch, 'f').Write();
+  TParameter<double>("bottomAlongY", bottomAlongY ? 1. : 0., 'f').Write();
   if (pixelsPerSide > 0) TParameter<double>("pixelsPerSide", pixelsPerSide, 'f').Write();   // pixel panels (czt_*)
   output.Write();
   printf("%s", c.str().c_str());

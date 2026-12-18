@@ -33,14 +33,15 @@ analysis/cuts/*.cuts. A cut keeps lo <= value <= hi; a track without a value (no
 A missing file is written with every cut open (no cuts), to edit; the cut flow takes the cuts in the file's order.
 Edit it, then run this script again (half a minute), or the combine (its step 7 runs muonic_xray and this).
 
-The simulation (orange; --sim FILE, '--sim none' leaves it out): the TOFmeter skim of 60 days of cosmic muons on the
-4 cm Al target over the LYSO panel (output/lyso/analysis/al_60d), its events with a muonic X-ray of the target
+The simulation (orange; --sim FILE, '--sim none' leaves it out): the TOFmeter skim of cosmic muons on the Al target
+over the LYSO panel, the lab setup's run (output/lyso/analysis/al_lab, muonic_xray.SIM_DEFAULT, since 2026-12-18)
+when it is there, else the 60 days with the 4 cm target 1 cm lower (al_60d); its events with a muonic X-ray of the target
 (src bit 1) in a pixel within -5..+30 ns of the middle TOF, with the TOF trigger (top and middle), one per event.
 Its top and middle energies are divided by the simulation's own muon peak of that layer (the most probable energy of
 its triggered events with a bottom hit), so both read 'x the layer's muon peak'; its energy is the entry plus the
 other pixels' energy (the panel's four corners add up every crystal). Its detector is not this one (each LYSO pixel
-read out alone, its LYSO always recording, TOF stations of bars on a 4 cm pitch with 300 ps FWHM, a bottom hit 0
-or 1): a guide, not a prediction.
+read out alone, its LYSO always recording, TOF stations of bars on a 4 cm pitch (4.2 cm in al_lab) with 300 ps
+FWHM, a bottom hit 0 or 1): a guide, not a prediction.
 
 Can the Al lines show? The summary, the corner plot's text and the cut flow give two rough numbers (a factor 2):
   Al X-ray events expected: the simulation's signal events a day x the TOF data's days (every run's first to last
@@ -96,11 +97,13 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 sys.path.insert(0, HERE)
 import muonic_xray as mx  # noqa: E402  (the L2 file, the keV scale, the spectra)
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 OUT_DIR = "corner"                     # in L3/muonic_xray: this script's results
 CUTS_SUFFIX = "_muonic.cuts"           # setups/<setup>_muonic.cuts: the cuts, chosen by hand
 AREA_MARGIN_CM = 10.0                  # set 2: the block's area + 10 cm (L2 muonic's TOP_VIEW_MARGIN_CM)
-SIM_DEFAULT = "/data/data/jiancheng/SJTU_TOFmeter-work/output/lyso/analysis/al_60d/xray_skim_slow.root"
+SIM_RUNS = (os.path.join(mx.SIM_DEFAULT, "xray_skim_slow.root"),          # the lab setup's run (2026-12-18),
+            os.path.join(mx.SIM_ROOT, "al_60d", "xray_skim_slow.root"))   # else the 60-day run of 2026-11-06
+SIM_DEFAULT = next((p for p in SIM_RUNS if os.path.isfile(p)), SIM_RUNS[-1])
 SIM_WINDOW_NS = (-5.0, 30.0)           # the simulation's entries: in time with its middle TOF (as its corner plot)
 SIM_BOTTOM_NS = (-5.0, 50.0)           # its bottom hit: this long around its middle TOF
 SIM_PEAK_MEV = (0.3, 10.0)             # where its layers' muon peaks are looked for
@@ -627,7 +630,7 @@ def corner_text(fig, ax, text, n_pass, n, sim_n, any_cut):
         labels.append(f"tracks that fail a cut: {n - n_pass:,}")
     if sim_n:
         handles.append(Line2D([], [], color=SIM_COLOR, lw=1.4))
-        labels.append(f"simulation al_60d: {sim_n:,} events with a muonic X-ray of the Al target (scaled to the "
+        labels.append(f"simulation: {sim_n:,} events with a muonic X-ray of the Al target (scaled to the "
                       "tracks; contours: 50 % solid, 90 % dashed)")
     handles.append(Patch(fc=SHADE_COLOR, alpha=0.4, ec="none"))
     labels.append("rejected by a cut (dashed: the cuts)" if any_cut else "rejected by a cut (none set yet)")
@@ -794,8 +797,9 @@ def run(path, out, T=None, info=None, E=None, cuts_file=None, sim=SIM_DEFAULT):
              "a cut on that variable); integers and 'none' are spread across their bin to be seen."]
     if S_v is not None:
         pk = S_notes["peaks"]
-        lines.append(f"Simulation (orange): {S_notes['events']:,} events in {S_notes['days']:.1f} days of the al_60d "
-                     "skim (4 cm Al target over the LYSO panel, cosmic muons) with a muonic X-ray of the target "
+        lines.append(f"Simulation (orange): {S_notes['events']:,} events in {S_notes['days']:.1f} days of the "
+                     f"{os.path.basename(os.path.dirname(S_notes['path']))} skim (the Al target over the LYSO panel, "
+                     "cosmic muons) with a muonic X-ray of the target "
                      "within −5..+30 ns of the middle TOF; its top and middle energies / its own muon peaks "
                      f"({pk['top'][0]:.3f} and {pk['middle'][0]:.3f} MeV), its energy = all its pixels summed, track "
                      "at the target's centre plane, bottom hit 0 or 1. Another detector (pixels read out alone, "
@@ -956,7 +960,7 @@ def main():
     ap.add_argument("--out", default=None, help="Output folder (default: L3/muonic_xray/corner beside the L2 results)")
     ap.add_argument("--cuts", default=None, help="The cuts file (default: setups/<setup>_muonic.cuts)")
     ap.add_argument("--sim", default=SIM_DEFAULT, help="The simulation's skim for the overlay, or 'none' "
-                    "(default: the al_60d skim)")
+                    f"(default: {SIM_DEFAULT})")
     args = ap.parse_args()
     given_out, args.out = args.out, None
     path, mx_out = mx.locate(args)            # the L2 file and muonic_xray's folder

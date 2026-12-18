@@ -151,6 +151,8 @@ private:
 
     // Parts of the original setup that can be switched off (/tof/det/...)
     G4bool fBuildStations;
+    G4double fBarPitch;             // centre-to-centre distance of a station's 9 bars (/tof/det/barPitch)
+    G4bool fBottomAlongY;           // the bottom station's bars long along y, as the middle's (/tof/det/bottomAlongY)
     G4bool fBuildFrame;
     G4bool fBuildStack;
     G4bool fBuildAbsorber;

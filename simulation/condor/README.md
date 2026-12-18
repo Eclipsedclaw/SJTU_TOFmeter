@@ -176,6 +176,32 @@ about 10-11 MB (5 x 10^6 muons; the CZT's 1.6-2.4 MB), so 60 days take about 24 
   affected. After a rebuild, a LYSO job's `.out` must read `with geant4-11-02-patch-01` or later; jobs of an older
   build go into a folder of their own (the submit script skips every process that has a `.done` marker).
 
+### The lab setup (`--lab`, 2026-12-18)
+
+`--detector lyso --lab` runs the same jobs in the geometry of the lab (DAQ_YY `setups/three_layer_2026-12-10.toml`,
+`macro/geom_al_block_lyso.mac`): the 20 x 20 x 4 cm Al target right under the Al plate of the middle TOF (centre
+tgtZ 35.5 cm, z 33.5-37.5) and the LYSO panel 2 cm below it (pixels' centre cztZ 31.332 cm, z 31.182-31.482); without
+`--lab` the target sits 1 cm lower (34.5 cm) and the panel touches it. Folder `output/muonic_xray_lyso_lab`, batch
+`tof_muonic_xray_lyso_lab`, seeds slow 15000000 + k and fast 15100000 + k (Al). The TOF paddles as in the lab too:
+the job macros set `/tof/det/barPitch 4.2 cm` (2 mm gaps between the paddles of all three layers) and
+`/tof/det/bottomAlongY true` (the bottom paddles along y, as the middle ones); the log's last `TOF stations:` line
+shows them, and `analysis/muonic_xray_stack_skim.C` reads it. These two commands are new (2026-12-18): build
+TOFmeter again first (`git pull` in the repository, then `cmake` and `make` in the build directory); the submit
+script refuses `--lab` with an older TOFmeter. The user's choice for the comparison with the lab data (2026-12-18):
+60 days of the slow band and 20 of the fast band (its background, scaled by 3 in the analysis), ~790 core-hours:
+
+```sh
+sh condor/muonic_xray_czt_submit.sh --test --detector lyso --lab --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7
+sh condor/muonic_xray_czt_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/muonic_xray_lyso_lab_condor_test
+sh condor/muonic_xray_czt_submit.sh --detector lyso --lab --storage /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work --setup ~/tof_setup_c7.sh --os-major 7 --max 60 slow 1 499 fast 1 568
+sh condor/muonic_xray_czt_check.sh /lustre/neutrino/zengjiancheng/SJTU_TOFmeter-work/output/muonic_xray_lyso_lab
+```
+
+Local test (shared server, Geant4 11.2.2, 2026-12-18): a slow and a fast job of 2 x 10^5 muons ran in 218 and 155 s;
+the log shows the target at (0,0,35.5) cm, the panel's pixels at z 31.182-31.482 cm and "TOF stations: 9 bars of
+40 x 4 x 0.6 cm on a 4.2 cm pitch (2 mm gaps); top along x, middle along y, bottom along y", all overlap checks OK.
+The rebuilt TOFmeter without the two commands gave the same events as before (a 2 x 10^4-muon job, every branch).
+
 ## The CZT run with fluorescence (`--fluo`)
 
 The CZT runs so far had fluorescence off (QGSP_BERT's default): no Cd/Te K X-rays, so no escape peaks (23.2 and 27.5 keV

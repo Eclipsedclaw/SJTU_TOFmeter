@@ -47,7 +47,7 @@ sh scripts/combine_run_analysis.sh 109-118          # --from N --to N, --force, 
 sh scripts/combine_run_analysis.sh 102-107 109-118  # runs that are not continuous: several words ...
 sh scripts/combine_run_analysis.sh 102,105,109-111  # ... or one comma list (no spaces); folder runAAAAA-BBBBB_<n>runs
 sh scripts/combine_run_analysis.sh 135-140 --add run00102-0XXXX   # add runs to a folder that keeps growing
-sh scripts/combine_run_analysis.sh 225-240 --parallel 2   # steps 0-3 of two runs at a time (up to 4)
+sh scripts/combine_run_analysis.sh 225-240 --parallel 3   # steps 0-3 of three runs at a time (up to 4)
 ```
 
 With `--parallel N` (1-4; 2026-12-18) the per-run steps 0-3 of N runs go on at the same time, each run in the
@@ -56,9 +56,13 @@ a run starts and ends, and the last lines of a run that fails). The cores are sh
 threads) and a further run starts only while the memory in use plus 3 GiB per run in progress stays below 85 %.
 Only one direct pass at a time reads its `.dat` files over the network (its convert part, the lock file
 `parallel/.read_gate`; 2026-12-18): two at once filled the 1 Gbit/s link and pushed each other's files out of the page
-cache, so each file went over the network twice. The other run does its L0, LYSO, histograms, reduction and L1
-meanwhile, so `--parallel 2` is the useful choice for new runs; steps 4-8 stay one at a time. Ctrl-C stops the runs in
-progress too.
+cache, so each file went over the network twice. The other runs do their L0, LYSO, histograms, reduction and L1
+meanwhile; steps 4-8 stay one at a time. Ctrl-C stops the runs in progress too (since `direct_run.py` 1.6.0 also the
+steps they started). Time per 30-min run (24 files, 50 GB; network tests on runs 226-234, 2026-12-19): alone ~19 min
+for the direct pass and ~2.5 min for L1; `--parallel 2` ~13 min per run; `--parallel 3` ~10 min per run, the limit of
+the 1 Gbit/s link (the `.dat` files plus the files that later steps read back: this computer's NFS keeps no file it
+has just written in memory). So `--parallel 3` is the choice for a batch of new runs (up to ~46 % of the memory in
+use with three runs), `--parallel 2` while the computer is busy.
 
 Progress bars (both scripts, on a terminal; `scripts/progress_bars.sh`): the bottom lines of the terminal stay fixed and
 show the step in progress, its run and (combine) all the runs together; `--parallel` shows one line per run. The direct
@@ -108,7 +112,8 @@ and the `lyso_energy` histograms. Last, it reduces the run by the rules of `redu
 from `root/` and the LYSO candidates (from the `.dat` only where those could miss one): each reduced file is read
 back and compared with the records taken from its `.dat`, and a checked `.dat` older than 3 days is deleted (younger
 ones stay for `purge_dat.py`). A 30-min run (22 files, 47 GB): ~29 min, of it ~12 min reading (1.1.x: 47 min, the
-files read three times); the results are bit-identical to 1.1.x (checked on run 225). The run then looks
+files read three times; since 1.6.0, 2026-12-19: ~19 min, of it ~8.5 min reading, less per run in
+`combine_run_analysis.sh --parallel`); the results are bit-identical to 1.1.x (checked on run 225). The run then looks
 like any run that `reduce_run.py` reduced. `single_run_analysis.sh` and `combine_run_analysis.sh` run it by themselves
 for a run that has `.dat` files and no ROOT files. To keep a run whole (a source run, ...), convert it first with
 `--full` (every channel, as raw2root_new; the `.dat` files stay), or switch the conversion on in the DAQ before it.

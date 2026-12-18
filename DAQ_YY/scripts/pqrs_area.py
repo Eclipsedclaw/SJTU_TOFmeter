@@ -179,7 +179,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-VERSION = "1.10.0"
+VERSION = "1.10.2"
 READOUTS = ("P", "Q", "R", "S")
 NPIX = 20                  # crystals per side (pixel = 20)
 MAP = 512                  # flood map bins per side
@@ -401,9 +401,13 @@ Long64_t read_dat(const char* path, const std::vector<int>& chans, F fn)
 }
 // The LYSO channels chans of a .dat file measured in one reading (out[j]: channel chans[j]); at most maxrec records
 // per channel (< 0: all). Returns the records measured, -1 if the file cannot be opened or read.
-Long64_t measure_dat(const char* path, const std::vector<int>& chans, const std::vector<int>& signs, Long64_t maxrec,
-                     int ref, int nb, int p0, int p1, int mode, int g0, int g1, int longrec, std::vector<Cols>& out)
+// path: a std::string made per call (1.10.1): cppyy keeps a Python str argument in a buffer of the function, and
+// two threads measuring at once (GIL released) could swap their paths
+Long64_t measure_dat(const std::string& path_s, const std::vector<int>& chans, const std::vector<int>& signs,
+                     Long64_t maxrec, int ref, int nb, int p0, int p1, int mode, int g0, int g1, int longrec,
+                     std::vector<Cols>& out)
 {
+  const char* path = path_s.c_str();
   out.assign(chans.size(), Cols());
   std::vector<Long64_t> taken(chans.size(), 0);
   std::vector<double> d;
@@ -626,7 +630,7 @@ def measure_file(dat, chans, signs, ref, nb, args):
     declare()
     mode, g0, g1 = (1, RETURN_FROM, RETURN_AFTER) if args.gate == "return" else (0, GATE_FROM, GATE_TO)
     out = ROOT.std.vector["pqrs::Cols"]()
-    if ROOT.pqrs.measure_dat(dat, ROOT.std.vector["int"]([int(c) for c in chans]),
+    if ROOT.pqrs.measure_dat(ROOT.std.string(dat), ROOT.std.vector["int"]([int(c) for c in chans]),
                              ROOT.std.vector["int"]([int(x) for x in signs]), args.max_records or -1, int(ref),
                              int(nb), PEAK_FROM, PEAK_TO, mode, g0, g1, LONG_RECORD, out) < 0:
         sys.exit(f"ERROR: cannot read {dat}")
@@ -642,7 +646,9 @@ def save_measured(path, key, got):
 
 
 def load_measured(path, key):
-    """The saved measurement if it was made with this key, else None."""
+    """The saved measurement if it was made with this key, else None. Once loaded, its pages leave the page cache
+    (1.10.2): read only this once, a run's ~4.6 GB would push out pages other steps still need (L0's root/ files, the
+    other run's measurements)."""
     try:
         with np.load(path, allow_pickle=False) as z:
             if json.loads(str(z["key"])) != key:
@@ -652,9 +658,17 @@ def load_measured(path, key):
                 if name != "key":
                     c, k = name[2:].split(".", 1)
                     got.setdefault(int(c), {})[k] = z[name]
-            return got
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
         return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return got
 
 
 def dat_of(root_path):

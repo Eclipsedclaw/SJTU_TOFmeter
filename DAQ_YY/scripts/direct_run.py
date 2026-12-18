@@ -17,6 +17,10 @@ from the .dat files with the same results:
              1.4.0: the next .dat file is read ahead into the page cache in two parallel streams (one NFS stream
              gets ~66 MB/s of the 1 Gbit/s link, two fill it) while the current one is converted and the one before
              measured, so a file takes ~20 s instead of ~45 s.
+             1.6.0: the C++ is compiled before the read gate of combine --parallel (22 s, ~1 min under load, while
+             the read-ahead threads stall: now during another run's reading), the gate is let go once every file is
+             read (the last files' second reading is from the page cache), and pass B makes the candidates beside
+             the measuring (with 3 or more threads per run: DAQYY_PQRS_THREADS).
   2 L0       L0/run_l0.py <run> --keep-work (it counts the LYSO records from direct_run.json, as from full files)
   3 LYSO     scripts/pqrs_area.py <run> (it takes step 1's measurements; a .dat file without one: read there)
              1.5.0: steps 2 and 3 run at the same time (other files, other outputs); their messages come each whole
@@ -49,9 +53,11 @@ Several runs go one after the other (a run that fails is reported, the next one 
 Memory: as the steps (L0 ~1.2 GiB and LYSO ~2.2 GiB at the same time); this script ~1.1 GiB, and the page cache
 holds up to 3 .dat files (read ahead only while 3 fit into the memory available). Time for a 30-min run (22 files,
 47 GB), 1.2.0: ~29 min: step 1 ~12 min (each file read once over the 1 Gbit/s NFS link, ~32 s per 2 GB file; 1.1.x
-read them three times: 47 min in all), L0 ~8 min, LYSO ~5 min, histograms ~1 min, reduction ~3 min. Since 1.5.0
-(with L0's C++ reader and the ZSTD lyso_events.root): step 1 ~8 min, steps 2 + 3 ~4 min, steps 4 + 5 ~3 min.
-Threads: step 1 two (+ two reading ahead, waiting on the network); steps 2 + 3: L0 one + pqrs_area.py's own.
+read them three times: 47 min in all), L0 ~8 min, LYSO ~5 min, histograms ~1 min, reduction ~3 min. Since 1.6.0
+(L0's C++ reader, the ZSTD lyso_events.root; 24 files, 50 GB, network tests on runs 226-234): ~19 min alone, step 1
+~8.5 min, steps 2 + 3 ~6 min, steps 4 + 5 ~3-4.5 min (longer beside another run's reading: later steps read files back).
+Threads: step 1 two, three with 3+ threads per run (+ two reading ahead, waiting on the network); steps 2 + 3: L0 one
++ pqrs_area.py's own. Stopped (Ctrl-C, SIGTERM, SIGHUP), it stops the steps it started (1.6.0).
 """
 
 import os
@@ -64,6 +70,7 @@ import fcntl
 import glob
 import json
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -81,7 +88,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -187,8 +194,13 @@ struct Out {
 // the buffer that short records leave stale), but only the records the rules keep are filled into the trees.
 // raw_order: the graphs first and then the trees in the order they came (raw2root_new); else the trees by channel and
 // then the graphs (reduce_run.py's reduced files).
-bool convert(const char* dat, const char* root, int comp, const Rules& rules, bool raw_order, Out& out)
+// The paths come as std::string objects made per call (1.6.0): cppyy keeps a Python str argument in a buffer of the
+// function, so a second thread's call (GIL released) overwrote the first one's path (two files written as one).
+bool convert(const std::string& dat_path, const std::string& root_path, int comp, const Rules& rules, bool raw_order,
+             Out& out)
 {
+  const char* dat = dat_path.c_str();
+  const char* root = root_path.c_str();
   FILE* fp = std::fopen(dat, "rb");
   if (!fp) { out.damaged = "cannot open the .dat file"; return false; }
   std::vector<char> io(1 << 24);
@@ -481,6 +493,17 @@ def read_gate():
     return fh
 
 
+def warm_up():
+    """Compile the C++ of passes A and B now (1.6.0): the first call of direct_run::convert compiles it, 22 s on a
+    quiet machine and ~1 min under load, holding the GIL all along, so the read-ahead threads stood still with the
+    read gate taken (combine --parallel: the link idle). A call without a file returns at once, compiled."""
+    t0 = time.time()
+    ROOT.direct_run.convert(ROOT.std.string(""), ROOT.std.string(""), COMPRESSION, ROOT.direct_run.Rules(), False,
+                            ROOT.direct_run.Out())
+    if time.time() - t0 > 2:
+        print(f"  (its C++ compiled in {mc.clock(time.time() - t0)})", flush=True)
+
+
 def lyso_of(first):
     """The setup of the run, the board of its LYSO corners (None without a LYSO) and their channels."""
     setup = mc.choose_setup(None, first)
@@ -516,7 +539,8 @@ def run_convert(dat, dest, rules, raw_order):
     tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.{os.getpid()}.part")
     out = ROOT.direct_run.Out()
     try:
-        if not ROOT.direct_run.convert(dat, tmp, COMPRESSION, rules, raw_order, out):
+        if not ROOT.direct_run.convert(ROOT.std.string(dat), ROOT.std.string(tmp), COMPRESSION, rules, raw_order,
+                                       out):       # (std::string per call: two threads convert at once)
             raise Stop(f"{os.path.basename(dat)}: {out.damaged}")
         written_whole(tmp, os.path.basename(dat))
         os.replace(tmp, dest)
@@ -576,6 +600,7 @@ def convert_tof(R, rec, setup, lyso_board):
     M = lyso_measuring(R, dats)
     if not todo and all(work_done(R, s, files[s], M) for s in stems):
         return 0
+    warm_up()                                   # (before the gate: compiled while another run reads)
     gate = read_gate()                          # (--parallel: one reading pass at a time)
     rec["state"] = "converting"
     write_record(R, rec)
@@ -610,6 +635,9 @@ def convert_tof(R, rec, setup, lyso_board):
                 convert_one(R, rec, setup, lyso_board, dats, stem, todo.index(stem), len(todo))
             if i:
                 queue(i - 1)
+        if gate:                       # every file is read: the next run's reading starts (1.6.0; the second
+            gate.close()               # reading of the last files is from the page cache)
+            gate = None
         queue(len(stems) - 1)
         if pending[0] is not None:
             pending[0].result()
@@ -727,20 +755,29 @@ def file_work(R, stem, dat, f, times, M, lyso_board):
     pa = M.pa
     t_start = time.time()
     path, key = pa.measured_path(dat), M.key(dat)
-    try:
+    rules = ROOT.direct_run.Rules()
+    rules.fallback = 0
+    rules.set_board(int(lyso_board), 3)
+    rules.set_times(times if len(times) else np.zeros(1, np.int64), len(times), int(rr.WINDOW_NS[0]),
+                    int(rr.WINDOW_NS[1]))
+    cand = work_file(R, stem, "cand.root")
+    side = ThreadPoolExecutor(1) if pa._threads() >= 3 else None   # 1.6.0: the candidates beside the measuring
+    try:                                       # (both read the page cache; a thread more: only with 3 or more per run)
+        conv = side.submit(run_convert, dat, cand, rules, False) if side else None
+        err = None
         try:
             if npz_json(path) != key:
                 pa.save_measured(path, key, pa.measure_file(dat, M.chans, M.signs, M.ref, M.nb, M.args))
-        except SystemExit as err:
-            raise Stop(f"{stem}: measuring the LYSO corners: {err}")
-        rules = ROOT.direct_run.Rules()
-        rules.fallback = 0
-        rules.set_board(int(lyso_board), 3)
-        rules.set_times(times if len(times) else np.zeros(1, np.int64), len(times), int(rr.WINDOW_NS[0]),
-                        int(rr.WINDOW_NS[1]))
-        cand = work_file(R, stem, "cand.root")
-        out = run_convert(dat, cand, rules, raw_order=False)
+        except SystemExit as e:
+            err = Stop(f"{stem}: measuring the LYSO corners: {e}")
+        if err and not conv:
+            raise err
+        out = conv.result() if conv else run_convert(dat, cand, rules, raw_order=False)
+        if err:
+            raise err
     finally:
+        if side:
+            side.shutdown(wait=True)
         drop_cache(dat)
     n = {str(int(c)): int(v) for c, v in zip(out.chans, out.n)}
     sums = {str(int(c)): [int(out.s_hash[j]), int(out.s_ttt[j]), int(out.s_tbusy[j])] for j, c in enumerate(out.chans)}
@@ -958,12 +995,54 @@ STEP_ENV = dict(ROOT_HIST="0", PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1", OPENBL
                 MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
 
 
+_STEPS = []         # the step scripts running now (1.6.0): stopped with this script, see stop_steps
+
+
+def stop_steps():
+    """This script stops (Ctrl-C, a kill from combine_run_analysis.sh, an error): the step scripts still running and
+    their own children (L0 forks per step) get SIGTERM, SIGKILL after 10 s. Before 1.6.0 they went on alone and wrote
+    on into the run, also after the run's lock was free again."""
+    kids = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as fh:
+                    kids.setdefault(int(fh.read().rsplit(")", 1)[1].split()[1]), []).append(int(d))
+            except (OSError, ValueError, IndexError):
+                pass
+    tree, mine = [], {p.pid: p for p in _STEPS}
+    todo = [pid for pid, p in mine.items() if p.poll() is None]
+    while todo:
+        pid = todo.pop()
+        tree.append(pid)
+        todo.extend(kids.get(pid, []))
+
+    def alive():                # (a step script is reaped by poll(); its children by init)
+        return [pid for pid in tree if (mine[pid].poll() is None if pid in mine else os.path.exists(f"/proc/{pid}"))]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        left = alive()
+        if not left:
+            break
+        for pid in left:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.time() + 10
+        while time.time() < end and alive():
+            time.sleep(0.2)
+    _STEPS.clear()
+
+
 def run_step(label, cmd):
     if not memory_ok(label):
         raise Stop("memory")
     print(f"\n---- {label}: {' '.join(cmd)}  ({memory()[1]})", flush=True)
     t0 = time.time()
-    rc = subprocess.run(cmd, cwd=DAQ, env=dict(os.environ, **STEP_ENV)).returncode
+    proc = subprocess.Popen(cmd, cwd=DAQ, env=dict(os.environ, **STEP_ENV))
+    _STEPS.append(proc)
+    rc = proc.wait()
+    _STEPS.remove(proc)
     if rc:
         raise Stop(f"{label} failed (exit code {rc}; its messages are above)")
     print(f"---- {label}: done in {mc.clock(time.time() - t0)}", flush=True)
@@ -980,6 +1059,7 @@ class Step:
         self.head = f"\n---- {label}: {' '.join(cmd)}  ({memory()[1]})"
         self.proc = subprocess.Popen(cmd, cwd=DAQ, env=dict(os.environ, **STEP_ENV), stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        _STEPS.append(self.proc)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -992,6 +1072,8 @@ class Step:
     def finish(self):
         """Wait for its end, show its messages and time; Stop if it failed."""
         rc = self.proc.wait()
+        if self.proc in _STEPS:
+            _STEPS.remove(self.proc)
         self.reader.join()
         print(self.head, flush=True)
         sys.stdout.write("".join(self.lines))
@@ -1415,17 +1497,26 @@ def main():
         runs = mc.parse_runs(args.runs)
     except ValueError as err:
         sys.exit(f"ERROR: {err}")
+
+    def on_signal(signum, frame):              # a kill (combine_run_analysis.sh stopping) or a closed terminal: as an
+        raise SystemExit(128 + signum)         # error, so the step scripts stop too (stop_steps); nohup's ignored stays
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, on_signal)
     failed = []
-    for run in runs:
-        try:
-            direct_one(run, args)
-        except Stop as err:
-            print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
-            failed.append(os.path.basename(run))
-        except Exception as err:                # noqa: BLE001  (one run's failure never stops the others)
-            traceback.print_exc()
-            print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
-            failed.append(os.path.basename(run))
+    try:
+        for run in runs:
+            try:
+                direct_one(run, args)
+            except Stop as err:
+                print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
+                failed.append(os.path.basename(run))
+            except Exception as err:            # noqa: BLE001  (one run's failure never stops the others)
+                traceback.print_exc()
+                print(f"{os.path.basename(run)}: stopped: {err}", flush=True)
+                failed.append(os.path.basename(run))
+    finally:
+        stop_steps()
     if len(runs) > 1:
         print(f"{len(runs) - len(failed)} of {len(runs)} run(s) done" + (f"; not: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)

@@ -78,6 +78,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import argparse
 import math
 import sys
+import time
 
 import numpy as np
 
@@ -515,6 +516,32 @@ def main():
         args.lowpass, args.lowpass_kind, args.raw_timing, args.timing, files=rf.files)
 
 
+def warm_cache(files):
+    """The run's ROOT files read front to back into the page cache when they are small (a direct pass's root/ holds the
+    TOF channels only, ~0.6 GB a run): the channel-by-channel reading below makes many small reads, and over a busy
+    network (combine --parallel: another run's .dat files coming in) each waits behind that traffic (run 227,
+    2026-12-19: 10:14 instead of 3:02). Each file is read twice: a page read once stays on the kernel's inactive list,
+    which the other run's .dat stream runs through within a minute or two (run 230: 17-25 % gone during its L0); read
+    again, it moves to the active list, out of that stream's way (also for the reduction, which reads the files again).
+    Full ROOT files (every channel, ~2 GB each) are left alone."""
+    try:
+        size = sum(os.path.getsize(f) for f in files)
+    except OSError:
+        return
+    if size > min(4 << 30, mc.memory_available_gib() * (1 << 30) / 4):
+        return
+    t0 = time.time()
+    buf = bytearray(8 << 20)
+    for f in files:
+        with open(f, "rb", buffering=0) as fh:
+            for _ in range(2):         # the second reading comes from memory (~0.1 s a run)
+                fh.seek(0)
+                while fh.readinto(buf):
+                    pass
+    print(f"Page cache  : the {len(files)} ROOT file(s), {size / 1e6:,.0f} MB, read ahead in {time.time() - t0:.0f} s",
+          flush=True)
+
+
 def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms=None,
         lowpass_mhz=None, lowpass_kind=None, raw_timing=False, timing=None, files=None):
     """Step 1 for one run: path = its first ROOT file (name, date, .conf), files = all its ROOT files in order
@@ -541,6 +568,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         sys.exit(f"ERROR: pulse_pre {pulse_pre} leaves {max(n_base, 0)} samples (fewer than 20) before the trigger "
                  f"for the baseline; take runs with pulse_pre >= 20")
     files = list(files) if files else [path]
+    warm_cache(files)
     trees = mc.channel_chains(files)        # {channel: TChain of its tree through the run's files, in order}
     if not trees:
         sys.exit(f"ERROR: no ch<id> trees in {path}")

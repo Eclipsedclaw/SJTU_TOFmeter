@@ -59,8 +59,8 @@ Only one direct pass at a time reads its `.dat` files over the network (its conv
 cache, so each file went over the network twice. The other runs do their L0, LYSO, histograms, reduction and L1
 meanwhile; steps 4-8 stay one at a time. Ctrl-C stops the runs in progress too (since `direct_run.py` 1.6.0 also the
 steps they started). Time per 30-min run (24 files, 50 GB; network tests on runs 226-234, 2026-12-19): alone ~19 min
-for the direct pass and ~2.5 min for L1; `--parallel 2` ~13 min per run; `--parallel 3` ~10 min per run, the limit of
-the 1 Gbit/s link (the `.dat` files plus the files that later steps read back: this computer's NFS keeps no file it
+for the direct pass and ~2.5 min for L1; `--parallel 2` ~11.5 min per run; `--parallel 3` ~10 min per run, the limit
+of the 1 Gbit/s link (the `.dat` files plus the files that later steps read back: this computer's NFS keeps no file it
 has just written in memory). So `--parallel 3` is the choice for a batch of new runs (up to ~46 % of the memory in
 use with three runs), `--parallel 2` while the computer is busy.
 
@@ -112,8 +112,9 @@ and the `lyso_energy` histograms. Last, it reduces the run by the rules of `redu
 from `root/` and the LYSO candidates (from the `.dat` only where those could miss one): each reduced file is read
 back and compared with the records taken from its `.dat`, and a checked `.dat` older than 3 days is deleted (younger
 ones stay for `purge_dat.py`). A 30-min run (22 files, 47 GB): ~29 min, of it ~12 min reading (1.1.x: 47 min, the
-files read three times; since 1.6.0, 2026-12-19: ~19 min, of it ~8.5 min reading, less per run in
-`combine_run_analysis.sh --parallel`); the results are bit-identical to 1.1.x (checked on run 225). The run then looks
+files read three times; since 1.6.0/1.7.0, 2026-12-19: ~19 min, of it ~8.5 min reading, less per run in
+`combine_run_analysis.sh --parallel`; 1.7.0 reads each file ahead in step 5 and L0 locks its files in memory, which
+keeps steps 2-5 fast while another run reads); the results are bit-identical to 1.1.x (checked on run 225). The run then looks
 like any run that `reduce_run.py` reduced. `single_run_analysis.sh` and `combine_run_analysis.sh` run it by themselves
 for a run that has `.dat` files and no ROOT files. To keep a run whole (a source run, ...), convert it first with
 `--full` (every channel, as raw2root_new; the `.dat` files stay), or switch the conversion on in the DAQ before it.

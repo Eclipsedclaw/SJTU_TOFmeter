@@ -34,6 +34,9 @@ from the .dat files with the same results:
              the .dat file only where those are missing), then the .dat file deleted if older than 3 days (else
              purge_dat.py deletes it later; the user's rule); at
              the end reduction_entries.npz, the shrunk lyso_events.root, reduction.json and root/ <- root_reduced/.
+             1.7.0: each file's root/ file and candidates are read front to back just before the copy, and the
+             reduced file once after it is written (read_ahead): on this NFS a written or renamed file is not in
+             memory, and beside another run's reading every small read waited (20-40 s per file instead of 4-5 s).
 Afterwards the run is a reduced run, as if reduce_run.py had reduced it: L1 and the later steps run as usual.
 single_run_analysis.sh and combine_run_analysis.sh call this script for a run with .dat files and no ROOT files (once
 its recording is over), and for a direct pass that stopped. Each step is done once: a stopped run goes on where it
@@ -88,7 +91,7 @@ import muon_common as mc  # noqa: E402
 import reduce_run as rr  # noqa: E402   (its rules, checks and swap: one place for both ways of reducing)
 
 ROOT = mc.ROOT
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 COMPRESSION = 101               # zlib level 1: raw2root_new's (ROOT 6.32's default), so also reduce_run.py's
 MEM_STOP = 85                   # % of the memory in use: no step is started
 RECENT_S = 120                  # a .dat file changed less long ago: still being recorded
@@ -852,6 +855,21 @@ def cache_room(path):
         return False
 
 
+def read_ahead(*paths):
+    """Files read front to back into the page cache right before ROOT reads them in many small pieces (2026-12-19):
+    on this NFS a file is out of memory once written or renamed, and over a busy link (another run's .dat files coming
+    in) each small read waited behind that traffic (step 5 of run 233, combine --parallel 3: 630 s instead of ~100 s,
+    20-40 s per file instead of 4-5 s)."""
+    buf = bytearray(8 << 20)
+    for p in paths:
+        try:
+            with open(p, "rb", buffering=0) as fh:
+                while fh.readinto(buf):
+                    pass
+        except OSError:
+            pass
+
+
 def drop_cache(path):
     """The page cache of a .dat file both readings are done with: read twice, its pages count as in use and would push
     out the next files (read once so far), which the second reading then takes over the network again."""
@@ -893,6 +911,7 @@ def reduce_from_work(R, s, f, dest, tev, want, lyso_board):
             km = T["k_chan"] == c
             chans.append(c); src.append(0); rows.append(loc); parts.append((T, km, loc))
     tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.{os.getpid()}.part")
+    read_ahead(os.path.join(R.root, s + ".root"), work_file(R, s, "cand.root"))
     try:
         err = ROOT.direct_run.copy_reduced(
             os.path.join(R.root, s + ".root"), work_file(R, s, "cand.root"), tmp, COMPRESSION, len(chans),
@@ -903,6 +922,7 @@ def reduce_from_work(R, s, f, dest, tev, want, lyso_board):
             raise Stop(f"{s}: {err}")
         written_whole(tmp, s)
         os.replace(tmp, dest)
+        read_ahead(dest)                # read back below, channel by channel (a renamed file is not in memory)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

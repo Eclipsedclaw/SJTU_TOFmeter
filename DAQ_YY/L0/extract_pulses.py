@@ -76,7 +76,9 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
 import argparse
+import ctypes
 import math
+import mmap
 import sys
 import time
 
@@ -523,23 +525,55 @@ def warm_cache(files):
     2026-12-19: 10:14 instead of 3:02). Each file is read twice: a page read once stays on the kernel's inactive list,
     which the other run's .dat stream runs through within a minute or two (run 230: 17-25 % gone during its L0); read
     again, it moves to the active list, out of that stream's way (also for the reduction, which reads the files again).
-    Full ROOT files (every channel, ~2 GB each) are left alone."""
+    Full ROOT files (every channel, ~2 GB each) are left alone. Since 2026-12-19 the pages are locked in memory
+    (hold) until this step has read them: read twice, a third run's traffic (combine --parallel 3) still pushed them
+    out within a minute (run 232: L0 8:24, its step 1 5:14). Returns what release() lets go."""
     try:
         size = sum(os.path.getsize(f) for f in files)
     except OSError:
-        return
+        return []
     if size > min(4 << 30, mc.memory_available_gib() * (1 << 30) / 4):
-        return
+        return []
     t0 = time.time()
     buf = bytearray(8 << 20)
     for f in files:
         with open(f, "rb", buffering=0) as fh:
-            for _ in range(2):         # the second reading comes from memory (~0.1 s a run)
-                fh.seek(0)
-                while fh.readinto(buf):
-                    pass
-    print(f"Page cache  : the {len(files)} ROOT file(s), {size / 1e6:,.0f} MB, read ahead in {time.time() - t0:.0f} s",
-          flush=True)
+            while fh.readinto(buf):
+                pass
+    held = hold(files)
+    for f in ([] if held else files):  # not locked: read a second time (the kernel's active list, see above)
+        with open(f, "rb", buffering=0) as fh:
+            while fh.readinto(buf):
+                pass
+    print(f"Page cache  : the {len(files)} ROOT file(s), {size / 1e6:,.0f} MB, read ahead in {time.time() - t0:.0f} s"
+          + ("; locked in memory for step 1" if held else ""), flush=True)
+    return held
+
+
+def hold(files):
+    """The files mapped and locked in memory (mmap + mlock: the account may lock ~3.9 GB per process here, ulimit -l;
+    a mapping's lock ends when it is closed, at the latest when the process ends). [] where that fails."""
+    held = []
+    try:
+        mlock = ctypes.CDLL(None, use_errno=True).mlock
+        mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        for f in files:
+            with open(f, "rb") as fh:
+                m = mmap.mmap(fh.fileno(), 0, prot=mmap.PROT_READ)
+            held.append((m, np.frombuffer(m, dtype=np.uint8)))
+            if mlock(held[-1][1].ctypes.data, len(m)):
+                raise OSError(ctypes.get_errno(), "mlock failed")
+    except (OSError, ValueError, AttributeError):
+        release(held)
+    return held
+
+
+def release(held):
+    """Lets go of what hold() locked."""
+    while held:
+        m, view = held.pop()
+        del view                        # (a view of the mapping: it goes first)
+        m.close()
 
 
 def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms=None,
@@ -568,7 +602,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         sys.exit(f"ERROR: pulse_pre {pulse_pre} leaves {max(n_base, 0)} samples (fewer than 20) before the trigger "
                  f"for the baseline; take runs with pulse_pre >= 20")
     files = list(files) if files else [path]
-    warm_cache(files)
+    held = warm_cache(files)
     trees = mc.channel_chains(files)        # {channel: TChain of its tree through the run's files, in order}
     if not trees:
         sys.exit(f"ERROR: no ch<id> trees in {path}")
@@ -669,6 +703,7 @@ def run(path, out, setup_path=None, pulse_pre=None, polarity=None, max_waveforms
         tree.Reset()                    # (36 channels kept 3.6 GB for run 75, 2026-11-26)
         del tree
     bar.close()
+    release(held)                       # the ROOT files are read
 
     data = {k: np.concatenate([c[k] for c in columns]) for k in columns[0]}
     for chid in chids:                  # records of a channel come in time order; a step back = a ttt reset

@@ -14,7 +14,7 @@ everything:
 | clear single track | one particle in the top and in the middle layer (one two-end hit, or two neighbouring paddles hit together), both points inside their paddles | L2 muonic (`clean`) |
 | passes the Al block | the straight line through the top and middle points has a path in the block (`into`) and meets the bottom layer inside its edges (`accepted`): a muon that went on would cross the bottom layer | L2 muonic |
 | bottom layer | not a cut since 0.8.0 (the user, 2026-12-15: loosen first, cut later; an unrelated bottom hit must not throw away a stopped muon): the candidates are kept with and without a bottom hit; `vetoed` (1 = no hit at all, either end, any paddle) and the hits are in the summary's event list and `stop_lyso_events.csv` | L2 muonic |
-| LYSO at the same time | a LYSO event in the prompt window, t_LYSO − t_middle = board-8 offset ± 3 σ (20.7–40.7 ns for runs 102–107) | L2 muonic |
+| LYSO at the same time | a LYSO event in the prompt window, t_LYSO − t_middle = board-8 offset ± 3 σ (20.7–40.7 ns for runs 102–107); since L2 muonic 0.5.0 the window's end grows for small charges (time walk: runs 200–238, 32 ns after the middle TOF for big pulses, 94 ns at 19–30 keV) | L2 muonic |
 | position | the event's crystal on the flood map (row, column; its centre in the panel's own frame) from the setup's crystal ID map ([`setups/<setup>_lyso_id_map.csv`](../../setups/README.md#lyso-crystal-id-map)); crystal 0 = no crystal spot there (the panel's corners and outer rings). Without an ID map: the run's own crystal map, or that of all the runs given for a run with too few LYSO events | [`../../scripts/pqrs_area.py`](../../scripts/pqrs_area.py) |
 | signal | s = P + Q + R + S as measured (ADC × ns), no crystal gain correction | pqrs_area.py |
 | energy | keV scale E = k × s through 0: the Lu-176 scale of L3 lyso_energy (default since 0.9.0, the user's choice 2026-12-15), or with `--scale muon` the muon-peak scale; the calibration points and a straight line through them are shown and reported (see below) | this step |
@@ -86,6 +86,7 @@ python3 L2/muonic/muonic_select.py --multi 102-107            # stop selection, 
 python3 L3/muonic_xray/muonic_xray.py --multi 102-107         # -> combined/run00102-00107/L3/muonic_xray
 python3 L3/muonic_xray/muonic_xray.py --multi 102-107 --scale muon   # the spectra on the muon-peak scale instead
 python3 L3/muonic_xray/muonic_xray.py --multi 102-107 --sim /data/data/jiancheng/SJTU_TOFmeter-work/output/lyso/analysis/al_60d_newskim   # another simulation (or --sim none)
+python3 L3/muonic_xray/muonic_xray.py /data/data/jiancheng/DAQ_yy_data/combined/run_LYSO/L2/muonic --runs 200-   # only runs 200 and later (0.15.0)
 ```
 
 One run from its raw data through every step (L0, L1, LYSO, L2 muonic, this L3, then L2 muons), one after the other:
@@ -107,6 +108,8 @@ bracket — see below) — these only with the keV scale — and the spectra in 
 `stop_spectrum_xray` (every prompt event with a charge, four corners or not, as a black line, the four-corner ones as
 a blue line, at 20–500 keV in 5 keV bins, the range of the simulation's spectra, with the muonic Al
 lines marked at their measured energies Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV; only with the keV scale),
+`stop_spectrum_xray_four` (since 0.14.0, with the simulation's corner model: the four-corner events alone against
+the simulation's events with all four corners above the threshold),
 `stop_spectrum_logx` (the same on a log energy axis from 10 keV, 20 bins of equal width in log E a decade: the X-ray
 range and the muon peak in one view),
 `stop_crystals` (since 0.10.0: the 20 × 20 panel with the number of the candidates' four-corner prompt events in
@@ -122,12 +125,103 @@ inside its outer edges, no bottom hit (−5 to +50 ns of the middle TOF), the LY
 of the middle TOF with every pixel added (as the four corners) and smeared on to the data's resolution (L3
 lyso_energy's σ/E at 662 keV); its own Lu-176 is left out (the chance expectation stands for it). Each band (muons
 below and above 1 GeV) is scaled to the runs' TOF data (every run's first to last kept track) × the LYSO's live
-share. Dashed: its events with a muonic X-ray of the block. Its panel is ideal: every event above 20 keV is
-recorded with all its pixels, so compare its shape with the blue line; the real panel needs a corner above its
-trigger threshold and misses many low-energy events. A preview with the earlier geometry (al_60d skimmed again with
-the bar groups, `al_60d_newskim`, on runs 102–216, 2.02 days × 14.0 %): 155.5 events expected at 20–500 keV (11.5 of
-them with an Al X-ray of the block) against 27 measured; above ~300 keV the two agree within a factor 2, below
-200 keV the simulation is 5–10 times higher (the trigger threshold).
+share. Until 0.14.0: solid orange, every simulated event that passes the selection (Al X-rays and all the rest:
+Compton electrons, shower particles, ...); dashed, the part of it with a muonic X-ray of the block (the signal).
+Since 0.15.0 only the signal is drawn, with the data's own TOF selection (see below).
+
+**The panel's corners in the simulation (0.14.0, 2026-12-19).** Until 0.13.0 the simulated panel was ideal (every
+event recorded with all its pixels). Since 0.14.0 the orange lines show the events as the real panel records them:
+each pixel's light is shared over its crystal's four corners with the charge shares measured in the data (the median
+shares of each crystal's four-corner prompt events in L2; crystals with fewer than 10 such events get their
+neighbours' mean), counted as photoelectrons (0.63 per keV, from the data's σ/E of 4.89 % at 662 keV) and turned into
+charges with L3 lyso_energy's k and crystal factors (`crystals.csv`); a corner's height is its charge / τ (τ =
+163 ns, charge / height of big pulses), at least the crystal's weakest height share × s. A corner fires when its
+height reaches its run's threshold (the runs' `.conf`; runs 102–238: 90 ADC for 70 % of the expectation, 100 ADC for
+28 %). `stop_spectrum_xray` counts the events with any corner fired, the energy k × the fired corners (compare with
+the black line); the new `stop_spectrum_xray_four` those with all four corners fired (compare with the blue line).
+The simulated pixels are placed on the crystals with rows along +y and columns along −x: the muons through the panel
+pass a median 3.3 cm from their crystal's centre that way, 5.2 cm with the best other orientation (the summary
+repeats this check).
+
+Runs 102–238 (2.46 days of TOF data × 23.3 % live; candidates without a bottom hit, events at 20–500 keV):
+
+| | simulation al_lab | data |
+|---|---|---|
+| any corner (black line) | 303.6 (16.4 with an Al X-ray) | 38 |
+| four corners (blue line) | 30.1 (2.2 with an Al X-ray) | 7 |
+| ideal panel | 333.0 (19.4 with an Al X-ray) | — |
+| late LYSO events (32.5–80 ns, see below) | — | 356 (4.0 by chance) |
+
+The thresholds alone remove only 9 % of the events with any corner (ideal 333.0 → 303.6) and decide where the
+four-corner events start (none expected below ~120 keV, none seen); above 500 keV the four-corner numbers agree
+(21.8 expected, 21 seen), below they do not (30.1 against 7), and the black line is 8 times below the orange one.
+The missing low-energy events come late. A small pulse crosses the threshold later (time walk), so its LYSO event
+falls after the prompt window (11.7–32.5 ns after the middle TOF): 356 candidates without a bottom hit have no
+prompt LYSO event but a first LYSO event at 20–500 keV 32.5–80 ns after the middle TOF (4.0 expected by chance),
+against 38 inside the window. At 200–500 keV only 28 of ~119 events (24 %) are inside the window, which also
+explains the four-corner shortfall (24 % of 26.9 expected there = 6.3; 7 seen). Counted together (390) the data
+are 1.3 times the simulation (303.6). The summary's table per energy range lists them (late, chance, sum) beside
+the simulation. They are not in the spectra: that needs a prompt window that follows the walk (L2 muonic; done in
+L2 muonic 0.5.0, see below). Two
+normalisation effects are not modelled: the live share (23.3 %) also contains the tracks that miss the panel's core
+by their errors, which makes the orange lines ~1.35 times too low; and the simulation has ~1.6 times the data's muon
+rate (305 top + middle tracks a minute in the data, 493 in the simulation), which makes them too high. Together
+the orange lines are probably ~1.2 times too high, so the data would be ~1.5 times the simulation.
+
+The earlier preview (0.13.0 with the al_60d geometry, `al_60d_newskim`, runs 102–216): 155.5 events expected at
+20–500 keV against 27 measured.
+
+**Signal only, the data's selection, runs from 200 (0.15.0, 2026-12-19).** The user's choices: the orange line
+shows only the muonic X-ray signal (the data's TOF trigger and cuts already suppress the background), the simulation
+passes exactly the data's selection, and the comparison uses the runs with the right data, run 200 and later.
+
+- Orange = the simulated events with a muonic X-ray of the block (src bit 1) alone. Every other selected simulated
+  event stays in the summary (`Simulation ... not drawn`), with a breakdown by source and by where the muon ended.
+- `--runs 200-` (also `A-B`, `-B`, `A`): only those runs of the L2 results. Their counts, live share, LYSO rate and
+  chance come from L2's counts per run (muonic_select.py 0.5.0), so the simulation's scale (TOF data time × live
+  share) and its threshold mix follow the runs chosen.
+- The data's selection on the simulation: the skims' new tree `bars` (muonic_xray_stack_skim.C, 2026-12-19: each
+  bar's true energy, first time and position, for the events near a middle TOF) goes through L0/L1/L2's rules in
+  `tof_select()`: each end's height (the paddle's muon peak in the data × E / E_MPV × exp(±u / λ)) against its
+  threshold (0.904 × the channel's raw threshold with a turn-on of 0.064: run 200's clean pulses turn on at
+  452 ± 32 counts for 500), A–B pairs, the 30 ns event window, u smeared with each paddle's measured position error,
+  `outside`, the neighbour groups and layer points (L2 muonic_select.py's own code, imported), `clean`, `accepted`,
+  `into`, no bottom hit. Each paddle's muon peak, attenuation length, position error and thresholds come from the
+  runs' calibrations; the simulation's muon peak, E_MPV = 1.09 MeV, from the skims' `muonBarE` (the largest bar per
+  layer crossed by the muon). Every paddle is kept (the simulation is the ideal detector, the user 2026-12-12).
+- Live share: L2 muonic 0.5.1 counts it for the muons that really cross the panel: the through-going tracks (a
+  bottom hit) with a prompt LYSO event, divided by the sum of each line's chance to cross the panel (its errors at
+  the panel: 1.8 cm in x, 4.4 cm in y). Runs 200–238: 95.3 %, against 67.5 % for the lines through the panel's core.
+  The missing third was lines that miss the panel, not dead time (board 8 busy 0–0.6 %). The simulation is scaled
+  with 95.3 %.
+
+Runs 200–238 (0.752 days of TOF data; candidates without a bottom hit, prompt LYSO event, the walk window of L2
+muonic 0.5.0; any corner = the black line):
+
+| keV | simulated muonic X-rays (orange) | all simulated events (not drawn) | data (black line) |
+|---|---|---|---|
+| 20–100 | 8.6 | 137.9 | 130 |
+| 100–200 | 4.9 | 118.1 | 96 |
+| 200–300 | 2.3 | 63.6 | 46 |
+| 300–400 | 3.1 | 39.4 | 26 |
+| 400–500 | 1.0 | 26.4 | 25 |
+| 20–500 | 19.8 | 385.4 | 323 |
+
+Four corners (blue line) at 20–500 keV: 2.5 simulated X-ray events, 21 in the data. The data agree with all the
+simulated events (323 against 385, 0.84; 0.66–0.95 per range), not with the X-rays alone: the muonic X-rays are ~5 % of
+what passes the selection. In the simulation's truth the rest (364 events) are tracks the TOF sees through the top
+and the middle layer into the block that never reach the bottom layer: in a check of 10,074 such simulated events
+the primary muon crossed the top layer in 70 %, the middle layer in 53 % and the bottom layer in 3 % (too little
+energy there to trigger), and it ended far outside the setup, so most hits are most likely other particles of the
+same shower (e.g. from the lead roof); not a fault of the model. A
+stricter bottom cut does not separate them: with `bottom_sigma` 0, 1 and 2 the data stay 0.76–0.79 of the simulation
+(ideal panel)
+and the signal's share grows only to 8 and 11 %. So the orange line sits far below the black one, as expected; to
+see the X-rays the next cuts are on the muon's slowness (heavy, late: corner_select.py). The old simple selection
+gives 24.2 X-ray events with the ideal panel, the matched one 23.4. Not modelled: a bar's energy is summed over all
+times (a late deposit in an early bar counts), the photoelectron statistics of each end (the position error is),
+and the simulation's x and y are taken as the data's (the bar centres match). corner_select.py's simulation still
+uses the simple selection.
 
 Dropped in 0.10.0 (the user, 2026-12-16; old files are deleted when the script runs): `lyso_sum_spectrum_full`
 (= `LYSO/pqrs/sum_spectrum_full` in keV), `stop_spectrum_missing_corners` and `stop_spectrum_all` (the black lines

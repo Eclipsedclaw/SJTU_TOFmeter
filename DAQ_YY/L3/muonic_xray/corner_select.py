@@ -99,7 +99,7 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 sys.path.insert(0, HERE)
 import muonic_xray as mx  # noqa: E402  (the L2 file, the keV scale, the spectra)
 
-VERSION = "0.1.3"
+VERSION = "0.1.5"
 OUT_DIR = "corner"                     # in L3/muonic_xray: this script's results
 CUTS_SUFFIX = "_muonic.cuts"           # setups/<setup>_muonic.cuts: the cuts, chosen by hand
 AREA_MARGIN_CM = 10.0                  # set 2: the block's area + 10 cm (L2 muonic's TOP_VIEW_MARGIN_CM)
@@ -203,6 +203,13 @@ def chance_base(path, T, info, E, block, V_all):
     if not has:
         return None
     X = mc.read_tree(path, "area_rest")
+    keep = info.get("run_keep")                     # muonic_xray.py --runs (0.1.4): the selected runs only
+    if keep is not None:
+        if "run" not in X:
+            print("  chance LYSO events unknown for --runs: this L2 'area_rest' has no run column (muonic_select "
+                  "before 0.5.0)")
+            return None
+        X = {k: v[np.isin(X["run"].astype(int), keep)] for k, v in X.items()}
     n = len(X["into"])
     X.update({k: np.full(n, v) for k, v in (("lyso_n", 0), ("lyso_q", np.nan), ("lyso_dt_ns", np.nan),
                                              ("lyso_delayed_dt_ns", np.nan), ("lyso_complete", 0))})
@@ -284,12 +291,20 @@ def outlook(T, info, S_notes, have_sim):
     cnt = info.get("counts") or {}
     core, core_live = cnt.get("core"), cnt.get("core_live")
     live = core_live / core if core else float("nan")
-    win = (info.get("lyso_offset") or {}).get("window")
+    if info.get("lyso_live_geo"):          # L2 0.5.1: for muons that really cross the panel (no lines that miss it)
+        live = float(info["lyso_live_geo"])
+    off = info.get("lyso_offset") or {}
+    win, walk = off.get("window"), off.get("walk") or {}
     rate = info.get("lyso_rate_hz")
-    per_track = float(rate) * (win[1] - win[0]) * 1e-9 if (win and rate is not None) else float("nan")
+    width = (win[1] - win[0]) if win else float("nan")
+    if walk.get("hi_ns") and not walk.get("off"):   # L2 0.5.0: wider for small pulses (time walk), its mean width
+        width = float(walk.get("mean_width_ns", width))
+    per_track = info.get("lyso_chance_per_track")   # L2 0.5.0: each run's LYSO rate x its window, averaged
+    if per_track is None:
+        per_track = float(rate) * width * 1e-9 if (np.isfinite(width) and rate is not None) else float("nan")
     F = {"expo_s": exposure_s(T), "live": live, "core": core, "core_live": core_live,
          "rate": float(rate) if rate is not None else float("nan"),
-         "window_ns": (win[1] - win[0]) if win else float("nan"), "per_track": per_track,
+         "window_ns": width, "per_track": float(per_track),
          "per_day": float("nan"), "expected": float("nan")}
     if have_sim:
         F["per_day"] = S_notes["events"] / S_notes["days"]
@@ -845,7 +860,7 @@ def run(path, out, T=None, info=None, E=None, cuts_file=None, sim=SIM_DEFAULT):
                 f"2 cm inside its edges {F['core_live'] or 0:,} have a prompt LYSO event) × the share of its signal "
                 "the cuts keep. Grey: the chance LYSO events expected (Lu-176 or noise), the area's accepted tracks "
                 f"(LYSO event or not) left by the cuts on track variables × {F['rate']:,.0f} LYSO events a second × the "
-                f"{F['window_ns']:.1f} ns prompt window. Hollow: upper limits (after a cut the simulation cannot "
+                f"{F['window_ns']:.1f} ns prompt window (on average; wider for small pulses since L2 muonic_select 0.5.0). Hollow: upper limits (after a cut the simulation cannot "
                 "take, or for the chance events after a cut on the LYSO event). Both rough, a factor 2.")
     plot_cutflow(ctx, steps, flow_cap)
     # the spectra before and after the cuts (as muonic_xray's stop_spectrum_xray)
@@ -946,7 +961,7 @@ def write_summary(out, path, info, specs, V, cuts, cpath, made, steps, alone, si
     else:
         L.append("  Al X-ray events expected: no simulation")
     L.append(f"  chance LYSO events (Lu-176 or noise) in the prompt window: {F['rate']:,.0f} LYSO events a second "
-             f"recorded x {F['window_ns']:.1f} ns = {F['per_track']:.2e} per track; x " +
+             f"recorded x {F['window_ns']:.1f} ns (the prompt window, on average) = {F['per_track']:.2e} per track; x " +
              (f"{F['n_base']:,} accepted tracks in the area (LYSO event or not) = {steps[0]['chance']:.2f}"
               if np.isfinite(F["n_base"]) else "the area's accepted tracks: unknown (this L2 muonic file has no "
               "tree 'area_rest', muonic_select before 0.4.8: make it again)"))

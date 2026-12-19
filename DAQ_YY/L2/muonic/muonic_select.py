@@ -49,9 +49,19 @@ Method (per run; the runs of --multi taken together):
               axis (their absolute time minus L0's ttt_origin; an event's time is the earliest trigger stamp of its
               corners, pqrs_area.py 1.5.0, one peak against the paddles); the board-8 time offset is measured with all kept
               tracks (the coincidences come from the tracks through the panel): the peak of t_LYSO - t_middle
-              (Gaussian on a flat background); prompt = within --window-ns of the peak (default: 3 sigma, at least
-              10 ns); delayed = after the window, up to --delayed-us. Only where the LYSO was live: board 8 was
-              busy 85-99 % of these runs, so most stops cannot have a LYSO event at all. The prompt event keeps
+              (Gaussian on a flat background); prompt = from the peak - --window-ns (default: 3 sigma, at least
+              10 ns) to an end that depends on the event's charge q (0.5.0, the user 2026-12-19): the peak +
+              --window-ns for the muons' big pulses, later for small pulses, which cross their corners' trigger
+              threshold later (time walk: 20-100 keV arrive ~30-60 ns after a muon's pulse). The end per charge
+              bin (5 a decade, 1e4-1e7 ADC x ns) is measured on all runs together with the LYSO events near the
+              kept tracks that cross the panel or enter the block: t50 + 3 (t84 - t50) of the bin's events above
+              its chance level (its events 0.5-5 us before the tracks; t50, t84: the times by which 50 and 84 % of
+              them have arrived), never before the end of a bin of higher charge, at most the
+              peak + 150 ns (plot lyso_time_walk; --no-walk: one window for all, as until 0.4.8); delayed = the
+              later LYSO events, up to --delayed-us. Chance LYSO events in the prompt window: each run's LYSO rate x
+              the window's mean width for chance events (its charge bins weighted by the chance events' charges).
+              Only where the LYSO was live: board 8 was busy 85-99 % of the runs until 198 (multi-thread reading
+              since run 199), so most stops of those runs cannot have a LYSO event at all. The prompt event keeps
               its signal (lyso_q: the sum of the corners present), each corner's charge (lyso_qP .. lyso_qS: NaN
               for a corner without a pulse or without a charge), corners (lyso_mask, lyso_complete, the OR of
               their flags lyso_flags) and its crystal on the flood map (lyso_crystal, lyso_row, lyso_col, its
@@ -83,14 +93,20 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
 <data>/combined/runAAAAA-BBBBB/L2/muonic):
     muonic_summary.txt   the runs, the selection step by step, the middle layer's own inefficiency, slow
                          against all tracks (into the block and the control, per threshold group), the LYSO offset
-                         and live share, the delayed hits, the candidates
+                         and live share (0.5.1: also for the muons that really cross the panel, each through-going
+                         core track counted by its line's chance to cross it; info 'lyso_live_geo'), the delayed
+                         hits, the candidates
     candidates.csv       every candidate (accepted track into the block, with or without a bottom hit: column
                          vetoed) with its numbers and LYSO events
     muonic.root          tree 'tracks': the candidates and every track with a prompt LYSO event (--all-rows:
                          every kept track; the memory then grows with the runs again), with the numbers above;
                          tree 'area_rest': the other accepted tracks within the block's area + 10 cm (beside
-                         it, no prompt LYSO event; the columns of L3's non-LYSO cuts): L3's chance base;
-                         'info' with the counts of all kept tracks (read by ../../L3/muonic_xray)
+                         it, no prompt LYSO event; the columns of L3's non-LYSO cuts and, since 0.5.0, the run
+                         index 'run'): L3's chance base; 'info' with the counts of all kept tracks, the prompt
+                         window (lyso_offset, its 'walk': the end per charge bin and the mean width), the chance
+                         LYSO events per kept track and, since 0.5.0, 'run_counts': per run its kept, accepted,
+                         into, stop (into without a bottom hit), core, core_live tracks, LYSO events, LYSO time
+                         and chance LYSO events per track (read by ../../L3/muonic_xray, also for a subset of runs)
     plots/ (one plot per file):
         no_bottom_fraction    share of tracks without a bottom hit against the distance to the bottom layer's
                               edge: into the block / control, all / heavy or late
@@ -101,6 +117,8 @@ Output (one run: runNNNNN/L2/muonic, or runNNNNN_analysis/L2/muonic; several run
         delayed_hits          when the first later hit in the middle or bottom layer came: tracks into the block
                               without a bottom hit, tracks that went through, chance
         lyso_time_offset      t_LYSO - t_middle of the kept tracks, with the fitted peak
+        lyso_time_walk        t_LYSO - t_middle against the LYSO event's charge (tracks that cross the panel or
+                              enter the block), with the prompt window: its start and its end per charge bin
     (lyso_muon_signal was dropped in 0.4.4, the user 2026-12-16: the muons' LYSO signal is L3 muonic_xray's
     lyso_mip_fit; the old file is deleted)
     and in each run's L2/muonic: partial.npz (see 'in turn'; used again by the next combination of runs)
@@ -133,7 +151,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VERSION = "0.4.8"
+VERSION = "0.5.1"
 LYSO_EVENTS = os.path.join("pqrs", "lyso_events.root")     # in the run's LYSO folder (../../scripts/pqrs_area.py)
 PAIR_MIN = 20              # tracks of a (top, middle) paddle pair for its own median of dt
 SEARCH_US = 5.0            # board-8 offset: LYSO events within +-5 us of the crossing tracks ...
@@ -141,10 +159,17 @@ COARSE_NS = 20.0           # ... in 20 ns bins; the highest bin, then
 FINE_HALF_NS = 150.0       # +-150 ns around it in
 FINE_NS = 2.0              # 2 ns bins (the sampling), fitted with a Gaussian on a flat background
 MIN_WINDOW_NS = 10.0       # prompt window: at least +-10 ns
+WALK_MAX_NS = 150.0        # time walk (0.5.0): a small pulse's prompt window ends at most the peak + 150 ns; its end
+WALK_PER_DECADE = 5        # is measured in bins of the LYSO event's charge q, 5 a decade ...
+WALK_Q_RANGE = (1e4, 1e7)  # ... from 1e4 to 1e7 ADC x ns (a charge outside: the nearest bin) ...
+WALK_DT_NS = 2.0           # ... with t_LYSO - t_middle in 2 ns bins ...
+WALK_K = 3.0               # ... the end: t50 + 3 (t84 - t50) of the bin's LYSO events above the chance level ...
+WALK_MIN_EXCESS = 30       # ... when it has at least 30 of them (else the end of the next higher bin)
+CHANCE_NS = (-SEARCH_US * 1e3, -500.0)   # the chance level: LYSO events this long before the track (nothing physical)
 LYSO_CORE_CM = 2.0         # the LYSO's live share: tracks whose line crosses the panel 2 cm inside its edges
 TOP_VIEW_MARGIN_CM = 10.0  # plot candidates_top_view: the block's area + 10 cm on each side (the user, 2026-12-15)
-REST_COLUMNS = ("accepted", "into", "edge_block_cm", "x_block", "y_block", "theta_tm_deg", "tof_tm_ns", "s_tm_cm",
-                "poor_time", "bottom_hits")         # tree 'area_rest' (with the top and middle hmip_ columns)
+REST_COLUMNS = ("run", "accepted", "into", "edge_block_cm", "x_block", "y_block", "theta_tm_deg", "tof_tm_ns",
+                "s_tm_cm", "poor_time", "bottom_hits")   # tree 'area_rest' (with the top and middle hmip_ columns)
 DELAY_MIN_NS = 100.0       # delayed hits: from 100 ns after the track (L0 events last 30 ns) ...
 SIGMA_BINS = [-np.inf, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, np.inf]   # distance to the bottom layer's edge (sigma)
 SAMPLE_COLORS = {"through": CATEGORICAL[0], "stop": INK, "control": CATEGORICAL[1]}
@@ -768,8 +793,123 @@ def lyso_offset(d, n_tracks, args):
     return res
 
 
+def q_bins():
+    """The charge bins of the time walk (ADC x ns): WALK_PER_DECADE a decade over WALK_Q_RANGE."""
+    n = int(round(WALK_PER_DECADE * math.log10(WALK_Q_RANGE[1] / WALK_Q_RANGE[0])))
+    return np.logspace(math.log10(WALK_Q_RANGE[0]), math.log10(WALK_Q_RANGE[1]), n + 1)
+
+
+def q_bin(q, edges):
+    """Each charge's bin of q_bins (a charge outside the range: the nearest bin); -1 for none (NaN or <= 0)."""
+    q = np.asarray(q, dtype=float)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(q) & (q > 0)
+    b = np.clip(np.searchsorted(edges, np.where(ok, q, 1.0), "right") - 1, 0, len(edges) - 2)
+    return np.where(ok, b, -1)
+
+
+def cum_time(te, cs, f):
+    """The time at which a cumulative share cs (at the bin upper edges te[1:]) first reaches f, linear in the bin."""
+    i = int(np.argmax(cs >= f))
+    c0 = cs[i - 1] if i else 0.0
+    return float(te[i] + (f - c0) / (cs[i] - c0) * (te[i + 1] - te[i])) if cs[i] > c0 else float(te[i + 1])
+
+
+def walk_window(off, d, q, sample, n_sample, args):
+    """The prompt window's end for small LYSO pulses (0.5.0): a small pulse crosses its corners' trigger threshold
+    later (time walk: 20-100 keV ~30-60 ns after a muon's pulse), so a window made for the muons' big pulses misses
+    them. Measured with the LYSO events within +-SEARCH_US of the kept tracks whose line crosses the panel or enters
+    the block (d: t_LYSO - t_middle, q: the event's charge, sample: those tracks' pairs): in each charge bin (q_bins)
+    the pairs from the window's start to the peak + WALK_MAX_NS in WALK_DT_NS bins minus the bin's chance level
+    (its pairs CHANCE_NS before the tracks); the end is t50 + WALK_K (t84 - t50) of the rest, t50 and t84 the
+    times by which 50 and 84 % of it has arrived (bins with at least WALK_MIN_EXCESS of them; a Gaussian's 99.9 %
+    point; the 99 % point itself is not measurable: 1 % is a few events, less than the chance level's noise over
+    150 ns plus a few real delayed events), never before the big-pulse window's end or before the end of a bin of
+    higher charge (which also fills the bins with too few), at most the peak + WALK_MAX_NS. The window's mean width
+    for chance LYSO events weighs each bin by its share of all kept tracks' pairs before the tracks (a charge
+    without a value: the big-pulse window). Sets off['walk'] (for the info) and the arrays of plot lyso_time_walk."""
+    if not off["found"]:
+        return
+    lo, hi = off["window"]
+    if args.no_walk:
+        off["walk"] = {"off": True, "mean_width_ns": float(hi - lo)}
+        return
+    top = off["offset"] + WALK_MAX_NS
+    qe = q_bins()
+    nb = len(qe) - 1
+    b = q_bin(q, qe)
+    te = np.arange(lo, top + 0.5 * WALK_DT_NS, WALK_DT_NS)
+    neg = (d >= CHANCE_NS[0]) & (d < CHANCE_NS[1])
+    span = CHANCE_NS[1] - CHANCE_NS[0]
+    edge, measured, excess, t50, t84 = np.full(nb, np.nan), [None] * nb, np.zeros(nb), [None] * nb, [None] * nb
+    for k in range(nb):
+        m = sample & (b == k)
+        counts = np.histogram(d[m], te)[0].astype(float)
+        flat = (m & neg).sum() / span * np.diff(te)          # chance pairs expected in each dt bin
+        ex = counts - flat
+        excess[k] = ex.sum()
+        if excess[k] >= WALK_MIN_EXCESS:
+            cs = np.cumsum(ex) / excess[k]
+            t50[k], t84[k] = cum_time(te, cs, 0.5), cum_time(te, cs, 0.84)
+            measured[k] = round(t50[k] + WALK_K * (t84[k] - t50[k]), 1)
+    cur = hi                       # from the highest charge down: never earlier than a bin of higher charge
+    for k in range(nb - 1, -1, -1):
+        if measured[k] is not None:
+            cur = max(cur, measured[k])
+        edge[k] = min(cur, top)
+    share = np.bincount(b[neg] + 1, minlength=nb + 1) / max(int(neg.sum()), 1)   # [no charge, bin 0, bin 1, ...]
+    mean_width = float(share[0] * (hi - lo) + np.sum(share[1:] * (edge - lo))) if neg.any() else float(hi - lo)
+    off["walk"] = {"q_edges_adcns": [float(x) for x in qe], "hi_ns": [float(x) for x in edge],
+                   "measured_ns": measured, "n_excess": [int(round(x)) for x in excess],
+                   "t50_ns": [None if x is None else round(x, 1) for x in t50],
+                   "t84_ns": [None if x is None else round(x, 1) for x in t84],
+                   "k": WALK_K, "max_ns": WALK_MAX_NS, "min_excess": WALK_MIN_EXCESS,
+                   "mean_width_ns": mean_width, "tracks": int(n_sample), "pairs": int(sample.sum())}
+    fq = np.logspace(math.log10(WALK_Q_RANGE[0]), math.log10(WALK_Q_RANGE[1]), 61)   # plot lyso_time_walk
+    ft = np.arange(lo - 20.0, top + 0.5 * WALK_DT_NS, WALK_DT_NS)
+    off["walk_h2"] = np.histogram2d(q[sample], d[sample], [fq, ft])[0]
+    off["walk_qe"], off["walk_te"] = fq, ft
+
+
+def walk_edge(off, q):
+    """The prompt window's end (ns) for LYSO events of charge q (array): their charge bin's (walk_window); the
+    big-pulse window's for a charge without a value and with --no-walk."""
+    hi = off["window"][1]
+    W = off.get("walk") or {}
+    if not W or W.get("off"):
+        return np.full(len(q), hi)
+    b = q_bin(q, np.asarray(W["q_edges_adcns"]))
+    return np.where(b >= 0, np.asarray(W["hi_ns"])[np.maximum(b, 0)], hi)
+
+
+def live_geo(R, T, top, mid, lyso_obj):
+    """The LYSO's live share for muons that really cross it (0.5.1, 2026-12-19): the kept tracks whose line crosses
+    the panel LYSO_CORE_CM inside its edges and that went through (a bottom hit), with a prompt LYSO event, against
+    the sum of each one's chance that the muon crossed the panel (the line's point at the panel's centre plane, Gaussian
+    with the line's errors from the top and middle points). core_live / core also counts the lines that miss the
+    panel: their extrapolation error (sigma ~1.8 cm in x, ~4.4 cm in y at the panel) loses ~30 % of them (runs
+    200-238: the share with a LYSO event follows that chance from the centre to beyond the edge). Sets R's
+    core_thru, core_thru_live and core_thru_pgeo."""
+    R["core_thru"] = R["core_thru_live"] = 0
+    R["core_thru_pgeo"] = 0.0
+    if R["lyso"] is None or lyso_obj is None:
+        return
+    thru = (T["clean"] == 1) & (T["lyso_core"] == 1) & (T["vetoed"] == 0)
+    if not thru.any():
+        return
+    from scipy.special import ndtr
+    sub = {f"{c}_{nm}": T[f"{c}_{nm}"][thru] for nm in (top, mid) for c in ("x", "y", "z", "sx", "sy")}
+    llo, lhi = box(lyso_obj)
+    x, y, sx, sy = Line(sub, top, mid).at(0.5 * (llo[2] + lhi[2]))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        p = (ndtr((lhi[0] - x) / sx) - ndtr((llo[0] - x) / sx)) * (ndtr((lhi[1] - y) / sy) - ndtr((llo[1] - y) / sy))
+    R["core_thru"], R["core_thru_live"] = int(thru.sum()), int((thru & (T["lyso_n"] > 0)).sum())
+    R["core_thru_pgeo"] = float(np.nansum(p))
+
+
 def match_lyso(T, L, mid, off, args):
-    """The prompt and the delayed LYSO events of every kept track of one run (columns added to the tracks); L: the
+    """The prompt and the delayed LYSO events of every kept track of one run (columns added to the tracks): prompt from
+    the window's start to each event's own end (walk_edge, 0.5.0), delayed the later ones up to --delayed-us; L: the
     run's LYSO events near its tracks (the partial's), sorted by time, or None."""
     n = len(T["event"])
     cols = {"lyso_n": np.zeros(n, np.int32), "lyso_dt_ns": np.full(n, np.nan), "lyso_q": np.full(n, np.nan),
@@ -784,11 +924,22 @@ def match_lyso(T, L, mid, off, args):
     if L is not None and off["found"]:
         t0 = T[f"t_{mid}"]
         lo, hi = off["window"]
+        edge = walk_edge(off, L["q"])          # each LYSO event's own end of the prompt window (0.5.0: time walk)
         a = np.searchsorted(L["t"], t0 + lo, "left")
-        b = np.searchsorted(L["t"], t0 + hi, "right")
-        cols["lyso_n"] = (b - a).astype(np.int32)
-        for r in np.where(b > a)[0]:
-            k = a[r] + int(np.argmin(np.abs(L["t"][a[r]:b[r]] - t0[r] - off["offset"])))
+        d1 = np.searchsorted(L["t"], t0 + off["offset"] + args.delayed_us * 1e3, "right")
+        for r in np.where(d1 > a)[0]:          # prompt: start <= dt <= its end; delayed: the later ones
+            j = np.arange(a[r], d1[r])
+            dt = L["t"][j] - t0[r]
+            p = dt <= edge[j]
+            late = j[~p]
+            cols["lyso_delayed_n"][r] = len(late)
+            if len(late):                      # the first later LYSO event (L is sorted by time)
+                cols["lyso_delayed_dt_ns"][r] = L["t"][late[0]] - t0[r]
+                cols["lyso_delayed_q"][r] = L["q"][late[0]]
+            cols["lyso_n"][r] = int(p.sum())
+            if not p.any():
+                continue
+            k = int(j[p][np.argmin(np.abs(dt[p] - off["offset"]))])
             cols["lyso_dt_ns"][r] = L["t"][k] - t0[r]
             cols["lyso_q"][r] = L["q"][k]
             cols["lyso_complete"][r] = L["complete"][k]
@@ -800,12 +951,6 @@ def match_lyso(T, L, mid, off, args):
                            ("lyso_n_records", "n_records"), ("lyso_qP", "qP"), ("lyso_qQ", "qQ"),
                            ("lyso_qR", "qR"), ("lyso_qS", "qS")):
                 cols[c][r] = L[key][k]
-        d0 = np.searchsorted(L["t"], t0 + hi, "right")
-        d1 = np.searchsorted(L["t"], t0 + off["offset"] + args.delayed_us * 1e3, "right")
-        cols["lyso_delayed_n"] = (d1 - d0).astype(np.int32)
-        for r in np.where(d1 > d0)[0]:
-            cols["lyso_delayed_dt_ns"][r] = L["t"][d0[r]] - t0[r]
-            cols["lyso_delayed_q"][r] = L["q"][d0[r]]
     T.update(cols)
 
 
@@ -924,6 +1069,7 @@ class Sums:
         self.thr_n, self.thr_hist = 0, np.zeros(len(self.delayed_bins) - 1, np.int64)
         self.dly = {k: {"n": 0, "mid": 0, "bot": 0, "any": 0} for k in DELAYED_KEYS}
         self.core = self.core_live = self.poor_clean = 0
+        self.thru, self.thru_live, self.thru_pgeo = 0, 0, 0.0   # live_geo (0.5.1)
         self.rows = []
 
     def add(self, R, T):
@@ -937,9 +1083,13 @@ class Sums:
                        "control": int((acc & ctl).sum()), "control_vetoed": int((acc & ctl & vet).sum())}
         self.poor_clean += int(((T["poor_time"] == 1) & clean).sum())
         core = clean & (T["lyso_core"] == 1)
+        R["core"] = R["core_live"] = 0
         if R["lyso"] is not None:                   # the live share: only runs with LYSO events
-            self.core += int(core.sum())
-            self.core_live += int((core & (T["lyso_n"] > 0)).sum())
+            R["core"], R["core_live"] = int(core.sum()), int((core & (T["lyso_n"] > 0)).sum())
+            self.core += R["core"]
+            self.core_live += R["core_live"]
+        self.thru, self.thru_live = self.thru + R.get("core_thru", 0), self.thru_live + R.get("core_thru_live", 0)
+        self.thru_pgeo += R.get("core_thru_pgeo", 0.0)
         # the stop test: per threshold group and sample, tracks per bin of distance to the bottom layer's edge
         gname = threshold_name(R, top, mid, bot)
         nb = len(SIGMA_BINS) - 1
@@ -1246,6 +1396,46 @@ def plot_offset(ctx, off):
     ctx.save(fig, "lyso_time_offset")
 
 
+def plot_walk(ctx, off):
+    """lyso_time_walk (0.5.0): t_LYSO - t_middle against the LYSO event's charge for the time walk's tracks, with
+    the prompt window: its start and its end per charge bin."""
+    if "walk_h2" not in off:
+        return
+    from matplotlib.colors import LogNorm
+    W, h2, qe, te = off["walk"], off["walk_h2"], off["walk_qe"], off["walk_te"]
+    lo, hi = off["window"]
+    fig, ax = mc.figure(6.4, 4.6)
+    G = np.where(h2 > 0, h2, np.nan).T
+    im = ax.pcolormesh(qe, te, G, cmap=mc.SEQUENTIAL, norm=LogNorm(vmin=1, vmax=max(np.nanmax(G), 2)
+                                                                     if np.isfinite(G).any() else 2), shading="flat")
+    ax.set_xscale("log")
+    ax.stairs(W["hi_ns"], W["q_edges_adcns"], color=CATEGORICAL[1], lw=1.6, baseline=None,
+              label="end of the prompt window, per charge bin")
+    ax.axhline(lo, color=CATEGORICAL[1], lw=1.2, ls="--", label=f"its start, {lo:.1f} ns")
+    ax.axhline(hi, color=INK2, lw=0.9, ls=":", label=f"the big-pulse window's end, {hi:.1f} ns (until 0.4.8: all)")
+    ax.set_xlim(qe[0], qe[-1])
+    ax.set_ylim(te[0], te[-1])
+    ax.set_xlabel("LYSO event charge q, the sum of its corners (ADC × ns)")
+    ax.set_ylabel("t(LYSO event) − t(middle layer) (ns)")
+    ax.grid(False)
+    cb = plt.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+    cb.set_label(f"pairs per bin ({WALK_DT_NS:g} ns × 1/20 decade)", color=INK2, fontsize=8)
+    cb.outline.set_visible(False)
+    ax.legend(loc="upper right", fontsize=7, frameon=False)
+    mc.title(ax, "Time walk: small LYSO pulses come later",
+             f"LYSO events near the {W['tracks']:,} kept tracks that cross the panel or enter the block")
+    mc.caption(ax, f"Every LYSO event within ±{SEARCH_US:g} µs of these tracks, shown near the peak. A small pulse "
+                   "crosses its corners' trigger threshold later than a big one (time walk), so a window made for the "
+                   "muons' big pulses (±3σ of the peak) misses most events below ~300 keV. The window's end per "
+                   f"charge bin ({WALK_PER_DECADE} a decade): t50 + {W['k']:g} × (t84 − t50) of the bin's LYSO "
+                   "events above the chance level (its events before the tracks; t50, t84: when 50 and 84 % of them "
+                   "have arrived), never before the end of a bin of higher charge, "
+                   f"at most the peak + {W['max_ns']:g} ns; bins with fewer than {W['min_excess']} such events take "
+                   "the next higher bin's end. A charge without a value: the big-pulse window. The window's mean width "
+                   f"for chance LYSO events: {W['mean_width_ns']:.1f} ns (big-pulse window: {hi - lo:.1f} ns).")
+    ctx.save(fig, "lyso_time_walk")
+
+
 # ---- the summary ----
 
 def fmt(v, spec="{:.2f}"):
@@ -1365,11 +1555,38 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
                 f"sigma {off['sigma']:.1f} ns ({'Gaussian + flat, unbinned likelihood fit' if off.get('fit') else 'median and MAD'}; "
                 f"{off['tracks']} kept tracks, {len(off['diffs'])} pairs within +-{SEARCH_US:g} us)")
         w0, w1 = off["window"]
-        say(f"  prompt window {w0:.1f} .. {w1:.1f} ns; delayed: after it, up to {args.delayed_us:g} us")
+        W = off.get("walk") or {}
+        if not W or W.get("off"):
+            say(f"  prompt window {w0:.1f} .. {w1:.1f} ns for every LYSO event (--no-walk); delayed: after it, up "
+                f"to {args.delayed_us:g} us")
+        else:
+            say(f"  prompt window from {w0:.1f} ns to an end that depends on the LYSO event's charge q (0.5.0): "
+                f"{w1:.1f} ns (3 sigma, the muons' big pulses) or later for small pulses, which cross their corners' "
+                f"threshold later (time walk); delayed: the later LYSO events, up to {args.delayed_us:g} us")
+            say(f"  the end per charge bin, measured with the LYSO events near the {W['tracks']:,} kept tracks that "
+                f"cross the panel or enter the block: t50 + {W['k']:g} (t84 - t50) of the bin's events above the "
+                f"chance level, t50 and t84 the times by which 50 and 84 % of them have arrived (bins with fewer "
+                f"than {W['min_excess']}: the next higher bin's end; never before a higher "
+                f"bin's end; at most the peak + {W['max_ns']:g} ns; plot lyso_time_walk):")
+            say(f"    {'q (ADC x ns)':>21s} {'events':>7s} {'t50':>6s} {'t84':>6s} {'measured':>9s} {'end (ns)':>9s}")
+            qe = W["q_edges_adcns"]
+            for k in range(len(W["hi_ns"])):
+                m = W["measured_ns"][k]
+                a, b = W["t50_ns"][k], W["t84_ns"][k]
+                say(f"    {qe[k]:>10,.0f}-{qe[k + 1]:<10,.0f} {W['n_excess'][k]:7d} "
+                    f"{(f'{a:.1f}' if a is not None else '-'):>6s} {(f'{b:.1f}' if b is not None else '-'):>6s} "
+                    f"{(f'{m:.1f}' if m is not None else '-'):>9s} {W['hi_ns'][k]:9.1f}")
+            say(f"    (a charge without a value: {w1:.1f} ns; the window's mean width for chance LYSO events "
+                f"{W['mean_width_ns']:.1f} ns, the big-pulse window {w1 - w0:.1f} ns)")
         k = sums.core_live
         say(f"  kept tracks whose line crosses the panel {LYSO_CORE_CM:g} cm inside its edges, with a prompt LYSO "
             f"event: {k} of {sums.core} ({fmt(100 * k / max(sums.core, 1), '{:.1f}')} %: the LYSO's live share "
-            "for muons, times its trigger efficiency)")
+            "for muons, times its trigger efficiency, times the share of these lines that really cross the panel)")
+        if sums.thru_pgeo > 0:
+            say(f"  of them through-going (a bottom hit): {sums.thru_live} with a prompt LYSO event of "
+                f"{sums.thru_pgeo:.1f} expected to cross the panel ({sums.thru} tracks, each counted by its line's "
+                f"chance to cross it): {fmt(100 * sums.thru_live / sums.thru_pgeo, '{:.1f}')} %, the LYSO's live share "
+                "for muons that really cross it (0.5.1; the rest of the missing share is the lines' extrapolation error)")
         cr = clean & (A["lyso_core"] == 1)
         q = A["lyso_q"][cr & (A["lyso_n"] > 0) & (A["lyso_complete"] == 1)]
         if len(q):
@@ -1382,14 +1599,18 @@ def report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, setu
             + (f", median {np.median(qa):,.0f} ADC x ns" if len(qa) else ""))
         rate = sum(R["lyso"]["n"] for R in runs if R["lyso"] is not None) / max(
             sum(R["lyso"]["span_s"] for R in runs if R["lyso"] is not None), 1e-9)
+        width = W.get("mean_width_ns", w1 - w0)
         say(f"  LYSO events per second (all runs): {rate:,.0f}; by chance in the prompt window: "
-            f"{rate * (w1 - w0) * 1e-9:.1e} per track, in the delayed window: "
+            f"{rate * width * 1e-9:.1e} per track (mean width {width:.1f} ns), in the delayed window: "
             f"{rate * (args.delayed_us * 1e3 - w1 + off['offset']) * 1e-9:.3f} per track")
-        for text, sel in (("candidates", acc & (A["into"] == 1)),
-                          ("  of them without a bottom hit", acc & (A["into"] == 1) & (A["vetoed"] == 1))):
+        for text, sel, key in (("candidates", acc & (A["into"] == 1), "into"),
+                               ("  of them without a bottom hit", acc & (A["into"] == 1) & (A["vetoed"] == 1),
+                                "into_vetoed")):
             n_sel = int(sel.sum())
+            n_chance = sum(R["counts"][key] * R.get("chance_per_track", 0.0) for R in runs)
             say(f"  {text}: {int((sel & (A['lyso_n'] > 0)).sum())} of {n_sel} with a prompt LYSO event "
-                f"({int((sel & (A['lyso_n'] > 0) & (A['lyso_complete'] == 1)).sum())} with all four corners); "
+                f"({int((sel & (A['lyso_n'] > 0) & (A['lyso_complete'] == 1)).sum())} with all four corners; by "
+                f"chance about {n_chance:.1f}: each run's LYSO rate x the mean width x its tracks); "
                 f"with a delayed one: {int((sel & (A['lyso_delayed_n'] > 0)).sum())} (by chance about "
                 f"{n_sel * rate * (args.delayed_us * 1e3 - w1 + off['offset']) * 1e-9:.1f})")
     say("")
@@ -1510,9 +1731,22 @@ def write_root(out, A, runs, sums, off, sigma, setup, args):
     info["area_rest"] = {"rows": int(len(rest["into"])), "margin_cm": TOP_VIEW_MARGIN_CM,
                          "what": "the accepted tracks within the block's area + margin that 'tracks' leaves out "
                                  "(beside the block, no prompt LYSO event), a few columns: with the rows of 'tracks' "
-                                 "there, every accepted track of the area (L3 corner_select's chance base)"}
+                                 "there, every accepted track of the area (L3 corner_select's chance base); 'run' "
+                                 "is the run's index as in 'tracks' (run_index; since 0.5.0)"}
     have = [R["lyso"] for R in runs if R["lyso"] is not None]          # for the chance coincidences of L3
     info["lyso_rate_hz"] = sum(L["n"] for L in have) / sum(L["span_s"] for L in have) if have else None
+    kept = sum(R["counts"]["clean"] for R in runs)
+    info["lyso_chance_per_track"] = (sum(R["counts"]["clean"] * R.get("chance_per_track", 0.0) for R in runs)
+                                     / kept if kept else None)   # by chance in the prompt window, per kept track
+    info["run_counts"] = {R["name"]: {                          # per run, for L3's selection of runs (0.5.0)
+        "kept": int(R["counts"]["clean"]), "accepted": int(R["counts"]["accepted"]), "into": int(R["counts"]["into"]),
+        "stop": int(R["counts"]["into_vetoed"]), "core": int(R.get("core", 0)), "core_live": int(R.get("core_live", 0)),
+        "lyso_events": int(R["lyso"]["n"]) if R["lyso"] is not None else 0,
+        "lyso_span_s": float(R["lyso"]["span_s"]) if R["lyso"] is not None else 0.0,
+        "chance_per_track": float(R.get("chance_per_track", 0.0)),
+        "core_thru": int(R.get("core_thru", 0)), "core_thru_live": int(R.get("core_thru_live", 0)),
+        "core_thru_pgeo": float(R.get("core_thru_pgeo", 0.0))} for R in runs}
+    info["lyso_live_geo"] = (sums.thru_live / sums.thru_pgeo if sums.thru_pgeo > 0 else None)   # live_geo (0.5.1)
     mc.write_info(tmp, info)
     os.replace(tmp, path)
 
@@ -1548,8 +1782,8 @@ def run(runs_paths, out, args):
     print(f"<1/beta> in dt: {args.inv_beta_text}")
     # pass 1: each run's partial (made first where missing or out of date) and what is measured on all runs at once
     print(f"Pass 1 of 2: the runs' partials ({PARTIAL} in each run's L2/muonic) and what all runs measure together")
-    runs, groups, diffs = [], {}, []
-    n_off_tracks = made = 0
+    runs, groups, diffs, charges, in_walk = [], {}, [], [], []
+    n_off_tracks = n_walk_tracks = made = 0
     for i, p in enumerate(runs_paths):
         t_start = time.time()
         path, meta, new, cal = ensure_partial(p, top, mid, bot, block, lyso_obj, args, near, first.name)
@@ -1570,15 +1804,20 @@ def run(runs_paths, out, args):
             g = groups.setdefault(os.path.realpath(cal), {"dt": [], "pair": []})
             g["dt"].append(flight_dt(Z["T.tof_tm_ns"][clean], Z["T.s_tm_cm"][clean], args.inv_beta_value))
             g["pair"].append(pair)
-            if meta["lyso"] is not None:
+            if meta["lyso"] is not None:     # every (track, LYSO event) pair within +-SEARCH_US, track by track
                 t0 = Z[f"T.t_{mid}"][clean]
-                Lt = Z["N.t"]
+                walk = ((Z["T.crosses_lyso"] == 1) | (Z["T.into"] == 1))[clean]   # the time walk's tracks
+                Lt, Lq = Z["N.t"], Z["N.q"]
                 n_off_tracks += len(t0)
+                n_walk_tracks += int(walk.sum())
                 a = np.searchsorted(Lt, t0 - SEARCH_US * 1e3, "left")
                 b = np.searchsorted(Lt, t0 + SEARCH_US * 1e3, "right")
-                for i0, j0, t in zip(a, b, t0):
-                    if j0 > i0:
-                        diffs.append(Lt[i0:j0] - t)
+                cnt = b - a
+                rep = np.repeat(np.arange(len(t0)), cnt)
+                li = a[rep] + (np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+                diffs.append(Lt[li] - t0[rep])
+                charges.append(Lq[li])
+                in_walk.append(walk[rep])
         runs.append({"index": i, "run": p, "name": meta["name"], "path": path, "calibration": cal,
                      "group": os.path.realpath(cal), "span_s": float(meta["span_s"]),
                      "thresholds": meta["thresholds"], "note": meta["note"],
@@ -1594,8 +1833,16 @@ def run(runs_paths, out, args):
     sigma = early_width(groups, medians, poor_idx)
     n_cal = len(groups)
     del groups
-    off = lyso_offset(np.concatenate(diffs) if diffs else np.zeros(0), n_off_tracks, args)
-    del diffs
+    d_all = np.concatenate(diffs) if diffs else np.zeros(0)
+    off = lyso_offset(d_all, n_off_tracks, args)
+    walk_window(off, d_all, np.concatenate(charges) if charges else np.zeros(0),
+                np.concatenate(in_walk) if in_walk else np.zeros(0, bool), n_walk_tracks, args)
+    del diffs, charges, in_walk, d_all
+    width = (off.get("walk") or {}).get("mean_width_ns", float("nan"))
+    for R in runs:                      # chance LYSO events per track: the run's LYSO rate x the window's mean width
+        L = R["lyso"]
+        ok = L is not None and np.isfinite(L["span_s"]) and L["span_s"] > 0 and np.isfinite(width)
+        R["chance_per_track"] = float(L["n"] / L["span_s"] * width * 1e-9) if ok else 0.0
     # pass 2: the flags, the LYSO matches, the counts and histograms; the rows kept to the end
     print("Pass 2 of 2: flags, LYSO matches, counts")
     sums = Sums(top, mid, bot, args)
@@ -1609,6 +1856,7 @@ def run(runs_paths, out, args):
         glob_med, med = medians[R["group"]]
         centre_run(T, top, mid, glob_med, med, poor_idx, sigma, args)
         match_lyso(T, L, mid, off, args)
+        live_geo(R, T, top, mid, lyso_obj)
         sums.add(R, ordered(T, R["columns"]))
     A = sums.table()
     results = report_and_save(out, runs, A, sums, sigma, n_cal, off, block, lyso_obj, first, top, mid, bot, args)
@@ -1638,6 +1886,7 @@ def run(runs_paths, out, args):
     plot_top_view(ctx, sums, block, lyso_obj, first)
     plot_delayed(ctx, A, sums, runs, mid, bot, args)
     plot_offset(ctx, off)
+    plot_walk(ctx, off)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     print(f"Results in {out}")
     return results
@@ -1661,6 +1910,8 @@ def main():
     ap.add_argument("--window-ns", type=float, default=None,
                     help="Half width of the prompt LYSO window (ns); default 3 sigma of the offset peak, >= 10 ns")
     ap.add_argument("--delayed-us", type=float, default=10.0, help="Delayed LYSO events up to this time (10 us)")
+    ap.add_argument("--no-walk", action="store_true",
+                    help="One prompt window for every LYSO event (until 0.4.8), not a later end for small pulses")
     ap.add_argument("--list", type=int, default=60, help="Candidates listed in the summary (60)")
     ap.add_argument("--all-rows", action="store_true",
                     help="muonic.root keeps every kept track, not only the candidates and the tracks with a "

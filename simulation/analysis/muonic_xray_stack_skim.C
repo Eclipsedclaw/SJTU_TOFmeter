@@ -39,6 +39,12 @@
 // sigma1MeV, tofFwhmT, tofFwhmE, vEff and targetZ; also the Geant4 version of every process (the banner of its
 // log/job<k>.log), as runs can combine processes of several machines (condor/). Skims made in parts: merge them with
 // analysis/skim_merge.C, which merges their conditions too (hadd keeps only the first part's text).
+// Tree "bars" (2026-12-19, for DAQ_YY L3 muonic_xray.py, which applies the lab data's own TOF rules: per-end
+// thresholds, the 30 ns event window, groups, each paddle's resolution): one row per TOF bar, as Geant4 gives it
+// (station, bar, energy of all its deposits, time of its first, energy-weighted point), for the events with a trigger
+// and an entry within kBarsWindowNs of the middle station's measured time; histogram "muonBarE": the muon peak of the
+// bars (the largest bar of each station the primary crossed, when it crossed two or more). No random numbers are
+// drawn for either: "cand" and "info" are the same as without them.
 
 #include <TParameter.h>
 
@@ -93,6 +99,9 @@ bool StationGeometry(const char* dir, int k, double& pitch, bool& bottomAlongY)
 }
 const double kMuonMass = 105.6584;   // MeV
 const double kLightSpeed = 29.9792458;   // cm/ns
+// tree "bars" (2026-12-19): every TOF bar of the events with a trigger and an entry within this long of the middle
+// station's measured time, as Geant4 gives it (no response: L3 muonic_xray.py applies the lab data's own TOF rules)
+const double kBarsWindowNs = 50.;
 // the Geant4 version a process ran with: the banner of its log ("Geant4 version Name: geant4-11-02-patch-02 [MT] ...")
 std::string Geant4Version(const char* dir, int k)
 {
@@ -195,6 +204,15 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   cand->Branch("endProc", &endProc);   // truth: 1 mu- captured at rest, 2 decay at rest, 0 else
   cand->Branch("endT", &endT); cand->Branch("endX", &endX); cand->Branch("endY", &endY); cand->Branch("endZ", &endZ);
   cand->Branch("pbKe", &pbKe);         // truth: its kinetic energy leaving the top lead layer (MeV), -1 if it went round it
+  // every bar of the events L3 can select (kBarsWindowNs), true values: station, bar, energy (MeV, all times), time of
+  // its first deposit (ns), energy-weighted point (cm); and the muon peak of the bars (the primary's stations)
+  auto bars = new TTree("bars", "TOF bars of the triggered events with an entry near the middle time (truth)");
+  int bProc, bEvent, bSt, bBar;
+  float bE, bT, bX, bY, bZ;
+  bars->Branch("proc", &bProc); bars->Branch("event", &bEvent); bars->Branch("st", &bSt); bars->Branch("bar", &bBar);
+  bars->Branch("e", &bE); bars->Branch("t", &bT); bars->Branch("x", &bX); bars->Branch("y", &bY); bars->Branch("z", &bZ);
+  auto muonBarE = new TH1D("muonBarE", "largest bar of each station the primary crossed (2 stations or more);"
+                           "true energy (MeV);bars", 1000, 0., 10.);
   double liveTime = 0.;
   long long muons = 0;
   int files = 0;
@@ -237,13 +255,13 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
     char vol[128] = "", process[128] = "";
     std::vector<int>*layer = nullptr, *hitSrc = nullptr, *barSt = nullptr, *barId = nullptr;
     std::vector<double>*he = nullptr, *ht = nullptr, *hx = nullptr, *hy = nullptr, *be = nullptr, *bt = nullptr,
-    *bx = nullptr, *by = nullptr;
+    *bx = nullptr, *by = nullptr, *bz = nullptr;
     const std::string cLayer = hit + (czt ? "pix" : "layer"), cSrc = hit + "src", cE = hit + "e", cT = hit + "t",
                       cX = hit + "x", cY = hit + "y";
     events->SetBranchStatus("*", 0);
     for (const char* c : {"eventID", "pdg", "ekin", "end_t", "end_x", "end_y", "end_z", "end_ke", "end_vol", "end_proc", "pb_ke", "top_ke",
                           "prim_st", cLayer.c_str(), cSrc.c_str(), cE.c_str(), cT.c_str(), cX.c_str(), cY.c_str(), "bar_st",
-                          "bar_id", "bar_e", "bar_t", "bar_x", "bar_y"})
+                          "bar_id", "bar_e", "bar_t", "bar_x", "bar_y", "bar_z"})
       events->SetBranchStatus(c, 1);
     events->SetBranchAddress("eventID", &eventID); events->SetBranchAddress("pdg", &primary);
     events->SetBranchAddress("ekin", &kin); events->SetBranchAddress("end_t", &tEnd); events->SetBranchAddress("end_z", &zEnd);
@@ -256,9 +274,16 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
     events->SetBranchAddress(cX.c_str(), &hx); events->SetBranchAddress(cY.c_str(), &hy);
     events->SetBranchAddress("bar_st", &barSt); events->SetBranchAddress("bar_id", &barId);
     events->SetBranchAddress("bar_e", &be); events->SetBranchAddress("bar_t", &bt);
-    events->SetBranchAddress("bar_x", &bx); events->SetBranchAddress("bar_y", &by);
+    events->SetBranchAddress("bar_x", &bx); events->SetBranchAddress("bar_y", &by); events->SetBranchAddress("bar_z", &bz);
     struct Hit { double t, e, x, y; int layer, src; double etrue; };
     std::vector<Hit> hits;
+    auto fillBars = [&]() {   // every bar of the current event into tree "bars"
+      bProc = k; bEvent = eventID;
+      for (std::size_t b = 0; b < be->size(); ++b) {
+        bSt = (*barSt)[b]; bBar = (*barId)[b]; bE = (*be)[b]; bT = (*bt)[b]; bX = (*bx)[b]; bY = (*by)[b]; bZ = (*bz)[b];
+        bars->Fill();
+      }
+    };
     for (Long64_t i = 0; i < events->GetEntries(); ++i) {
       events->GetEntry(i);
       // TOF stations: hit above 0.2 MeV, earliest time, bar and energy of the largest bar
@@ -270,6 +295,14 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
         if (st == 0) { tofTop = 1; tTop = std::min(tTop, tb); if (eb > eTop) { eTop = eb; barTop = (*barId)[b]; } }
         if (st == 1) { tofMid = 1; tMid = std::min(tMid, tb); if (eb > eMid) { eMid = eb; barMid = (*barId)[b]; } }
         if (st == 2 && (botFirst < 0. || tb < botFirst)) botFirst = tb;
+      }
+      // the muon peak (histogram muonBarE): the largest bar of each station the primary crossed, if two or more
+      if ((primStations & 1) + (primStations >> 1 & 1) + (primStations >> 2 & 1) >= 2) {
+        double largest[3] = {0., 0., 0.};
+        for (std::size_t b = 0; b < be->size(); ++b)
+          if ((*barSt)[b] >= 0 && (*barSt)[b] < 3) largest[(*barSt)[b]] = std::max(largest[(*barSt)[b]], (*be)[b]);
+        for (int st = 0; st < 3; ++st)
+          if ((primStations >> st & 1) && largest[st] > 0.) muonBarE->Fill(largest[st]);
       }
       // the TOF as measured, seeded per event: the bar energies, then the stations' times and points
       tofRandom.SetSeed(1000003U * k + eventID + 1);
@@ -336,6 +369,7 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
       proc = k; event = eventID; pdg = primary; ekin = kin; endVol = VolumeCode(vol); endT = tEnd; endZ = zEnd; pbKe = kePb;
       endX = xEnd; endY = yEnd;
       keTop = keTopBar; primSt = primStations;
+      bool nearMiddle = false;   // an entry written within kBarsWindowNs of the middle station (with a trigger)
       if (czt) {   // each pixel read out alone: an entry per pixel hit
         for (const auto& h : hits) {
           t = h.t; e = h.e; etrue = h.etrue; n = 1; src = h.src;
@@ -343,8 +377,12 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
           npix = 0; eOther = -e;
           for (const auto& other : hits)
             if (std::abs(other.t - h.t) < 100.) { ++npix; eOther += other.e; }
-          if (e >= 20. && e <= 1000.) cand->Fill();
+          if (e >= 20. && e <= 1000.) {
+            cand->Fill();
+            nearMiddle = nearMiddle || (trig && std::abs(t - tMidM) <= kBarsWindowNs);
+          }
         }
+        if (nearMiddle) fillBars();
         continue;
       }
       pix = -1; npix = 0; eOther = 0.;
@@ -359,8 +397,12 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
           rmax = std::max({rmax, float(std::abs(hits[h].x)), float(std::abs(hits[h].y))});
           src |= hits[h].src;
         }
-        if (e >= 20. && e <= 1000.) cand->Fill();
+        if (e >= 20. && e <= 1000.) {
+          cand->Fill();
+          nearMiddle = nearMiddle || (trig && std::abs(t - tMidM) <= kBarsWindowNs);
+        }
       }
+      if (nearMiddle) fillBars();
     }
   }
   info->Fill();
@@ -397,6 +439,10 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
        "1e5 if beta >= 1; xTgt, yTgt: the track at z = " << targetZ << " cm\n";
   c << "events kept: a middle-TOF hit (true energy above 0.2 MeV) or a primary that stopped (truth), as before the measured "
        "TOF; a trigger whose middle bar is above 0.2 MeV only as measured is missing (a bar at the threshold)\n";
+  c << "tree bars: every TOF bar (truth: station, bar, its energy of all times in MeV, the time of its first deposit, its "
+       "energy-weighted point) of the events with a trigger and an entry within " << kBarsWindowNs << " ns of the middle "
+       "station's measured time; histogram muonBarE: the largest bar of each station the primary crossed, in events where "
+       "it crossed two stations or more (true energy)\n";
   c << "seeds: hit response TRandom3(" << seed + first << "); TOF response TRandom3(1000003 x process + event + 1) per event\n";
   output.cd();   // the input files were the current directory
   TNamed("conditions", c.str().c_str()).Write();
@@ -414,5 +460,6 @@ void muonic_xray_stack_skim(const char* dir = "output/muonic_xray_stack", int fi
   if (pixelsPerSide > 0) TParameter<double>("pixelsPerSide", pixelsPerSide, 'f').Write();   // pixel panels (czt_*)
   output.Write();
   printf("%s", c.str().c_str());
-  printf("%s: %d processes, %.2f days, %lld candidates\n", out, files, liveTime / 86400., cand->GetEntries());
+  printf("%s: %d processes, %.2f days, %lld candidates, %lld bar rows\n", out, files, liveTime / 86400., cand->GetEntries(),
+         bars->GetEntries());
 }

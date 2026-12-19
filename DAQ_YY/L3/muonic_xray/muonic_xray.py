@@ -24,7 +24,8 @@ Selection, with L2 muonic's flags:
                       missing; no crystal); shown apart
     crystal           the four-corner events' crystal (L2 muonic: the setup's ID map on pqrs_area.py's flood map,
                       positions from the corner heights since pqrs_area.py 1.6.0), counted per crystal
-Expected by chance: L2's LYSO event rate x the prompt window x the candidates (Lu-176 in the crystals).
+Expected by chance: L2's LYSO event rate x the prompt window x the candidates (Lu-176 in the crystals); with L2
+muonic_select.py 0.5.0 each run's own rate x its window (wider for small pulses: time walk) x its candidates.
 Bottom TOF veto (0.12.0, the user 2026-12-17): the final LYSO spectra (stop_spectrum, stop_spectrum_xray,
 stop_spectrum_logx) show only the candidates without any hit in the bottom layer (L2's 'vetoed' = 1: a muon that
 stops in the block does not reach it; in the al_60d simulation 0.4 % of the Al X-ray events have a bottom hit), and
@@ -38,6 +39,37 @@ their points into the block and onto the bottom layer inside its outer edges, no
 half the prompt window of the middle TOF (its LYSO time has no error) with every pixel added (as the four corners),
 smeared on to the data's resolution (L3 lyso_energy's sigma/E), its own Lu-176 alone left out (the chance expectation
 stands for it); each band scaled to the TOF data's duration (corner_select.exposure_s) x the LYSO's live share.
+Corner model (0.14.0, the user 2026-12-19): the orange lines show the simulated events as the real panel records
+them. Each pixel's light is shared over its crystal's four corners with the median charge shares of that crystal's
+four-corner prompt events in L2 (fewer than CORNER_MIN_EVENTS: the mean of its neighbours; pixel -> crystal by
+PANEL_FRAME, checked on the muons through the panel), counted as photoelectrons (Poisson; the data's sigma/E all taken
+as photoelectron statistics) and divided by k x the crystal's factor (L3 lyso_energy's crystals.csv); a corner's
+height is its charge / tau (charge / height of big pulses), at least the crystal's weakest height share x s. A corner
+fires when its height reaches its run's threshold (the runs' .conf; each run weighted by its candidates without a
+bottom hit x its live share); the event counts when any corner fires (stop_spectrum_xray) or all four
+(stop_spectrum_xray_four), its energy k x the corners that fired, as in the data. Without crystals.csv, a calibration
+or the .conf files the orange lines stay the ideal panel's. The summary's table per energy range adds the late LYSO
+events: candidates without a prompt LYSO event whose first later one comes up to WALK_END_NS after the middle TOF
+(time walk: a small pulse crosses the threshold later and misses the prompt window; not in the spectra). Since L2
+muonic_select.py 0.5.0 the prompt window follows the walk, so the late events left are those beyond it.
+Signal only (0.15.0, the user 2026-12-19): the orange line is the simulation's events with a muonic X-ray of the
+block alone (src bit 1), not its other events (background; it confused); every selected simulated event stays in
+the summary as a check (not drawn).
+Runs (0.15.0, --runs A-B, A-, -B or A; the user 2026-12-19: the right data start at run 200): only those runs of
+the L2 results; their counts, live share, LYSO rate and chance come from L2's counts per run (muonic_select.py
+0.5.0), so the simulation's scaling (exposure x live share) and its thresholds follow the selected runs.
+The data's TOF selection on the simulation (0.15.0, the user 2026-12-19: 'match simulation cut to it'): with skims
+that hold the tree 'bars' (muonic_xray_stack_skim.C since 2026-12-19: every bar's true energy, first time and
+position) tof_select() applies L0/L1/L2's own rules to the bars: each end's height (the paddle's muon peak in the
+data x E / the simulation's muon peak E_MPV from the skims' muonBarE, x exp(+-u / lambda)) against its trigger
+threshold (SIM_TOF_THRESHOLD x the channel's raw threshold, an erf turn-on of SIM_TOF_THR_WIDTH), A-B pairs, the
+hits within setup.events.window_ns of the first, u smeared with the paddle's measured position error, 'outside',
+the neighbour groups and the layer points of L2 muonic_select.py (imported), clean, accepted (bottom_sigma), into,
+and no bottom hit; every paddle kept (the user 2026-12-12: the simulation is the ideal detector), each with its own
+measured calibration (the runs' info['calibrations'], weighted by their kept tracks). The LYSO energy counts within
+half the prompt window of that TOF time. The scale is the LYSO's live share for muons that really cross the panel
+(L2 muonic_select.py 0.5.1, lyso_live_geo), not the share of the lines through its core (which also counts lines
+that miss it). Skims without 'bars': the old simple selection.
 
 Energy (since 0.9.0, the user's choice 2026-12-15): the spectra use the Lu-176 scale of L3 lyso_energy, E = k x s
 through 0 with k from the panel's own Lu-176 spectrum fitted with Geant4's Lu-176 decays at 150-1000 keV, nearest the
@@ -71,12 +103,14 @@ Usage (ROOT's environment, /usr/bin/python3):
     --scale lu176 (default) | muon: the spectra's keV scale
     --sim DIR | none: the simulation's skims for stop_spectrum_xray and corner/ (default: SIM_DEFAULT when it holds
                       them; corner/ then falls back to al_60d)
+    --runs 200-: only runs 200 and later of the L2 results (A-B, A-, -B or A; needs muonic_select.py 0.5.0)
 Needs L2 muonic's results of the same runs, made by muonic_select.py 0.3.2 or later on LYSO events of
 pqrs_area.py 1.1.0 or later.
 Output (several runs: <data>/combined/runAAAAA-BBBBB/L3/muonic_xray; one run: runNNNNN/L3/muonic_xray; an L2 muonic
 folder given: the L3/muonic_xray beside its L2; or --out):
-    muonic_xray_summary.txt   the selection step by step, the LYSO's live share, the chance expectation, the keV
-                              scales, the calibration points and the line, the events
+    muonic_xray_summary.txt   the selection step by step, the LYSO's live share, the chance expectation, the
+                              simulation and its corner model, the table per energy range (with the late LYSO
+                              events), the keV scales, the calibration points and the line, the events
     stop_lyso_events.csv      every candidate with a prompt LYSO event (with its energy_kev on the spectra's scale,
                               energy_kev_line on the fitted line, and its bottom hits)
     plots/ (one plot per file; the spectra in keV, or in ADC x ns without a keV scale):
@@ -97,8 +131,12 @@ folder given: the L3/muonic_xray beside its L2; or --out):
         stop_spectrum_xray               every prompt LYSO event of the candidates with a charge, four corners or
                                          not, as a line (the four-corner ones also on their own), at 20-500 keV in
                                          5 keV bins (the simulation's spectra's range), the muonic Al lines marked
-                                         (only with the keV scale); the simulation's expectation in orange (dashed:
-                                         its events with a muonic X-ray of the block)
+                                         (only with the keV scale); in orange the simulation's muonic X-ray events
+                                         of the block (the signal only, 0.15.0; with the corner model: any corner
+                                         above the threshold)
+        stop_spectrum_xray_four          (0.14.0, with the corner model) its four-corner events (blue) against the
+                                         simulation's muonic X-ray events with all four corners above the threshold
+                                         (orange)
         stop_spectrum_logx               the same on a log energy axis from 10 keV (bins of equal width in log E):
                                          the X-ray range and the muon peak in one view
         stop_crystals                    the 20 x 20 panel: the candidates' four-corner prompt LYSO events per
@@ -120,6 +158,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import argparse
 import csv
 import datetime
+import glob
 import json
 import math
 import re
@@ -141,7 +180,7 @@ sys.path.insert(0, HERE)
 import energy_points as ep  # noqa: E402  (the calibration points and the line; the hump fit)
 from energy_points import fit_humps, two_gauss, HUMP_VARIATIONS  # noqa: E402,F401  (here until 0.8.1)
 
-VERSION = "0.13.0"
+VERSION = "0.15.0"
 L2_FILE = "muonic.root"
 ID_MAP_SUFFIX = "_lyso_id_map.csv"   # setups/<setup>_lyso_id_map.csv: the crystal spots (pqrs_area.py --build-id-map)
 NPIX = 20                       # crystals per side of the LYSO panel
@@ -169,9 +208,24 @@ AL_MODEL = "65.7, 88.7, 354.9 and 420.6 keV"   # the same lines in Geant4's casc
 SIM_ROOT = "/data/data/jiancheng/SJTU_TOFmeter-work/output/lyso/analysis"   # the TOFmeter LYSO runs' skims
 SIM_DEFAULT = os.path.join(SIM_ROOT, "al_lab")   # stop_spectrum_xray's simulation (--sim): the lab setup (2026-12-18)
 SIM_Z_MIDDLE = 40.1             # cm: the simulation's z of the middle layer (this frame's z = 0)
-SIM_BOTTOM_NS = (-5.0, 50.0)    # its bottom hit: this long around its middle TOF (as corner_select)
+SIM_BOTTOM_NS = (-5.0, 50.0)    # its bottom hit: this long around its middle TOF (skims without tree 'bars' only)
+SIM_TOF_THRESHOLD = 0.904       # the data's TOF (0.15.0): a channel's trigger threshold (raw samples) in L0's filtered
+SIM_TOF_THR_WIDTH = 0.064       # heights: run 200's clean pulses turn on at 452 +- 32 ADC for the 500 ADC threshold
+SIM_BARS_NS = 50.0              # the skims' tree 'bars': events with an entry within 50 ns of the middle TOF
+SIM_SOURCES = ("muonic X-rays of the block", "muonic X-rays of other volumes", "nuclear-capture gammas",
+               "other particles (electrons, the muon itself, ...)")   # the skims' src bits 1, 2, 4, the rest
+SIM_ENDS = ("the block", "an Al plate of the frame", "a TOF paddle", "the LYSO panel", "elsewhere, or it went on")
 SIM_SEED = 20261218             # its extra smearing (the same plot every time)
 SIM_BANDS = {"slow": "muons below 1 GeV", "fast": "muons above 1 GeV"}   # its two runs (condor/..._czt_submit.sh)
+SIM_END = 1000.0                # keV: the simulation's spectra up to here (its skims keep entries of 20-1000 keV)
+CRYSTALS_FILE = os.path.join("lyso_energy", "crystals.csv")   # in an L3 folder: per crystal its weakest-corner share
+CORNER_MIN_EVENTS = 10          # corner model (0.14.0): four-corner prompt events a crystal needs for its own shares
+CORNER_TAU_RING = 3             # ... charge / height of big pulses from the crystals of this ring and inwards (1 = edge)
+PANEL_FRAME = ("rows along +y, columns along -x",            # the crystals in the setup frame: row = iy + 1, column =
+               lambda ix, iy: iy * NPIX + (NPIX - ix))        # 20 - ix of the simulation's pixel ix * 20 + iy (tracks
+                                                              # through the panel against their crystals, 2026-12-19)
+WALK_END_NS = 80.0              # LYSO time - middle TOF: late (time-walked) low-energy LYSO events reach this far
+RANGES = ((20, 100), (100, 200), (200, 300), (300, 400), (400, 500), (500, 1000))   # keV: the summary's table
 LU_ONSETS = ((290.0, "the 307 keV γ escaped: 88 + 202 keV kept"),    # keV: where a Lu-176 decay's panel sum starts
              (395.0, "the 202 keV γ escaped: 88 + 307 keV kept"),    # (its electron, 0-596 keV, adds on top)
              (597.0, "all three γ kept: 88 + 202 + 307 keV"))
@@ -227,6 +281,65 @@ def load(path):
     if missing:
         sys.exit(f"ERROR: {path} has no {', '.join(missing)} (made by {info.get('script', '?')}): rerun "
                  "../../scripts/pqrs_area.py (1.1.0 or later), then ../../L2/muonic/muonic_select.py (0.3.2 or later)")
+    return T, info
+
+
+def parse_runs(text):
+    """--runs: 'A-B', 'A-', '-B' or 'A' (run numbers) -> (first, last), None for an open side."""
+    m = re.fullmatch(r"\s*(\d*)\s*(-?)\s*(\d*)\s*", text or "")
+    if not m or not (m.group(1) or m.group(3)) or (m.group(3) and not m.group(2)):
+        sys.exit(f"ERROR: --runs {text!r}: give A-B, A-, -B or A (run numbers, e.g. 200-)")
+    a = int(m.group(1)) if m.group(1) else None
+    return a, (int(m.group(3)) if m.group(3) else (None if m.group(2) else a))
+
+
+def run_number(name):
+    """run00200 -> 200 (-1 without a number at its end)."""
+    m = re.search(r"(\d+)$", os.path.basename(os.path.normpath(name)))
+    return int(m.group(1)) if m else -1
+
+
+def select_runs(T, info, text):
+    """--runs (0.15.0): only the runs FIRST..LAST of the L2 results. Their rows, and the counts, the LYSO rate and
+    the chance per track rebuilt from L2's counts per run (muonic_select.py 0.5.0), so that everything after it (the
+    live share, the chance expectation, the simulation's scaling, corner/) belongs to these runs alone."""
+    a, b = parse_runs(text)
+    names = {int(v): k for k, v in (info.get("run_index") or {}).items()}
+    keep = sorted(i for i, nm in names.items()
+                  if (a is None or run_number(nm) >= a) and (b is None or run_number(nm) <= b))
+    if not keep:
+        sys.exit(f"ERROR: --runs {text}: none of the {len(names)} runs of these L2 results")
+    rc = info.get("run_counts") or {}
+    lost = [names[i] for i in keep if names[i] not in rc]
+    if lost:
+        sys.exit(f"ERROR: --runs needs L2 muonic's counts per run (muonic_select.py 0.5.0 or later); "
+                 f"{'none' if not rc else ', '.join(lost)} in this file: rerun ../../L2/muonic/muonic_select.py")
+    m = np.isin(T["run"].astype(int), keep)
+    T = {k: v[m] for k, v in T.items()}
+    info = dict(info)
+    kept = {names[i] for i in keep}
+    info["run_index"] = {nm: i for nm, i in (info.get("run_index") or {}).items() if nm in kept}
+    runs, cals = info.get("runs") or [], info.get("calibrations") or []
+    mine = [os.path.basename(os.path.normpath(r)) in kept for r in runs]
+    info["runs"] = [r for r, k in zip(runs, mine) if k]
+    if len(cals) == len(runs):                       # each run's L1 calibration file (the simulation's TOF)
+        info["calibrations"] = [c for c, k in zip(cals, mine) if k]
+    C = [rc[nm] for nm in sorted(kept)]
+
+    def tot(key):
+        return sum(c.get(key, 0) for c in C)
+    info["counts"] = dict(info.get("counts") or {}, kept=tot("kept"), accepted=tot("accepted"), into=tot("into"),
+                          stop=tot("stop"), core=tot("core"), core_live=tot("core_live"))
+    if all("core_thru_pgeo" in c for c in C):         # L2 0.5.1: the live share for muons that cross the panel
+        info["lyso_live_geo"] = tot("core_thru_live") / tot("core_thru_pgeo") if tot("core_thru_pgeo") > 0 else None
+    else:
+        info.pop("lyso_live_geo", None)
+    info["lyso_rate_hz"] = tot("lyso_events") / tot("lyso_span_s") if tot("lyso_span_s") > 0 else None
+    if tot("kept") > 0:
+        info["lyso_chance_per_track"] = sum(c.get("kept", 0) * c.get("chance_per_track", 0.0) for c in C) / tot("kept")
+    info["run_keep"], info["runs_text"] = keep, text
+    print(f"--runs {text}: {len(keep)} of {len(names)} runs ({run_number(names[keep[0]])}-"
+          f"{run_number(names[keep[-1]])}), {int(m.sum())} of {len(m)} rows")
     return T, info
 
 
@@ -455,6 +568,9 @@ def numbers(T, info):
         S.n_core, S.n_core_live = int(cnt["core"]), int(cnt["core_live"])
         S.n_clean, S.n_accepted, S.n_into = int(cnt["kept"]), int(cnt["accepted"]), int(cnt["into"])
     S.live = S.n_core_live / S.n_core if S.n_core else float("nan")
+    geo = info.get("lyso_live_geo")             # L2 0.5.1: the live share for muons that really cross the panel
+    S.live_geo = float(geo) if geo is not None and np.isfinite(float(geo)) and float(geo) > 0 else float("nan")
+    S.live_sim = S.live_geo if np.isfinite(S.live_geo) else S.live     # the simulation's scale (0.15.0)
     through = S.clean & (T["crosses_lyso"] == 1) & (T["vetoed"] == 0) & (T["lyso_n"] > 0) & \
         (T["lyso_complete"] == 1) & np.isfinite(T["lyso_q"])        # for L3 lyso_energy's stop candidates
     S.n_through = int(through.sum())
@@ -464,9 +580,23 @@ def numbers(T, info):
     rate = info.get("lyso_rate_hz")
     S.rate = float(rate) if rate is not None else float("nan")
     width = (S.window[1] - S.window[0]) if S.window else float("nan")
-    S.chance = int(S.stop.sum()) * S.rate * width * 1e-9
+    walk = off.get("walk") or {}                # L2 0.5.0: the window follows the time walk (wider for small pulses)
+    S.walk = walk if walk.get("hi_ns") and not walk.get("off") else None
+    S.width = float(walk.get("mean_width_ns", width)) if S.walk is not None else width
     S.veto = S.stop & S.no_bottom               # the final spectra's candidates: the bottom TOF veto (0.12.0)
-    S.chance_veto = int(S.veto.sum()) * S.rate * width * 1e-9
+    rc = info.get("run_counts") or {}
+    per_run = {int(i): float(rc.get(nm, {}).get("chance_per_track", np.nan))
+               for nm, i in (info.get("run_index") or {}).items()}
+    if per_run and all(np.isfinite(v) for v in per_run.values()):     # each run's own LYSO rate x window (L2 0.5.0)
+        lut = np.full(max(per_run) + 1, np.nan)
+        for i, v in per_run.items():
+            lut[i] = v
+        c = lut[T["run"].astype(int)] if len(T["run"]) else np.zeros(0)
+        S.chance, S.chance_veto, S.chance_by_run = float(c[S.stop].sum()), float(c[S.veto].sum()), True
+    else:
+        S.chance = int(S.stop.sum()) * S.rate * width * 1e-9
+        S.chance_veto = int(S.veto.sum()) * S.rate * width * 1e-9
+        S.chance_by_run = False
     return S
 
 
@@ -606,12 +736,406 @@ def scale_text(E):
             + (f"; {E.note}." if E.note else "."))
 
 
-# ---- the simulation (0.13.0) ----
+# ---- the simulation (0.13.0) and the real panel's corners (0.14.0) ----
 
-def sim_spectrum(folder, T, info, S, lu, edges):
+def read_crystals(out, info):
+    """L3 lyso_energy's crystals.csv (in the L3 folder beside this step's, else the first of the runs' own): per
+    crystal its ring (1 = the edge), weakest-corner share (height / s) and factor f. (dict, "") or (None, why)."""
+    own = os.path.join(os.path.dirname(out), CRYSTALS_FILE)
+    paths = [own] if os.path.isfile(own) else [
+        p for p in (os.path.join(mc.level_dir(mc.current_path(r), "L3"), CRYSTALS_FILE) for r in info.get("runs") or [])
+        if os.path.isfile(p)]
+    n = NPIX * NPIX
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", newline="") as f:
+                rows = list(csv.DictReader(f))
+            ring, w, fac = np.zeros(n + 1, int), np.full(n + 1, np.nan), np.full(n + 1, np.nan)
+            for r in rows:
+                c = int(r["crystal"])
+                if 1 <= c <= n:
+                    ring[c] = int(r["ring"])
+                    w[c] = float(r["weakest_share"]) if r.get("weakest_share") else np.nan
+                    fac[c] = float(r["factor"]) if r.get("factor") else np.nan
+        except (OSError, ValueError, KeyError) as e:
+            print(f"  {p}: cannot be read ({e}), left out")
+            continue
+        return {"ring": ring, "w": w, "f": fac, "path": p}, ""
+    return None, f"no L3/{CRYSTALS_FILE.replace(os.sep, '/')} of these runs (made by ../lyso_energy/lyso_energy.py)"
+
+
+def fill_grid(values):
+    """values: one row per crystal number (0 unused, then (row - 1) x 20 + column), one column or more; each crystal
+    without a value (NaN) gets the mean of its neighbours with one, repeated until every crystal has one."""
+    v = np.array(values, dtype=float)
+    g = v[1:].reshape(NPIX, NPIX, -1)
+    for _ in range(2 * NPIX):
+        miss = ~np.isfinite(g[..., 0])
+        if not miss.any() or miss.all():
+            break
+        new = g.copy()
+        for i, j in zip(*np.nonzero(miss)):
+            nb = g[max(i - 1, 0):i + 2, max(j - 1, 0):j + 2].reshape(-1, g.shape[2])
+            nb = nb[np.isfinite(nb[:, 0])]
+            if len(nb):
+                new[i, j] = nb.mean(axis=0)
+        g = new
+    v[1:] = g.reshape(NPIX * NPIX, -1)
+    return v
+
+
+def run_thresholds(T, S, info):
+    """Every run's LYSO threshold (ADC: the highest of the four corner channels in its .conf, runNNNNN/dat) and its
+    share of the simulation's expectation: its candidates without a bottom hit x its live share (its candidates
+    through the core with a prompt LYSO event, as L2's live share). ({threshold: weight}, runs without a .conf)."""
+    path = os.path.join(mc.SETUPS, f"{info.get('setup')}.toml")
+    chans = mc.load_setup(path).detectors.get("LYSO", {}) if os.path.isfile(path) else {}
+    if any(r not in chans for r in "PQRS"):
+        return {}, ["(no LYSO channels in the setup)"]
+    names, th, lost = {int(v): k for k, v in (info.get("run_index") or {}).items()}, {}, []
+    for r in info.get("runs") or []:
+        confs = sorted(glob.glob(os.path.join(mc.current_path(r), "dat", "*.conf")))
+        t = [mc.RunConf(confs[0]).threshold(int(chans[c])) for c in "PQRS"] if confs else [None]
+        if all(x is not None for x in t):
+            th[os.path.basename(os.path.normpath(r))] = float(max(t))
+        else:
+            lost.append(os.path.basename(os.path.normpath(r)))
+    core = S.clean & (T["lyso_core"] == 1) & S.into & (T["vetoed"] == 0)
+    runs, weights = T["run"].astype(int), {}
+    for i in np.unique(runs):
+        m = runs == i
+        n_core, t = int((core & m).sum()), th.get(names.get(int(i), ""))
+        w = float((S.no_bottom & m).sum()) * ((core & m & (T["lyso_n"] > 0)).sum() / n_core if n_core else 0.0)
+        if w > 0 and t is not None:
+            weights[t] = weights.get(t, 0.0) + w
+    total = sum(weights.values())
+    return ({t: v / total for t, v in sorted(weights.items())} if total > 0 else {}), lost
+
+
+def orientation_check(T):
+    """PANEL_FRAME against the data: the median distance between the line of the muons through the panel (four
+    corners, a crystal, above 1.5 MeV by the panel's median) and their crystal's centre, for the 8 ways the crystal
+    grid could lie in the setup frame. (this frame's distance, the best other's, its name, muons) or None."""
+    m = (T["lyso_n"] > 0) & (T["lyso_complete"] == 1) & (T["lyso_crystal"] >= 1) & (T["crosses_lyso"] == 1) & \
+        np.isfinite(T["lyso_q"])
+    if m.sum() < 100:
+        return None
+    m &= T["lyso_q"] > 0.6 * np.median(T["lyso_q"][m])
+    x, y, xp, yp = (np.asarray(T[c][m], float) for c in ("x_lyso", "y_lyso", "lyso_xp_cm", "lyso_yp_cm"))
+    got = {}
+    for swap in (False, True):          # x from the row coordinate xp (or, swapped, from the column one yp), y the other
+        for sx in (1, -1):
+            for sy in (1, -1):
+                u, v = (sx * yp, sy * xp) if swap else (sx * xp, sy * yp)     # the crystal's centre in the setup frame
+                got[(swap, sx, sy)] = float(np.median(np.hypot(x - u, y - v)))
+
+    def name(key):
+        swap, sx, sy = key
+        return (f"rows along {'+' if sy > 0 else '-'}y, columns along {'+' if sx > 0 else '-'}x" if swap else
+                f"rows along {'+' if sx > 0 else '-'}x, columns along {'+' if sy > 0 else '-'}y")
+    here = (True, -1, 1)                # PANEL_FRAME: x = -yp, y = +xp
+    best = min((d, key) for key, d in got.items() if key != here)
+    return got[here], best[0], name(best[1]), int(m.sum())
+
+
+def corner_model(out, T, S, info, lu):
+    """The real panel's four corners for the simulation (0.14.0): per crystal the share of its light in each corner
+    (the median charge share of its four-corner prompt events in L2; crystals with fewer than CORNER_MIN_EVENTS: the
+    mean of their neighbours), the height per unit s of each corner (that share / tau, and at least the crystal's
+    weakest-corner share of L3 lyso_energy: tau = charge / height of big pulses, the median of the inner crystals'
+    weakest charge share / weakest height share), the crystal factor f, the photoelectrons per keV (from the data's
+    sigma/E: all of it counted as photoelectron statistics) and the runs' thresholds with their weights.
+    (Namespace, "") or (None, why)."""
+    if lu is None or not lu.get("json"):
+        return None, "no single L3 lyso_energy calibration (k, sigma/E) of these runs"
+    a = float(lu["json"].get("sigma_over_e_at_662_kev") or "nan")
+    if not (np.isfinite(a) and a > 0):
+        return None, "no sigma/E in L3 lyso_energy's calibration"
+    X, why = read_crystals(out, info)
+    if X is None:
+        return None, why
+    n = NPIX * NPIX
+    q = np.stack([T[f"lyso_q{c}"] for c in "PQRS"], axis=1).astype(float)
+    s, c = T["lyso_q"].astype(float), T["lyso_crystal"].astype(int)
+    ok = (T["lyso_n"] > 0) & (T["lyso_complete"] == 1) & (s > 0) & (c >= 1) & (c <= n) & np.all(np.isfinite(q), axis=1)
+    counts = np.bincount(c[ok], minlength=n + 1)
+    rho = np.full((n + 1, 4), np.nan)
+    share, cc = q[ok] / s[ok, None], c[ok]
+    for k in np.flatnonzero(counts >= CORNER_MIN_EVENTS):
+        r = np.median(share[cc == k], axis=0)
+        rho[k] = r / r.sum()
+    measured = np.isfinite(rho[:, 0])
+    if measured.sum() < 10:
+        return None, f"only {int(measured.sum())} crystals with {CORNER_MIN_EVENTS} four-corner prompt events"
+    w_measured = np.isfinite(X["w"])
+    inner = measured & w_measured & (X["ring"] >= CORNER_TAU_RING)
+    if inner.sum() < 10:
+        return None, "too few inner crystals with both a charge share and L3 lyso_energy's weakest-corner share"
+    tau = float(np.median(np.min(rho[inner], axis=1) / X["w"][inner]))
+    rho = fill_grid(rho)
+    rho[1:] /= rho[1:].sum(axis=1, keepdims=True)
+    w = fill_grid(X["w"][:, None])[:, 0]
+    f = np.where(np.isfinite(X["f"]) & (X["f"] > 0), X["f"], 1.0)
+    weights, lost = run_thresholds(T, S, info)
+    if not weights:
+        return None, "no run with a LYSO threshold in its .conf and a live share"
+    return argparse.Namespace(rho=rho, eta=np.maximum(rho / tau, w[:, None]), f=f, tau=tau, a=a, k=lu["k"],
+                              npe=1.0 / (a * a * 662.0), measured=int(measured[1:].sum()),
+                              w_measured=int(w_measured[1:].sum()), events=int(ok.sum()), weights=weights, lost=lost,
+                              crystals=X["path"], orientation=orientation_check(T)), ""
+
+
+def corner_signals(cm, rng, first, et, pix):
+    """The simulated events' corner charges q (ADC x ns) and heights h (ADC), one row per event (rows first[i] ..
+    first[i + 1] - 1 its pixels' true energies et, keV, and pixel numbers pix): each pixel's light shared out over the
+    corners of its crystal, as photoelectrons (Poisson), divided by its crystal's k x f; heights with each corner's
+    height per unit s."""
+    crys = PANEL_FRAME[1](pix // NPIX, pix % NPIX)
+    lam = cm.npe * np.maximum(et, 0.0)[:, None] * cm.rho[crys]
+    q = rng.poisson(lam) / cm.npe / (cm.k * cm.f[crys])[:, None]
+    h = q * (cm.eta[crys] / cm.rho[crys])
+    return np.add.reduceat(q, first, axis=0), np.add.reduceat(h, first, axis=0)
+
+
+def walk_check(T, S, info, k):
+    """Late LYSO events (time walk: a small pulse crosses the threshold later): the candidates without a bottom hit
+    and without a prompt LYSO event whose first later LYSO event comes from the end of the prompt window to
+    WALK_END_NS, per energy range of RANGES, with the random ones expected there (those at 2-10 us, scaled to that
+    width), and the prompt events with a charge in the same ranges. dict or None (no delayed columns in L2)."""
+    cols = ("lyso_delayed_n", "lyso_delayed_dt_ns", "lyso_delayed_q")
+    if not S.window or any(c not in T for c in cols) or not np.isfinite(k):
+        return None
+    w1, dt = float(S.window[1]), np.asarray(T["lyso_delayed_dt_ns"], float)
+    later = S.no_bottom & (T["lyso_n"] == 0) & (T["lyso_delayed_n"] > 0) & np.isfinite(dt)
+    e_late, e_prompt = np.asarray(T["lyso_delayed_q"], float) * k, np.asarray(T["lyso_q"], float) * k
+    walked, flat = later & (dt >= w1) & (dt < WALK_END_NS), later & (dt >= 2000.0) & (dt < 10000.0)
+    prompt = S.prompt & S.no_bottom & np.isfinite(e_prompt) & (e_prompt > 0)
+    rows = []
+    for lo, hi in RANGES:
+        def n(sel, e):
+            return int((sel & (e >= lo) & (e < hi)).sum())
+        rows.append((lo, hi, n(prompt, e_prompt), n(walked, e_late), n(flat, e_late) * (WALK_END_NS - w1) / 8000.0))
+    return {"w1": w1, "rows": rows, "walk": S.walk is not None}
+
+
+def sim_mip(folder, bands):
+    """The simulation's muon peak in a paddle (MeV), found as L1 finds the data's (calibrate.py: a Moyal fit of the
+    signal of the muons that cross two layers or more): the skims' histogram muonBarE (the largest bar of each station
+    the primary crossed, when it crossed two or more), the bands added by their muon rate (1 / their live time).
+    (MeV, "") or (None, why)."""
+    R, total, edges = mc.ROOT, None, None
+    for band in bands:
+        p = os.path.join(folder, f"xray_skim_{band}.root")
+        f = R.TFile.Open(p)
+        h = f.Get("muonBarE")
+        if not h:
+            f.Close()
+            return None, f"no histogram muonBarE in {p} (a skim made before 2026-12-19)"
+        n = h.GetNbinsX()
+        c = np.array([h.GetBinContent(i) for i in range(1, n + 1)])
+        edges = np.array([h.GetBinLowEdge(i) for i in range(1, n + 2)])
+        f.Close()
+        c /= float(R.RDataFrame("info", p).Sum("live_time").GetValue())
+        total = c if total is None else total + c
+    if total is None or total.sum() <= 0:
+        return None, "an empty muonBarE"
+    k = np.round(total / total.sum() * 200000).astype(int)          # ~200,000 values for the unbinned fit
+    fit = mc.moyal_fit(np.repeat(0.5 * (edges[1:] + edges[:-1]), k))
+    return (float(fit["mpv"]), "") if fit is not None else (None, "the Moyal fit of muonBarE failed")
+
+
+def tof_calibration(info, setup):
+    """The TOF constants of these runs for the simulation's TOF (0.15.0): per paddle its position resolution sigma_u
+    ((v / 2) x sigma(tA - tB), cm), attenuation length (cm) and sigma(tA - tB) (ns), per channel its muon peak at the
+    paddle's centre and its trigger threshold (ADC): the means over the runs' L1 calibration.json (L2's info), each
+    run weighted by its kept tracks. (Namespace, "") or (None, why)."""
+    runs, cals = info.get("runs") or [], info.get("calibrations") or []
+    if not runs or len(cals) != len(runs):
+        return None, "no L1 calibration files of these runs in L2 muonic's info"
+    rc, vals = info.get("run_counts") or {}, {}
+    for r, path in zip(runs, cals):
+        w = float((rc.get(os.path.basename(os.path.normpath(r))) or {}).get("kept", 1))
+        try:
+            C = mc.read_json(path)
+        except (OSError, ValueError) as e:
+            return None, f"{path} cannot be read ({e})"
+        for p in setup.paddles:
+            c = (C.get("paddles") or {}).get(p.name) or {}
+            got = [("sig_u", mc.position_sigma(C, p, setup)), ("lam", c.get("attenuation_cm")),
+                   ("sig_t", c.get("tdiff_sigma_ns", setup.calibration["tdiff_sigma_ns"]))]
+            for end in "AB":
+                ch = (C.get("channels") or {}).get(str(p.channels.get(end))) or {}
+                got += [(f"mip{end}", ch.get("mip_adc")), (f"thr{end}", ch.get("threshold_adc"))]
+            for k, v in got:
+                if w > 0 and v is not None and np.isfinite(float(v)) and float(v) > 0:
+                    vals.setdefault((k, p.index), []).append((w, float(v)))
+    n = max(p.index for p in setup.paddles) + 1
+    out = {}
+    for k in ("sig_u", "lam", "sig_t", "mipA", "mipB", "thrA", "thrB"):
+        a = np.full(n, np.nan)
+        for p in setup.paddles:
+            v = vals.get((k, p.index))
+            if v:
+                a[p.index] = sum(w * x for w, x in v) / sum(w for w, _ in v)
+        miss = [p.index for p in setup.paddles if not np.isfinite(a[p.index])]
+        if len(miss) == len(setup.paddles):
+            return None, f"no {k} in the runs' calibration files"
+        a[miss] = np.nanmedian(a)                    # a paddle without it: the median of the others
+        out[k] = a
+    return argparse.Namespace(**out, runs=len(runs), files=sorted(set(cals))), ""
+
+
+def tof_select(B, setup, cal, e_mpv, names, pitch, rng, bottom_sigma, block):
+    """The data's TOF selection on the simulated events (0.15.0, the user 2026-12-19: "match simulation cut to it"),
+    from the skims' tree 'bars' (each bar's true energy E, first time and energy-weighted point; B sorted by event):
+      ends    each end's height = its channel's muon peak x E / e_mpv x exp(+-u / lambda) (u along the paddle from
+              its centre, + towards its A end); an end above its threshold (in L0's filtered heights:
+              SIM_TOF_THRESHOLD x threshold_adc, spread SIM_TOF_THR_WIDTH) fires: both a two-end hit, one a one-end
+              hit (L0 build_events)
+      event   the hits within the setup's window_ns of the event's first hit (L0)
+      hits    u_meas = u + Gauss(the paddle's sigma_u), outside = |u_meas| > L/2 + 3 sigma_u, crossing time +
+              Gauss(sigma(tA - tB) / 2), signal sqrt(hA hB) (L1 hits.py)
+      groups  a layer's two-end hits by falling signal, side-by-side paddles within MERGE_DT_NS one particle
+              (mc.neighbour_groups, as L1); the layer's point: its hits weighted by their signal (L2 tracking)
+      cuts    clean: one group in the top and in the middle layer, neither main hit outside; accepted: the line
+              meets the bottom layer bottom_sigma inside its outer edges; into: a path in the block; no_bottom: no
+              hit at all in the bottom layer (L2 muonic_select)
+    Returns per event (B's events in order): key, clean, accepted, into, no_bottom, t_mid (the middle point's
+    time), and the rows' numbers."""
+    sys.path.insert(0, os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "L2", "muonic")))
+    import muonic_select as ms                         # the data's own line and boxes
+    top, mid, bot = names
+    layers = {L.name: L for L in setup.layers}
+    lut = np.full((3, 64), -1, dtype=np.int64)         # (station, bar) -> the paddle at its place across
+    for st, nm in enumerate((top, mid, bot)):
+        for b in range(64):
+            c = (b - 4) * pitch
+            p = min(layers[nm].paddles, key=lambda q: abs((q.y if q.axis == "x" else q.x) - c))
+            if abs((p.y if p.axis == "x" else p.x) - c) < 0.5 * p.width:
+                lut[st, b] = p.index
+    st_ok = (B["st"] >= 0) & (B["st"] < 3) & (B["bar"] >= 0) & (B["bar"] < 64)
+    pid = np.where(st_ok, lut[np.clip(B["st"], 0, 2), np.clip(B["bar"], 0, 63)], -1)
+    P = setup.paddles
+    n_p = max(p.index for p in P) + 1
+
+    def per_paddle(f):
+        a = np.zeros(n_p)
+        for p in P:
+            a[p.index] = f(p)
+        return a
+    along_x = per_paddle(lambda p: p.axis == "x").astype(bool)
+    sign, px, py, pz = (per_paddle(lambda p, k=k: getattr(p, k)) for k in ("a_sign", "x", "y", "z"))
+    half, wid = per_paddle(lambda p: 0.5 * p.length), per_paddle(lambda p: p.width / math.sqrt(12.0))
+    q = np.maximum(pid, 0)
+    n = len(pid)
+    u = np.where(along_x[q], sign[q] * (B["x"] - px[q]), sign[q] * (B["y"] - py[q]))
+    r = np.asarray(B["e"], float) / e_mpv
+    hA = cal.mipA[q] * r * np.exp(u / cal.lam[q])
+    hB = cal.mipB[q] * r * np.exp(-u / cal.lam[q])
+    fA = (pid >= 0) & (hA >= SIM_TOF_THRESHOLD * cal.thrA[q] * (1 + SIM_TOF_THR_WIDTH * rng.standard_normal(n)))
+    fB = (pid >= 0) & (hB >= SIM_TOF_THRESHOLD * cal.thrB[q] * (1 + SIM_TOF_THR_WIDTH * rng.standard_normal(n)))
+    key = B["key"]
+    new = np.r_[True, key[1:] != key[:-1]]
+    first, ev = np.flatnonzero(new), np.cumsum(new) - 1
+    n_ev = len(first)
+    t = np.asarray(B["t"], float)
+    hit = fA | fB
+    t0 = np.minimum.reduceat(np.where(hit, t, np.inf), first) if n else np.zeros(0)
+    win = hit & (t <= t0[ev] + float(setup.events["window_ns"]))
+    ab, one = win & fA & fB, win & (fA ^ fB)
+    st = np.clip(B["st"], 0, 2)
+    n_ab, n_one = np.zeros((n_ev, 3), np.int64), np.zeros((n_ev, 3), np.int64)
+    np.add.at(n_ab, (ev[ab], st[ab]), 1)
+    np.add.at(n_one, (ev[one], st[one]), 1)
+    um = u + cal.sig_u[q] * rng.standard_normal(n)
+    out_hit = np.abs(um) > half[q] + 3.0 * cal.sig_u[q]
+    tc = t + 0.5 * cal.sig_t[q] * rng.standard_normal(n)
+    hg = np.sqrt(np.maximum(hA * hB, 0.0))
+    xh = np.where(along_x[q], px[q] + sign[q] * um, px[q])
+    yh = np.where(along_x[q], py[q], py[q] + sign[q] * um)
+    sxh = np.where(along_x[q], cal.sig_u[q], wid[q])
+    syh = np.where(along_x[q], wid[q], cal.sig_u[q])
+    zh = pz[q]
+    T = {}
+    for s, nm in ((0, top), (1, mid)):
+        cols = {k: np.full(n_ev, np.nan) for k in ("x", "y", "z", "sx", "sy", "t")}
+        groups, outside = np.zeros(n_ev, np.int64), np.zeros(n_ev, bool)
+        rows = np.flatnonzero(ab & (st == s))
+        e_of = ev[rows]
+        cnt = np.bincount(e_of, minlength=n_ev)
+        single = rows[cnt[e_of] == 1]                  # one two-end hit: its point
+        es = ev[single]
+        groups[es] = 1
+        outside[es] = out_hit[single]
+        for k, v in (("x", xh), ("y", yh), ("z", zh), ("sx", sxh), ("sy", syh), ("t", tc)):
+            cols[k][es] = v[single]
+        multi = rows[cnt[e_of] >= 2]
+        order = np.argsort(ev[multi], kind="stable")
+        multi = multi[order]
+        if len(multi):
+            starts = np.flatnonzero(np.r_[True, ev[multi][1:] != ev[multi][:-1]])
+            for a, b in zip(starts, np.r_[starts[1:], len(multi)]):
+                idx = multi[a:b].tolist()
+                g = mc.neighbour_groups(idx, pid, tc, hg, setup)
+                e = ev[idx[0]]
+                groups[e] = len(g)
+                if len(g) != 1:
+                    continue
+                m = np.array(g[0])                     # the biggest signal first
+                w = hg[m] / hg[m].sum()
+                outside[e] = out_hit[m[0]]
+                for k, v in (("x", xh), ("y", yh), ("z", zh), ("t", tc)):
+                    cols[k][e] = float(np.sum(w * v[m]))
+                for k, v, s_ in (("x", xh, sxh), ("y", yh, syh)):
+                    spread = math.sqrt(float(np.sum(w * (v[m] - cols[k][e]) ** 2)))
+                    cols["s" + k][e] = max(float(np.max(s_[m])), spread)
+        for k, v in cols.items():
+            T[f"{k}_{nm}"] = v
+        T[f"groups_{nm}"], T[f"outside_{nm}"] = groups, outside
+    clean = (T[f"groups_{top}"] == 1) & (T[f"groups_{mid}"] == 1) & ~T[f"outside_{top}"] & ~T[f"outside_{mid}"]
+    line = ms.Line(T, top, mid)
+    x0, x1, y0, y1 = ms.layer_box(layers[bot])
+    xz, yz, sxz, syz = line.at(layers[bot].z)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        b_sig = np.minimum(np.minimum((x1 - xz) / sxz, (xz - x0) / sxz), np.minimum((y1 - yz) / syz, (yz - y0) / syz))
+        accepted = clean & (b_sig >= bottom_sigma)
+        into = accepted & (line.path_in(*ms.box(block)) > 0)
+    return {"key": key[first], "clean": clean, "accepted": accepted, "into": into,
+            "no_bottom": (n_ab[:, 2] + n_one[:, 2]) == 0, "t_mid": T[f"t_{mid}"],
+            "two_end": n_ab, "one_end": n_one}
+
+
+def simple_selection(V, zt, bc, bs, box_xy, zb):
+    """The skim's own TOF selection (until 0.14.0; skims without tree 'bars'): the line through its stations'
+    points (xTgt, yTgt, slopes) into the block and onto the bottom layer inside its outer edges, no bottom hit within
+    SIM_BOTTOM_NS of the middle TOF. V: one row per event."""
+    x0, x1, y0, y1 = box_xy
+    zlo, zhi = np.full(len(V["xTgt"]), zt - 0.5 * bs[2]), np.full(len(V["xTgt"]), zt + 0.5 * bs[2])
+    for at, slope, c, size in ((V["xTgt"], V["slopeX"], bc[0], bs[0]), (V["yTgt"], V["slopeY"], bc[1], bs[1])):
+        with np.errstate(invalid="ignore", divide="ignore"):     # the line: x(z) = xTgt + slopeX (z - targetZ)
+            z1, z2 = zt + (c - 0.5 * size - at) / slope, zt + (c + 0.5 * size - at) / slope
+        inside = np.abs(at - c) <= 0.5 * size
+        zlo = np.maximum(zlo, np.where(slope == 0, np.where(inside, -np.inf, np.inf), np.fmin(z1, z2)))
+        zhi = np.minimum(zhi, np.where(slope == 0, np.where(inside, np.inf, -np.inf), np.fmax(z1, z2)))
+    xb, yb = V["xTgt"] + V["slopeX"] * (zb - zt), V["yTgt"] + V["slopeY"] * (zb - zt)
+    d_bot = V["botM"] - V["tMidM"]
+    hit_bot = (V["botM"] >= 0) & (d_bot > SIM_BOTTOM_NS[0]) & (d_bot < SIM_BOTTOM_NS[1])
+    return (zhi > zlo) & (xb >= x0) & (xb <= x1) & (yb >= y0) & (yb <= y1) & ~hit_bot
+
+
+def by_event(key):
+    """The first row of each event in rows sorted by event."""
+    return np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if len(key) else np.zeros(0, dtype=np.int64)
+
+
+def sim_spectrum(folder, T, info, S, lu, edges, cm=None):
     """The simulation's stop_spectrum_xray (orange): the skims in folder through the data's selection (see the top),
-    counts per bin of edges (keV), all and with a muonic X-ray of the target (src bit 1). (Namespace, "") or
-    (None, why)."""
+    counts per bin of edges (keV), all and with a muonic X-ray of the target (src bit 1): with an ideal panel
+    (counts, counts_al: every pixel added, every event recorded) and, with the corner model cm, as the real panel
+    records them (model: any / four corners above their run's threshold, each run's threshold by its weight; the
+    energy the sum of the corners above it, like the data's). The TOF (0.15.0): the data's own selection on the
+    skims' tree 'bars' (tof_select, with these runs' calibration); the skim's simple TOF for skims without it
+    (and as a comparison: counts_al_simple). (Namespace, "") or (None, why)."""
     if not folder:
         return None, "left out (--sim none)"
     bands = [b for b in SIM_BANDS if os.path.isfile(os.path.join(folder, f"xray_skim_{b}.root"))]
@@ -620,7 +1144,7 @@ def sim_spectrum(folder, T, info, S, lu, edges):
     path = os.path.join(mc.SETUPS, f"{info.get('setup')}.toml")
     if not info.get("setup") or not os.path.isfile(path):
         return None, f"no setup file setups/{os.path.basename(path)} for the block and the bottom layer"
-    if not S.window or not np.isfinite(S.live):
+    if not S.window or not np.isfinite(S.live_sim):
         return None, "no prompt window or LYSO live share in L2 muonic's results"
     setup = mc.load_setup(path)
     blocks = [o for o in setup.objects if o.get("kind") == "target"]
@@ -628,73 +1152,202 @@ def sim_spectrum(folder, T, info, S, lu, edges):
         return None, f"no target (the Al block) among the objects of {short(path)}"
     bc, bs = (np.asarray(blocks[0][k], float) for k in ("centre", "size"))
     low = min(setup.layers, key=lambda lay: lay.z)         # the bottom layer: its outer edges, its z in the simulation
-    x0, x1 = min(p.x - 0.5 * p.size_x for p in low.paddles), max(p.x + 0.5 * p.size_x for p in low.paddles)
-    y0, y1 = min(p.y - 0.5 * p.size_y for p in low.paddles), max(p.y + 0.5 * p.size_y for p in low.paddles)
+    box_xy = (min(p.x - 0.5 * p.size_x for p in low.paddles), max(p.x + 0.5 * p.size_x for p in low.paddles),
+              min(p.y - 0.5 * p.size_y for p in low.paddles), max(p.y + 0.5 * p.size_y for p in low.paddles))
     zb = low.z + SIM_Z_MIDDLE
     a = float(((lu or {}).get("json") or {}).get("sigma_over_e_at_662_kev") or "nan")
     import corner_select                                  # its exposure: every run's first to last kept track
-    M = argparse.Namespace(folder=folder, counts=np.zeros(len(edges) - 1), counts_al=np.zeros(len(edges) - 1),
-                           days={}, events={}, weight={}, groups=True, a=a, live=S.live,
-                           half=0.5 * (S.window[1] - S.window[0]), expo_s=corner_select.exposure_s(T))
-    rng = np.random.default_rng(SIM_SEED)
+    nb = len(edges) - 1
+    M = argparse.Namespace(folder=folder, counts=np.zeros(nb), counts_al=np.zeros(nb), counts_al_simple=np.zeros(nb),
+                           days={}, events={}, weight={}, groups=True, a=a, live=S.live_sim, edges=edges, cm=cm,
+                           why_cm="", half=0.5 * (S.window[1] - S.window[0]), expo_s=corner_select.exposure_s(T),
+                           model={key: np.zeros(nb) for key in ("any", "any_al", "four", "four_al")}
+                           if cm is not None else None, matched=False, why_matched="", e_mpv=None, cal=None,
+                           live_is_geo=bool(np.isfinite(S.live_geo)), window_ns=float(setup.events["window_ns"]),
+                           by_src=np.zeros((len(SIM_SOURCES), nb)), by_end=np.zeros((len(SIM_ENDS), nb)))
     R = mc.ROOT
+    paths = {b: os.path.join(folder, f"xray_skim_{b}.root") for b in bands}
+
+    def has(p, name):
+        f = R.TFile.Open(p)
+        ok = bool(f.Get(name))
+        f.Close()
+        return ok
+    if all(has(p, "bars") for p in paths.values()):        # the data's own TOF selection (0.15.0)
+        M.e_mpv, why = sim_mip(folder, bands)
+        M.cal, why2 = tof_calibration(info, setup) if M.e_mpv else (None, why)
+        M.matched, M.why_matched = M.cal is not None, why2 or why
+    else:
+        M.why_matched = "the skims have no tree 'bars' (made before 2026-12-19): the skim's own simple TOF"
+    names = layer_names(info)
+    bottom_sigma = float((info.get("settings") or {}).get("bottom_sigma", 0.0))
+    rng = np.random.default_rng(SIM_SEED)
     for band in bands:
-        p = os.path.join(folder, f"xray_skim_{band}.root")
+        p = paths[band]
         f = R.TFile.Open(p)
         zt, s1 = f.Get("targetZ").GetVal(), f.Get("sigma1MeV").GetVal()
+        pitch = f.Get("barPitch").GetVal() if f.Get("barPitch") else 4.0
         f.Close()
         live_s = float(R.RDataFrame("info", p).Sum("live_time").GetValue())
         df = R.RDataFrame("cand", p)
         groups = "nGrpTop" in [str(c) for c in df.GetColumnNames()]
-        df = df.Filter(f"trig != 0 && tMidM >= 0 && abs(t - tMidM) <= {M.half}")
-        if groups:
-            df = df.Filter("nGrpTop == 1 && nGrpMid == 1")
-        D = df.AsNumpy(["proc", "event", "e", "eOther", "src", "botM", "tMidM", "xTgt", "yTgt", "slopeX", "slopeY"])
+        width = SIM_BARS_NS if M.matched else M.half
+        df = df.Filter(f"trig != 0 && tMidM >= 0 && abs(t - tMidM) <= {width}")
+        D = df.AsNumpy(["proc", "event", "t", "e", "eOther", "src", "endVol", "botM", "tMidM", "xTgt", "yTgt", "slopeX",
+                        "slopeY"] + (["nGrpTop", "nGrpMid"] if groups else []) + (["etrue", "pix"] if cm is not None
+                                                                                   else []))
         key = D["proc"].astype(np.int64) * 100000000 + D["event"].astype(np.int64)
         order = np.argsort(key, kind="stable")
         key, D = key[order], {k: np.asarray(v)[order] for k, v in D.items()}
-        first = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if len(key) else np.zeros(0, dtype=np.int64)
-        M.days[band], M.weight[band], M.groups = live_s / 86400.0, M.expo_s / live_s * S.live, M.groups and groups
+        M.days[band], M.weight[band], M.groups = live_s / 86400.0, M.expo_s / live_s * S.live_sim, M.groups and groups
         M.events[band] = 0
-        if not len(first):
-            continue
-        src = np.bitwise_or.reduceat(D["src"].astype(np.int64), first)            # the event's entries together
-        esum = np.maximum.reduceat((D["e"] + D["eOther"]).astype(float), first)   # its pixels added (keV)
-        V = {k: v[first].astype(float) for k, v in D.items() if k not in ("proc", "event", "src")}
-        zlo, zhi = np.full(len(first), zt - 0.5 * bs[2]), np.full(len(first), zt + 0.5 * bs[2])
-        for at, slope, c, size in ((V["xTgt"], V["slopeX"], bc[0], bs[0]), (V["yTgt"], V["slopeY"], bc[1], bs[1])):
-            with np.errstate(invalid="ignore", divide="ignore"):     # the line: x(z) = xTgt + slopeX (z - targetZ)
-                z1, z2 = zt + (c - 0.5 * size - at) / slope, zt + (c + 0.5 * size - at) / slope
-            inside = np.abs(at - c) <= 0.5 * size
-            zlo = np.maximum(zlo, np.where(slope == 0, np.where(inside, -np.inf, np.inf), np.fmin(z1, z2)))
-            zhi = np.minimum(zhi, np.where(slope == 0, np.where(inside, np.inf, -np.inf), np.fmax(z1, z2)))
-        xb, yb = V["xTgt"] + V["slopeX"] * (zb - zt), V["yTgt"] + V["slopeY"] * (zb - zt)
-        d_bot = V["botM"] - V["tMidM"]
-        hit_bot = (V["botM"] >= 0) & (d_bot > SIM_BOTTOM_NS[0]) & (d_bot < SIM_BOTTOM_NS[1])
-        sel = (zhi > zlo) & (xb >= x0) & (xb <= x1) & (yb >= y0) & (yb <= y1) & ~hit_bot & (src != 16)
-        extra = np.sqrt(np.maximum(a * a * 662.0 * esum - s1 * s1 * esum / 1000.0, 0.0)) if np.isfinite(a) else 0.0
-        e = esum + rng.normal(0.0, 1.0, len(esum)) * extra
-        M.events[band] = int(sel.sum())
-        M.counts += np.histogram(e[sel], edges)[0] * M.weight[band]
-        M.counts_al += np.histogram(e[sel & ((src & 1) != 0)], edges)[0] * M.weight[band]
+        simple_rows = np.abs(D["t"] - D["tMidM"]) <= M.half          # the skim's simple TOF (the comparison)
+        if groups:
+            simple_rows &= (D["nGrpTop"] == 1) & (D["nGrpMid"] == 1)
+        if M.matched:
+            Bd = R.RDataFrame("bars", p).AsNumpy(["proc", "event", "st", "bar", "e", "t", "x", "y"])
+            bkey = Bd["proc"].astype(np.int64) * 100000000 + Bd["event"].astype(np.int64)
+            o = np.argsort(bkey, kind="stable")
+            Bs = {k: np.asarray(v)[o] for k, v in Bd.items()}
+            Bs["key"] = bkey[o]
+            del Bd
+            E = tof_select(Bs, setup, M.cal, M.e_mpv, names, pitch, rng, bottom_sigma, blocks[0])
+            del Bs
+            j = np.minimum(np.searchsorted(E["key"], key), max(len(E["key"]) - 1, 0))
+            found = (E["key"][j] == key) if len(E["key"]) else np.zeros(len(key), bool)
+            rows = found & (np.abs(D["t"] - E["t_mid"][j]) <= M.half)
+            ev_ok = E["into"] & E["no_bottom"]
+        for kind in (("simple", "matched") if M.matched else ("simple",)):
+            m = simple_rows if kind == "simple" else rows
+            k_, Dk = key[m], {c: v[m] for c, v in D.items()}
+            first = by_event(k_)
+            if not len(first):
+                continue
+            src = np.bitwise_or.reduceat(Dk["src"].astype(np.int64), first)           # the event's entries together
+            esum = np.maximum.reduceat((Dk["e"] + Dk["eOther"]).astype(float), first)   # its pixels added (keV)
+            if kind == "simple":
+                V = {c: Dk[c][first].astype(float) for c in ("xTgt", "yTgt", "slopeX", "slopeY", "botM", "tMidM")}
+                sel = simple_selection(V, zt, bc, bs, box_xy, zb) & (src != 16)
+            else:
+                sel = ev_ok[j[m][first]] & (src != 16)
+            extra = np.sqrt(np.maximum(a * a * 662.0 * esum - s1 * s1 * esum / 1000.0, 0.0)) if np.isfinite(a) else 0.0
+            e = esum + rng.normal(0.0, 1.0, len(esum)) * extra
+            al = (src & 1) != 0
+            if kind == "simple":
+                M.counts_al_simple += np.histogram(e[sel & al], edges)[0] * M.weight[band]
+                if M.matched:
+                    continue
+            M.events[band] = int(sel.sum())
+            k_src = np.select([(src & 1) != 0, (src & 2) != 0, (src & 4) != 0], [0, 1, 2], 3)   # SIM_SOURCES
+            end = Dk["endVol"][first].astype(int)                                        # SIM_ENDS (the skim's codes)
+            k_end = np.select([end == 0, end == 1, end == 4, end == 8], [0, 1, 2, 3], 4)
+
+            def tally(values, mask, w):                  # the drawn total split up (summary only, not drawn)
+                for c in range(len(SIM_SOURCES)):
+                    M.by_src[c] += np.histogram(values[mask & (k_src == c)], edges)[0] * w
+                for c in range(len(SIM_ENDS)):
+                    M.by_end[c] += np.histogram(values[mask & (k_end == c)], edges)[0] * w
+            M.counts += np.histogram(e[sel], edges)[0] * M.weight[band]
+            M.counts_al += np.histogram(e[sel & al], edges)[0] * M.weight[band]
+            if cm is None:
+                tally(e, sel, M.weight[band])
+                continue
+            et = Dk["etrue"].astype(float)                # the corner model: each row's pixel with its true energy; the
+            ends = np.r_[first[1:], len(et)]              # event's energy outside its rows (pixels of 10-20 or above
+            biggest = np.array([i + int(np.argmax(et[i:j_])) for i, j_ in zip(first, ends)], dtype=np.int64)  # 1 MeV)
+            et[biggest] += np.maximum(esum - np.add.reduceat(Dk["e"].astype(float), first), 0.0)   # on its largest row
+            pix = np.clip(Dk["pix"].astype(np.int64), 0, NPIX * NPIX - 1)
+            q, h = corner_signals(cm, rng, first, et, pix)
+            for t, wt in cm.weights.items():
+                fired = h >= t
+                e_rec = cm.k * np.where(fired, q, 0.0).sum(axis=1)       # as the data: k x the corners present
+                tally(e_rec, sel & fired.any(axis=1), M.weight[band] * wt)
+                for key2, rec in (("any", fired.any(axis=1)), ("four", fired.all(axis=1))):
+                    M.model[key2] += np.histogram(e_rec[sel & rec], edges)[0] * M.weight[band] * wt
+                    M.model[key2 + "_al"] += np.histogram(e_rec[sel & rec & al], edges)[0] * M.weight[band] * wt
+    if M.matched:
+        c = M.cal
+        M.cuts_text = ("the data's own TOF selection (0.15.0): each bar's ends against their channel's trigger "
+                       f"threshold ({SIM_TOF_THRESHOLD:g} × {np.nanmedian(np.r_[c.thrA, c.thrB]):.0f} ADC in L0's "
+                       "filtered heights, with each end's light falling off with the paddle's attenuation length; the "
+                       f"bar's energy in units of the simulated muon peak, {M.e_mpv:.3f} MeV), two-end hits, "
+                       f"{setup.events['window_ns']:g} ns event window, one group of side-by-side paddles in the top "
+                       f"and the middle layer, each paddle's position resolution "
+                       f"({np.nanmin(c.sig_u):.1f}–{np.nanmax(c.sig_u):.1f} cm) with the 3σ cut beyond its ends, the "
+                       "line into the block and onto the bottom layer, no hit at all in the bottom layer; the "
+                       f"constants of these {c.runs} runs' L1 calibrations")
+    else:
+        M.cuts_text = ("the skim's own TOF (" + M.why_matched + "): the trigger, "
+                       + ("one particle (one group of neighbouring bars)" if M.groups else
+                          "NO one-particle cut (no bar groups in this skim)")
+                       + " in the top and the middle layer, the line into the block and onto the bottom layer inside "
+                       f"its outer edges, no bottom hit within {SIM_BOTTOM_NS[0]:g}..+{SIM_BOTTOM_NS[1]:g} ns of the "
+                       "middle TOF")
     return M, ""
 
 
-def sim_text(M, n_in):
-    """stop_spectrum_xray's caption on the simulation."""
+def thresholds_text(cm):
+    """The runs' thresholds with their share of the expectation, as 90 ADC (69 %), 100 ADC (29 %), ..."""
+    parts = [f"{t:.0f} ADC ({100 * w:.0f} %)" for t, w in sorted(cm.weights.items(), key=lambda x: -x[1]) if w >= 0.005]
+    rest = sum(w for w in cm.weights.values() if w < 0.005)
+    return ", ".join(parts) + (f", others {100 * rest:.1f} %" if rest > 0 else "")
+
+
+def sim_lines_of(M, nview, which):
+    """The orange line of a plot, ((counts, label, linestyle),): the simulation's events with a muonic X-ray of the
+    block only (the signal; the user, 2026-12-19: no background drawn, it confuses), for which = "any"
+    (stop_spectrum_xray) or "four" (stop_spectrum_xray_four); the ideal panel's when there is no corner model."""
+    al = M.model[which + "_al"] if M.model is not None else M.counts_al
+    return ((al[:nview], f"simulation, muonic X-rays only: {al[:nview].sum():.1f}", "-"),)
+
+
+def sim_text(M, n_in, nview, which="any"):
+    """The captions' text on the simulation: which = "any" (stop_spectrum_xray: every event with a corner above the
+    threshold) or "four" (stop_spectrum_xray_four: all four corners above it)."""
     lo, hi, _ = XRAY_VIEW
     days = " and ".join(f"{M.days[b]:.3g} days of {SIM_BANDS.get(b, b)}" for b in M.days)
-    return (f" Orange: the simulation {os.path.basename(os.path.normpath(M.folder))} (TOFmeter, {days}) through the "
-            "same selection (one particle in the top and the middle layer, the line into the block and onto the "
-            f"bottom layer, no bottom hit), scaled to these runs ({M.expo_s / 86400:.2f} days of TOF data x the live "
-            f"share {100 * M.live:.1f} %): {M.counts.sum():.1f} events expected at {lo:.0f}–{hi:.0f} keV, "
-            f"{n_in} measured; dashed: the {M.counts_al.sum():.1f} with a muonic X-ray of the Al block. Its panel is "
-            "ideal: every pixel added (like four clean corners, so compare its shape with the blue line) and every "
-            "event recorded (the real panel needs a corner above its trigger threshold, so it misses low energies)"
-            + (f", smeared to the data's σ/E of {100 * M.a:.2f} % at 662 keV" if np.isfinite(M.a) else "")
-            + "; its own Lu-176 is left out (the chance expectation above stands for it)."
-            + ("" if M.groups else " This skim has no bar groups (made before 2026-12-18): no one-particle cut, so "
-               "showers through the top and middle layers count too."))
+    ((al, _, _),) = sim_lines_of(M, nview, which)
+    text = (f" Orange: the muonic X-rays of the Al block in the simulation "
+            f"{os.path.basename(os.path.normpath(M.folder))} (TOFmeter, {days}): only its events with a muonic X-ray "
+            "of the block, through the same selection as the data ("
+            + (f"the data's own TOF cuts with these runs' paddle constants: each end's threshold, two-end hits, the "
+               f"{M.window_ns:g} ns event, one group in the top and the middle layer, each paddle's resolution and the "
+               "3σ end cut, the line into the block and onto the bottom layer, no bottom hit" if M.matched
+               else M.cuts_text)
+            + f"), scaled to these runs ({M.expo_s / 86400:.2f} days of TOF data × the LYSO's live share "
+            + (f"for muons that cross it, {100 * M.live:.1f} %)" if M.live_is_geo else f"{100 * M.live:.1f} %)"))
+    if M.model is not None:
+        cm = M.cm
+        text += (", as the real panel records them (0.14.0): each pixel's light shared out over the four corners of "
+                 "its crystal as in the data (L2's four-corner events), with photoelectron statistics from the data's "
+                 f"σ/E of {100 * cm.a:.2f} % at 662 keV and L3 lyso_energy's crystal factors; "
+                 + ("an event with any corner above its run's threshold, its energy the sum of the corners above it "
+                    "(compare with the black line)" if which == "any" else
+                    "an event with all four corners above its run's threshold, its energy their sum (compare with "
+                    "the blue line)")
+                 + f"; thresholds {thresholds_text(cm)}")
+    else:
+        text += (", with an ideal panel (every pixel added, every event recorded; no corner model: "
+                 + (M.why_cm or "?") + ")"
+                 + (f", smeared to the data's σ/E of {100 * M.a:.2f} % at 662 keV" if np.isfinite(M.a) else ""))
+    return (text + f": {al.sum():.1f} expected at {lo:.0f}–{hi:.0f} keV, {n_in} measured."
+            + ("" if M.groups else " This skim has no bar groups (made before 2026-12-18): no one-particle cut."))
+
+
+def walk_text(W):
+    """The captions' sentence on the late (time-walked) LYSO events, or ""."""
+    if W is None:
+        return ""
+    n = sum(r[3] for r in W["rows"] if r[1] <= XRAY_VIEW[1])
+    rnd = sum(r[4] for r in W["rows"] if r[1] <= XRAY_VIEW[1])
+    if W["walk"]:                       # L2 0.5.0: the window already follows the walk; what is left beyond it
+        return (f" Late LYSO events: {n} candidates without a bottom hit have no prompt LYSO event but a first LYSO "
+                f"event at {XRAY_VIEW[0]:.0f}–{XRAY_VIEW[1]:.0f} keV beyond the walk-following prompt window, up to "
+                f"{WALK_END_NS:.0f} ns ({rnd:.1f} of them expected by chance); they are not in the measured lines.")
+    return (f" Late LYSO events (time walk: a small pulse crosses the threshold later): {n} more candidates without a "
+            f"bottom hit have their first LYSO event at {XRAY_VIEW[0]:.0f}–{XRAY_VIEW[1]:.0f} keV just after the "
+            f"prompt window ({W['w1']:.1f}–{WALK_END_NS:.0f} ns, {rnd:.1f} of them expected by chance); they are not "
+            "in the measured lines (summary: late LYSO events).")
 
 
 # ---- plots (one per file) ----
@@ -729,16 +1382,16 @@ def mark_lu176(ax, factor=1.0, y=0.6, label="Lu-176 onsets: the electron + the g
 
 
 def spectrum(ctx, values, bins, step, E, name, title, sub, label, cap, part=None, line=False, marks=None,
-             legend=None, sim=()):
-    """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink; part = (values, label):
-    a subset as a blue line on top; marks = (legend, ((name, keV), ...)): lines drawn dotted and named at the top;
-    legend: where the legend goes (matplotlib's keywords; default upper left); sim: ((counts per bin, label,
-    linestyle), ...), the simulation's lines in orange. In keV with the keV scale, else in ADC x ns (ticks x 10^3);
-    the muon peak marked when inside the bins."""
+             legend=None, sim=(), ink=INK):
+    """values (s, ADC x ns) as points with error bars, or (line) as a histogram line in ink (default black); part =
+    (values, label): a subset as a blue line on top; marks = (legend, ((name, keV), ...)): lines drawn dotted and
+    named at the top; legend: where the legend goes (matplotlib's keywords; default upper left); sim: ((counts per
+    bin, label, linestyle), ...), the simulation's lines in orange. In keV with the keV scale, else in ADC x ns (ticks
+    x 10^3); the muon peak marked when inside the bins."""
     f, _, xlabel = unit(E)
     fig, ax = mc.figure(6.4, 4.2)
     if line:
-        counts, _ = mc.stairs(ax, values * f, bins, INK, label=label, lw=1.6)
+        counts, _ = mc.stairs(ax, values * f, bins, ink, label=label, lw=1.6)
         top = counts.max() if len(counts) else 0
     else:
         counts, _ = np.histogram(values * f, bins)
@@ -1007,7 +1660,57 @@ def plot_crystals(ctx, T, S, spots):
 
 # ---- summary and table ----
 
-def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C=None, sim=(None, "")):
+def range_lines(M, W, data):
+    """The summary's table per energy range (RANGES and 20-500 keV): the simulation's muonic X-ray events (drawn:
+    ideal panel; with the corner model any / four corners), all its selected events (not drawn, a check), the data
+    (prompt events with a charge, with four corners) and the late LYSO events with those expected by chance."""
+    lo_v, hi_v, _ = XRAY_VIEW
+    rows = list(RANGES[:-1]) + [(lo_v, hi_v)] + [RANGES[-1]]
+    model = M is not None and M.model is not None
+    c = 0.5 * (M.edges[1:] + M.edges[:-1]) if M is not None else None
+
+    def part(counts, lo, hi):
+        return float(counts[(c >= lo) & (c < hi)].sum())
+    head = f"  {'keV':>8s}" + (f" {'X ideal':>7s}" if M is not None else "") + \
+        (f" {'X any':>6s} {'X four':>6s} {'all any':>7s}" if model else (f" {'all':>6s}" if M is not None else "")) + \
+        f" | {'prompt':>6s} {'four':>5s}" + (f" {'late':>5s} {'chance':>6s} {'sum':>6s}" if W is not None else "")
+    out = ["Per energy range, candidates without a bottom hit (" + ("simulation | data" if M is not None else "data")
+           + "):", head]
+    late = {(r[0], r[1]): r[3:] for r in W["rows"]} if W is not None else {}
+    for lo, hi in rows:
+        line = f"  {lo:3.0f}-{hi:4.0f}"
+        if M is not None:
+            line += f" {part(M.counts_al, lo, hi):7.1f}"
+        if model:
+            line += (f" {part(M.model['any_al'], lo, hi):6.1f} {part(M.model['four_al'], lo, hi):6.1f}"
+                     f" {part(M.model['any'], lo, hi):7.1f}")
+        elif M is not None:
+            line += f" {part(M.counts, lo, hi):6.1f}"
+        n_any = int(((data["any"] >= lo) & (data["any"] < hi)).sum())
+        line += f" | {n_any:6d} {int(((data['four'] >= lo) & (data['four'] < hi)).sum()):5d}"
+        if W is not None:
+            sub = [v for (a, b), v in late.items() if a >= lo and b <= hi]
+            n_late, rnd = sum(v[0] for v in sub), sum(v[1] for v in sub)
+            line += f" {n_late:5d} {rnd:6.1f} {n_any + n_late - rnd:6.1f}"
+        out.append(line)
+    out.append("  (" + ("X: the simulation's events with a muonic X-ray of the block (the orange lines); X ideal: every "
+                        "event recorded and every pixel added; " if M is not None else "")
+               + ("X any / X four: with the panel's corners, an event with any / all four corners above its run's "
+                  "threshold, its energy k x the corners above it; all any: every selected simulated event, X-ray or "
+                  "not, any corner (not drawn); " if model else ("all: every selected simulated event (not drawn); "
+                                                                if M is not None else ""))
+               + "prompt: the data's prompt LYSO events with a charge (the black line), four: with four corners (the "
+               "blue line)"
+               + (f"; late: candidates without a prompt LYSO event whose first later LYSO event comes "
+                  f"{W['w1']:.1f}-{WALK_END_NS:.0f} ns after the middle TOF, by that event's energy (beyond the prompt "
+                  "window" + (", also beyond its walk-following end" if W.get("walk") else ": time walk, a small pulse "
+                              "crosses the threshold later") + "); chance: late ones expected at random (from those "
+                  f"at 2-10 us); sum = prompt + late - chance" if W is not None else "") + ")")
+    return out
+
+
+def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C=None, sim=(None, ""), W=None,
+           data=None):
     lines = []
     say = lines.append
     top, mid, bot = (info.get("layers") or ["top", "middle", "bottom"])[:3]
@@ -1015,6 +1718,9 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
     say(f"Input    : {path} ({info.get('script', '?')}, {info.get('created', '?')})")
     say(f"Runs     : {', '.join(names[i] for i in sorted(names))} ({len(names)} run{'s' if len(names) != 1 else ''})"
         + (f"; setup {info['setup']}" if info.get("setup") else ""))
+    if info.get("runs_text"):
+        say(f"Selection: --runs {info['runs_text']}: these runs alone (their rows, counts, live share, chance "
+            "expectation and the simulation's scaling, from L2's counts per run)")
     st = info.get("settings") or {}
     say(f"L2 cuts  : bottom >= {st.get('bottom_sigma', '?')} sigma inside its edges; heavy >= "
         f"{st.get('heavy_mip', '?')} muon peaks; late > {st.get('late_sigma', '?')} x the early width")
@@ -1048,12 +1754,26 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
     say("")
     say("LYSO (from L2 muonic):")
     if S.window:
-        say(f"  prompt window t_LYSO - t_{mid} = {S.window[0]:.1f} .. {S.window[1]:.1f} ns")
+        say(f"  prompt window t_LYSO - t_{mid} = {S.window[0]:.1f} .. {S.window[1]:.1f} ns"
+            + (f" for big pulses; small pulses come later (time walk): up to {max(S.walk['hi_ns']):.1f} ns, the end "
+               f"set by the event's charge (L2's walk window; {S.width:.1f} ns wide on average for chance events)"
+               if S.walk is not None else ""))
     else:
         say("  L2 found no board-8 time offset: no prompt LYSO events (give it to muonic_select.py with --offset-ns)")
     say(f"  live share for muons: kept tracks whose line crosses the panel 2 cm inside its edges with a prompt LYSO "
-        f"event: {S.n_core_live} of {S.n_core}" + (f" ({100 * S.live:.1f} %)" if np.isfinite(S.live) else ""))
-    if np.isfinite(S.chance):
+        f"event: {S.n_core_live} of {S.n_core}" + (f" ({100 * S.live:.1f} %)" if np.isfinite(S.live) else "")
+        + ("; this also counts the lines that miss the panel (their extrapolation error)" if np.isfinite(S.live_geo)
+           else ""))
+    if np.isfinite(S.live_geo):
+        say(f"  live share for muons that really cross the panel (L2 0.5.1: the through-going core tracks with a prompt "
+            f"LYSO event against the sum of their lines' chances to cross the panel): {100 * S.live_geo:.1f} %, the "
+            "simulation's scale (0.15.0)")
+    if np.isfinite(S.chance) and S.chance_by_run:
+        say(f"  expected by chance (Lu-176): each run's LYSO events a second (these runs: {S.rate:,.0f}) x its prompt "
+            f"window ({S.width:.1f} ns{' on average' if S.walk is not None else ''}) x its candidates: {S.chance:.3f} "
+            f"events among the {int(S.stop.sum())} candidates; among the {int(S.veto.sum())} without a bottom hit (the "
+            f"spectra): {S.chance_veto:.3f}")
+    elif np.isfinite(S.chance):
         say(f"  expected by chance (Lu-176): {S.rate:,.0f} LYSO events/s x {S.window[1] - S.window[0]:.1f} ns x "
             f"{int(S.stop.sum())} candidates = {S.chance:.3f} events; among the {int(S.veto.sum())} without a bottom "
             f"hit (the spectra): {S.chance_veto:.3f}")
@@ -1068,16 +1788,59 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
             say(f"  {b} band ({SIM_BANDS.get(b, b)}): {M.days[b]:.3g} days simulated, {M.events[b]:,} events selected, "
                 f"each counts {M.weight[b]:.3e} (= {M.expo_s / 86400:.3f} days of TOF data x {100 * M.live:.1f} % "
                 "live / the days simulated)")
-        say(f"  expected at {lo:.0f}-{hi:.0f} keV: {M.counts.sum():.1f} events, {M.counts_al.sum():.1f} of them with a "
-            f"muonic X-ray of the Al block; measured: {M.measured[0]} prompt events with a charge, {M.measured[1]} of "
-            "them with four corners")
-        one = "one particle (bar group)" if M.groups else "NO one-particle cut (no bar groups in this skim)"
-        say(f"  its selection: the TOF trigger, {one} in the {top} and the {mid} layer, the line into the block "
-            f"and onto the {bot} layer, no {bot} hit within {SIM_BOTTOM_NS[0]:g}..+"
-            f"{SIM_BOTTOM_NS[1]:g} ns; LYSO within +-{M.half:.1f} ns of the {mid} TOF, all pixels added, smeared to "
+        nv = M.nview
+        ((al, _, _),) = sim_lines_of(M, nv, "any")
+        say(f"  drawn (orange, the signal only): {al.sum():.1f} events with a muonic X-ray of the Al block expected at "
+            f"{lo:.0f}-{hi:.0f} keV" + (f" (the panel's corners, any corner above the threshold; four corners: "
+                                         f"{M.model['four_al'][:nv].sum():.1f}; an ideal panel: "
+                                         f"{M.counts_al[:nv].sum():.1f})" if M.model is not None else " (an ideal panel)")
+            + f"; measured: {M.measured[0]} prompt events with a charge, {M.measured[1]} of them with four corners")
+        say("  not drawn (the user, 2026-12-19: the plots show the signal only): every selected simulated event, X-ray "
+            "or not: " + (f"{M.model['any'][:nv].sum():.1f} with any corner above the threshold, "
+                          f"{M.model['four'][:nv].sum():.1f} with four, " if M.model is not None else "")
+            + f"{M.counts[:nv].sum():.1f} with an ideal panel; the others are other energy deposits of the selected "
+            "muons' events (electrons and photons from the muon's passage, showers), which the data's spectrum "
+            "contains too")
+        say(f"  its selection: {M.cuts_text}; LYSO within +-{M.half:.1f} ns of the {mid} TOF; ideal panel: all pixels "
+            "added, smeared to "
             + (f"sigma/E {100 * M.a:.2f} % at 662 keV" if np.isfinite(M.a) else "nothing more (no data resolution)")
             + "; its own Lu-176 left out")
+        sources = "; ".join(f"{nm} {M.by_src[c][:nv].sum():.1f}" for c, nm in enumerate(SIM_SOURCES))
+        ends = "; ".join(f"{nm} {M.by_end[c][:nv].sum():.1f}" for c, nm in enumerate(SIM_ENDS))
+        say(f"  the selected simulated events at {lo:.0f}-{hi:.0f} keV ({'any corner' if M.model is not None else 'ideal panel'}"
+            f"), by what left the energy: {sources}; by where the muon ended: {ends}")
+        if M.matched:
+            say(f"  the skim's own simple TOF instead (until 0.14.0: its trigger, bar groups of all times, the line "
+                f"through its stations' points with 1.9 cm along the bars, no bottom hit within "
+                f"{SIM_BOTTOM_NS[0]:g}..+{SIM_BOTTOM_NS[1]:g} ns): {M.counts_al_simple[:nv].sum():.1f} with an ideal "
+                f"panel, against {M.counts_al[:nv].sum():.1f} with the data's TOF selection")
+        else:
+            say(f"  the data's own TOF selection: not used ({M.why_matched})")
+        cm = M.cm
+        if cm is None:
+            say(f"  corner model: none ({M.why_cm}); the orange lines are the ideal panel's")
+        else:
+            say(f"  corner model (0.14.0): each pixel's light shared over its crystal's four corners with the median "
+                f"charge shares of the crystal's four-corner prompt events in L2 ({cm.measured} crystals with >= "
+                f"{CORNER_MIN_EVENTS} of the {cm.events:,} events; the others the mean of their neighbours), as "
+                f"photoelectrons ({cm.npe:.3f} per keV: the data's sigma/E {100 * cm.a:.2f} % at 662 keV all counted "
+                f"as photoelectron statistics), divided by k x the crystal's factor (k = {cm.k:.4e} keV per ADC x ns; "
+                f"{short(cm.crystals)}); a corner's height = its charge / tau, tau = {cm.tau:.1f} ns (the median "
+                f"weakest charge share / weakest height share of the crystals of ring >= {CORNER_TAU_RING}), at least "
+                f"the crystal's weakest height share x s ({cm.w_measured} crystals measured)")
+            say(f"  thresholds: each run's highest LYSO corner threshold (its .conf), weighted by its candidates "
+                f"without a bottom hit x its live share: {thresholds_text(cm)}"
+                + (f"; runs without a .conf (left out): {', '.join(cm.lost)}" if cm.lost else ""))
+            o = cm.orientation
+            if o is not None:
+                say(f"  panel orientation ({PANEL_FRAME[0]}): the {o[3]:,} muons through the panel above 1.5 MeV pass "
+                    f"a median {o[0]:.2f} cm from their crystal's centre; the best other orientation ({o[1]:.2f} cm: "
+                    f"{o[2]})" + ("" if o[0] < o[1] else " fits BETTER: check PANEL_FRAME"))
     say("")
+    if data is not None:
+        for line in range_lines(M, W, data):
+            say(line)
+        say("")
     (L, why_sums), (lu, why_lu) = sums, lus
     say("Energy scale of the spectra: " + {"lu176": "the Lu-176 scale of L3 lyso_energy, E = k x s through 0",
                                            "muon": "the muon-peak scale, E = k x s through 0 and the muon peak"}.get(
@@ -1193,6 +1956,8 @@ def report(out, path, T, info, S, E, names, made, sums, lus, humps=(None, ""), C
         + ("" if "energy_calibration" in made else " (no calibration point: no energy_calibration.png)")
         + ("" if "lu176_humps" in made else " (no Lu-176 hump points, see above: no lu176_humps.png)")
         + ("" if E.ok else " (no keV scale: no lyso_sum_spectrum.png, stop_spectrum_xray.png)")
+        + ("" if not E.ok or "stop_spectrum_xray_four" in made else
+           " (no simulation with the corner model, see above: no stop_spectrum_xray_four.png)")
         + ("" if not E.ok or "lyso_sum_spectrum" in made else " (no LYSO panel spectrum, see above)"))
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "muonic_xray_summary.txt"), "w", encoding="utf-8") as f:
@@ -1253,12 +2018,17 @@ def main():
                          "the line through 0 and the muon peak (0.4.0-0.8.1)")
     ap.add_argument("--sim", default=None, help="The simulation's skim folder for stop_spectrum_xray and corner/, or "
                     f"'none' (default: {SIM_DEFAULT} when it holds the skims)")
+    ap.add_argument("--runs", default=None, metavar="A-B",
+                    help="Only these runs of the L2 results: A-B, A- (from A on), -B or A, e.g. 200- (the live share, "
+                         "the chance and the simulation's scaling follow them; needs muonic_select.py 0.5.0)")
     args = ap.parse_args()
     sim_dir = SIM_DEFAULT if args.sim is None else None if args.sim.lower() == "none" else os.path.realpath(args.sim)
     path, out = locate(args)
     out = os.path.realpath(out)
     os.makedirs(out, exist_ok=True)
     T, info = load(path)
+    if args.runs:
+        T, info = select_runs(T, info, args.runs)
     names = {int(v): k for k, v in (info.get("run_index") or {}).items()}
     S = numbers(T, info)
     sums, lus = read_sums(info), read_lu176(out, info)
@@ -1288,12 +2058,14 @@ def main():
     q4, qp = T["lyso_q"][S.four & S.no_bottom], T["lyso_q"][S.part_q & S.no_bottom]     # the bottom TOF veto
     bins, step = bins_for(np.concatenate([q4, qp]), E)
     live = f"{100 * S.live:.1f} %" if np.isfinite(S.live) else "?"
+    if np.isfinite(S.live_geo):     # L2 0.5.1: for the muons that really cross the panel (not their lines)
+        live = f"{100 * S.live_geo:.1f} %"
     chance = f"{S.chance_veto:.3f}" if np.isfinite(S.chance_veto) else "?"
     base = (f"Bottom TOF veto: only candidates without any hit in the bottom layer (a muon that stops in the block "
             f"does not reach it). {n_stop} candidates (L2 muonic: one particle in the top and the middle layer, the "
             f"line through them into the Al block and onto the bottom layer), {n_veto} of them without a bottom hit; "
             f"{n_prompt} with a prompt LYSO event, {n_prompt_veto} of them without a bottom hit: these are shown "
-            f"(board 8 was live for {live} of the muons crossing the panel). Expected by chance (Lu-176) among the "
+            f"(board 8 recorded {live} of the muons crossing the panel). Expected by chance (Lu-176) among the "
             f"{n_veto} candidates without a bottom hit: {chance} events.")
     scale = " " + scale_text(E)
     word, times = ("energy", "k × ") if E.ok else ("signal", "")
@@ -1301,20 +2073,24 @@ def main():
              f"prompt LYSO events with all four corners, no bottom hit: "
              f"{'E = k × (P + Q + R + S)' if E.ok else 's = P + Q + R + S'}",
              f"four-corner events: {len(q4)}", base + scale)
+    W, data = None, None
     if E.ok:                                    # the muonic X-ray range, as the simulation's spectra
         lo, hi, width = XRAY_VIEW
         e4, e_all = q4 * E.k, np.concatenate([q4, qp]) * E.k
         n_in, n4_in = int(((e_all >= lo) & (e_all <= hi)).sum()), int(((e4 >= lo) & (e4 <= hi)).sum())
         lu = lus[0]
-        sim = sim_spectrum(sim_dir, T, info, S, lu, np.arange(lo, hi + 0.5 * width, width))
+        data, W = {"any": e_all, "four": e4}, walk_check(T, S, info, E.k)
+        cm, why_cm = corner_model(out, T, S, info, lu) if sim_dir else (None, "no simulation")
+        print("Corner model: " + (f"{cm.measured} crystals with their own charge shares, tau {cm.tau:.1f} ns, "
+                                  f"{cm.npe:.3f} photoelectrons per keV; thresholds {thresholds_text(cm)}"
+                                  if cm is not None else why_cm))
+        nview = int(round((hi - lo) / width))       # the view's bins: the first of the simulation's (up to SIM_END)
+        sim = sim_spectrum(sim_dir, T, info, S, lu, np.arange(lo, SIM_END + 0.5 * width, width), cm)
         M = sim[0]
-        print("Simulation: " + (f"{M.counts.sum():.1f} events expected at {lo:.0f}-{hi:.0f} keV ({M.folder})"
-                                if M is not None else sim[1]))
         if M is not None:
-            M.measured = (n_in, n4_in)
-            name_sim = os.path.basename(os.path.normpath(M.folder))
-            sim_lines = ((M.counts, f"simulation {name_sim}: {M.counts.sum():.1f} expected", "-"),
-                         (M.counts_al, f"of them with a muonic X-ray of the block: {M.counts_al.sum():.1f}", "--"))
+            M.measured, M.why_cm, M.nview = (n_in, n4_in), why_cm, nview
+        print("Simulation: " + (sim_lines_of(M, nview, "any")[0][1] + f" at {lo:.0f}-{hi:.0f} keV ({M.folder})"
+                                if M is not None else sim[1]))
         spectrum(ctx, np.concatenate([q4, qp]), np.arange(lo, hi + 0.5 * width, width), width, E, "stop_spectrum_xray",
                  f"LYSO energy of the candidates, {lo:.0f}–{hi:.0f} keV: the muonic X-ray range",
                  "prompt events with a charge (black), with four corners (blue), no bottom hit; dotted: muonic Al "
@@ -1327,19 +2103,36 @@ def main():
                  "the sum is too low, so those events' true energy is higher. Dotted: the measured energies of muonic "
                  f"Al, Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV (Geant4's cascade model in the simulation: "
                  f"{AL_MODEL})."
-                 + xray_shift_text(E, lu, C) + (sim_text(M, n_in) if M is not None else "") + scale,
+                 + xray_shift_text(E, lu, C) + (sim_text(M, n_in, nview, "any") if M is not None else "")
+                 + walk_text(W) + scale,
                  part=(q4, f"of them four corners: {n4_in}"), line=True, marks=("muonic Al lines", AL_LINES),
-                 sim=sim_lines if M is not None else (),
+                 sim=sim_lines_of(M, nview, "any") if M is not None else (),
                  legend={"loc": "upper left",          # right of the L lines' names, left of the K lines
                          "bbox_to_anchor": ((AL_LINES[1][1] - lo) / (hi - lo) + 0.06, 1.0)})
+        if M is not None and M.model is not None:     # the four-corner events against the corner model (0.14.0)
+            spectrum(ctx, q4, np.arange(lo, hi + 0.5 * width, width), width, E, "stop_spectrum_xray_four",
+                     f"LYSO energy of the candidates with four corners, {lo:.0f}–{hi:.0f} keV",
+                     "prompt events with all four corners (blue), no bottom hit; orange: the simulation with the "
+                     "panel's corners",
+                     f"prompt events with four corners: {n4_in}",
+                     base + f" This view: {lo:.0f}–{hi:.0f} keV in bins of {width:g} keV: the {n4_in} prompt events "
+                     "with all four corners above their threshold (the blue line of stop_spectrum_xray). Dotted: the "
+                     "measured energies of muonic Al, Lα 66.1, Lβ 89.2, Kα 346.8 and Kβ 412.9 keV."
+                     + sim_text(M, n4_in, nview, "four") + scale,
+                     line=True, ink=CATEGORICAL[0], marks=("muonic Al lines", AL_LINES),
+                     sim=sim_lines_of(M, nview, "four"),
+                     legend={"loc": "upper left", "bbox_to_anchor": ((AL_LINES[1][1] - lo) / (hi - lo) + 0.06, 1.0)})
     plot_logx(ctx, np.concatenate([q4, qp]), q4, E,
               base + f" Black line: all {len(q4) + len(qp)} prompt events with a charge; blue line: the {len(q4)} "
               f"with all four corners. The other {len(qp)} lack a corner or have a bad one, so their sum is too low "
               "(why, event by event: the summary)." + scale)
     plot_crystals(ctx, T, S, read_spots(info))
     made = [os.path.splitext(os.path.basename(p))[0] for p in ctx.made]
+    old = os.path.join(ctx.plots, "stop_spectrum_xray_four.png")
+    if "stop_spectrum_xray_four" not in made and os.path.isfile(old):
+        os.remove(old)                  # no corner model this time: no stale copy of an earlier run's
     report(out, path, T, info, S, E, names, made, sums, lus, humps, C,
-           sim if E.ok else (None, "no keV scale, no stop_spectrum_xray"))
+           sim if E.ok else (None, "no keV scale, no stop_spectrum_xray"), W, data)
     print(f"Plots: {len(ctx.made)} in {ctx.plots}")
     import corner_select        # the hand-chosen selection of the same tracks (0.11.0); after the summary, so that
     kw = {} if args.sim is None else {"sim": os.path.join(sim_dir, "xray_skim_slow.root") if sim_dir else None}
